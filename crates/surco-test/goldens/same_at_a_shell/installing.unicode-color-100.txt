@@ -1,0 +1,2 @@
+␛[2macme plugin add https://github.com/acme/plugins//packs/starter@v0.1.0␛[0m
+␛[2macme init␛[0m

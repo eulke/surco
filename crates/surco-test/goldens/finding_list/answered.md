@@ -1,0 +1,6 @@
+- ✓ major: Global plugin paths ignore the configured ACME_HOME
+  - fixed: Global plugin paths now use the shared user_state_root resolver, which honors ACME_HOME.
+- ▸ ▲ major: **Global plugin commands ignore the configured ACME_HOME state root**
+- ◌ minor: Plugin audit cannot inspect globally installed plugins
+- ✓ blocking: Plugin target API shapes are defined outside the declared file
+  - fixed: PluginTarget and its path functions are now defined in crates/cli/src/plugin.rs.

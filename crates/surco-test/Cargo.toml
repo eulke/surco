@@ -1,0 +1,32 @@
+[package]
+name = "surco-test"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/surco-test"
+keywords.workspace = true
+categories.workspace = true
+description = "Cross-surface golden test matrix, contrast/ASCII/width guards, and architecture checks for Surco."
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["interact"]
+interact = ["surco-cli/interact"]
+
+[dependencies]
+surco-tokens.workspace = true
+surco-core.workspace = true
+surco-cli.workspace = true
+surco-tui.workspace = true
+surco-markdown.workspace = true
+surco-web.workspace = true
+surco-desktop.workspace = true
+crossterm.workspace = true
+tempfile.workspace = true
+vt100.workspace = true

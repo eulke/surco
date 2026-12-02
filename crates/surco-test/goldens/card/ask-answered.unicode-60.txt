@@ -1,0 +1,6 @@
+▎ … 1 above
+▎ ◆ How should someone request a global installation, and…
+▎     ▸ --global on plugin add, update, remove and list
+▎       A separate plugin global command group
+▎       A global-by-default install
+▎ … 1 under

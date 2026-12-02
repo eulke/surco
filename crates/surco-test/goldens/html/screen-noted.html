@@ -1,0 +1,36 @@
+<div class="screen">
+<header class="place"><nav class="trail" aria-label="where you are"><b>acme</b><span class="within"> › </span>RUN-1<span class="within"> › </span>plan</nav> <span class="tally"><span class="mark needs">◆</span> 13 need you<span class="sep"> · </span><span class="mark caution">▲</span> 1 stalled</span></header>
+<div class="about">
+<header class="head"><span class="mark running">●</span><h2>release (standard)</h2><span class="pill running">running</span> <span class="fact">for 7m34s</span> <span class="id">RUN-1</span></header>
+<div class="segbar" role="img" aria-label="intake, brief, plan, implement, ship"><span class="seg-track gapped"><i class="seg done" style="flex:1"></i><i class="seg done" style="flex:1"></i><i class="seg running" style="flex:1"></i><i class="seg ahead" style="flex:1"></i><i class="seg ahead" style="flex:1"></i></span></div>
+<p class="gist">nothing needs you: it is moving.</p>
+</div>
+<main class="regions">
+<section class="region side" aria-label="steps"><h3>steps</h3><pre class="lines">intake  36s
+brief   22s
+plan
+spec
+approve
+implement
+review
+lint
+tests
+ship
+pr</pre></section>
+<section class="region main" aria-label="plan" aria-current="true"><h3>plan</h3><pre class="lines">what it is doing, 10 calls
+read crates/cli/src/commands/plugin.rs
+read crates/cli/src/cli/plugin.rs
+read crates/engine/src/catalog.rs
+
+what it hands over
+tasks, not yet</pre></section>
+</main>
+<footer class="act">
+<p class="noted" role="status"><span class="mark done">✓</span> Recorded: approve. On to <code>pr</code>.</p>
+<div class="legend"><button type="button" class="key" data-key="up-down">↑↓</button> step <button type="button" class="key" data-key="s">s</button> stats <button type="button" class="key" data-key="g">g</button> graph <button type="button" class="key" data-key="q">q</button> overview, it keeps going</div>
+</footer>
+<dialog open aria-label="keys"><h2>keys</h2><pre class="lines">/      anything: only what can be done here
+n      start a new run, from anywhere
+esc    one step back; what it leaves stays waiting
+q      leave: every run keeps going</pre><div class="legend"><button type="button" class="key" data-key="esc">esc</button> back</div></dialog>
+</div>

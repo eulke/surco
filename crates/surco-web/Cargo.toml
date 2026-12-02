@@ -1,0 +1,20 @@
+[package]
+name = "surco-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/surco-web"
+keywords.workspace = true
+categories.workspace = true
+description = "Pure HTML, CSS custom-property token sheet, and SVG diagram rendering surface for Surco."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+surco-tokens.workspace = true
+surco-core.workspace = true

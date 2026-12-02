@@ -1,0 +1,9 @@
+#[derive(Subcommand)]
+enum CliAction {
+    Add { source: String, #[arg(long)] global: bool, #[arg(long)] yes: bool, #[arg(long)] run_tests: bool },
+    Update { target: TargetRef, r#ref: String, #[arg(long)] global: bool, #[arg(long)] yes: bool },
+    New { target: TargetRef },
+    Remove { target: TargetRef, #[arg(long)] global: bool },
+    List { #[arg(long)] global: bool },
+    Audit { target: TargetRef, #[arg(long)] global: bool },
+}

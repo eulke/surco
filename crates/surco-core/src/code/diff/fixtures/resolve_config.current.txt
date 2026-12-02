@@ -1,0 +1,1 @@
+pub fn resolve_config(repo_root: &Path, name: &str) -> Result<ResolvedConfig, ConfigError>;

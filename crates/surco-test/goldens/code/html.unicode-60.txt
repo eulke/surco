@@ -1,0 +1,7 @@
+  templates/card.html
+    status badge
+    42 │ <!-- header -->
+    43 │ <section class="panel" data-tone="done">
+    44 │   <span>ok</span>
+    45 │ </section>
+    4 lines

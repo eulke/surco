@@ -1,0 +1,26 @@
+╭ close REL-1? ────────────────────────────────────────────────╮
+│ It closes as cancelled, by you, and stops waiting on a       │
+│ person. Its branch stays; its checkouts go back to the       │
+│ project.                                                     │
+│                                                              │
+│ acme release close REL-1                                     │
+│                                                              │
+╰──────────────────────────────────────────────────────────────╯
+
+╭ close REL-1? ────────────────────────────────────────────────╮
+│ It closes as cancelled, by you, and stops waiting on a       │
+│ person. Its branch stays; its checkouts go back to the       │
+│ project.                                                     │
+│                                                              │
+│ acme release close REL-1                                     │
+│                                                              │
+╰──────────────────────────────────────────────────────────────╯
+
+╭ close REL-1? ────────────────────────────────────────╮
+│ It closes as cancelled, by you, and stops waiting on │
+│ a person. Its branch stays; its checkouts go back to │
+│ the project.                                         │
+│                                                      │
+│ acme release close REL-1                             │
+│                                                      │
+╰──────────────────────────────────────────────────────╯

@@ -1,0 +1,15 @@
+  ␛[38;2;238;139;121merror␛[0m  ␛[1;38;2;255;255;255mcycle␛[0m  import cycle across 3 modules
+    ␛[38;2;142;136;127m-->␛[0m src/tax.rs:14:9
+␛[48;2;26;24;31m  ␛[0m␛[48;2;26;24;31m  ␛[0m␛[38;2;142;136;127;48;2;26;24;31m │␛[0m␛[48;2;26;24;31m␛[K␛[0m
+␛[48;2;26;24;31m  ␛[0m␛[38;2;142;136;127;48;2;26;24;31m14␛[0m␛[38;2;142;136;127;48;2;26;24;31m │ ␛[0m␛[38;2;147;169;215;48;2;26;24;31muse␛[0m␛[48;2;26;24;31m ␛[0m␛[38;2;147;169;215;48;2;26;24;31mcrate␛[0m␛[48;2;26;24;31m::b::x;␛[0m␛[48;2;26;24;31m␛[K␛[0m
+␛[48;2;26;24;31m  ␛[0m␛[48;2;26;24;31m  ␛[0m␛[38;2;142;136;127;48;2;26;24;31m │ ␛[0m␛[48;2;26;24;31m        ␛[0m␛[38;2;238;139;121;48;2;26;24;31m^^^^^^^^␛[0m␛[48;2;26;24;31m ␛[0m␛[38;2;142;136;127;48;2;26;24;31mcloses cycle␛[0m␛[48;2;26;24;31m␛[K␛[0m
+     ␛[38;2;142;136;127mso␛[0m    prevents dead-code elimination
+     ␛[38;2;142;136;127mfix␛[0m   extract shared trait into `src/core.rs`
+             pub trait Shared {
+                 fn id(&self) -> u64;
+             }
+     ␛[1;38;2;255;255;255mhelp:␛[0m run `app trace src/tax.rs` · see docs/cycles.md
+
+  ␛[38;2;232;192;99mwarning␛[0m  ␛[1;38;2;255;255;255munused␛[0m  unused helper `legacy`
+    ␛[38;2;142;136;127mso␛[0m    increases binary size without callers
+    ␛[38;2;142;136;127mfix␛[0m   remove `legacy` or export it from `src/lib.rs`

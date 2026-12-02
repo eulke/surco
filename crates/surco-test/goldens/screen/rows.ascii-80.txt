@@ -1,0 +1,7 @@
+acme :: RUN-1 :: plan                              ? 13 need you ; ^ 1 stalled
+................................................................................
+steps
+ | 
+plan
+? PLAN-1 needs you: implement asks at its terminal  ; a go there
+up/down step ; s stats ; g graph ; q overview, it keeps going

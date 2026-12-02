@@ -1,0 +1,8 @@
+acme › /home/set-up                                          nothing needs you
+acme › workflows                                             nothing needs you
+acme
+acme › /cut/worktree                                ◆ 5 need you · ▲ 1 stalled
+acme › /home/set-up                      nothing needs you
+acme › workflows                         nothing needs you
+acme
+acme › /cut/worktree            ◆ 5 need you · ▲ 1 stalled

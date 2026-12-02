@@ -1,0 +1,15 @@
+  ␛[31merror␛[0m  ␛[1mcycle␛[0m  import cycle across 3 modules
+    ␛[2m-->␛[0m src/tax.rs:14:9
+    ␛[2m │␛[0m
+  ␛[2m14␛[0m␛[2m │ ␛[0muse crate::b::x;
+    ␛[2m │ ␛[0m        ␛[31m^^^^^^^^␛[0m ␛[2mcloses cycle␛[0m
+     ␛[2mso␛[0m    prevents dead-code elimination
+     ␛[2mfix␛[0m   extract shared trait into `src/core.rs`
+             pub trait Shared {
+                 fn id(&self) -> u64;
+             }
+     ␛[1mhelp:␛[0m run `app trace src/tax.rs` · see docs/cycles.md
+
+  ␛[33mwarning␛[0m  ␛[1munused␛[0m  unused helper `legacy`
+    ␛[2mso␛[0m    increases binary size without callers
+    ␛[2mfix␛[0m   remove `legacy` or export it from `src/lib.rs`

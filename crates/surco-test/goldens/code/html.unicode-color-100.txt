@@ -1,0 +1,7 @@
+  ␛[1mtemplates/card.html␛[0m
+    status badge
+    ␛[2m42 │ ␛[0m<!-- header -->
+    ␛[2m43 │ ␛[0m<section class="panel" data-tone="done">
+    ␛[2m44 │ ␛[0m  <span>ok</span>
+    ␛[2m45 │ ␛[0m</section>
+    ␛[2m4 lines␛[0m

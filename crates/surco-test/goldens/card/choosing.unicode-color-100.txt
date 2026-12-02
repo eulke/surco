@@ -1,0 +1,10 @@
+␛[1;35m▎␛[0m ␛[1;35m◆␛[0m ␛[1mplan `T001` needs a decision␛[0m                                                ␛[2mreview-gate · PLAN-1␛[0m
+␛[1;35m▎␛[0m the tasks document the planner handed over
+␛[1;35m▎␛[0m
+␛[1;35m▎␛[0m   approve  On to `implement`
+␛[1;35m▎␛[0m ␛[1;35m▸␛[0m ␛[1madjust   ␛[0mBack to `plan`: sends what you say: ␛[2mone more planning session␛[0m
+␛[1;35m▎␛[0m   abort    Pause here: nothing runs
+␛[1;35m▎␛[0m
+␛[1;35m▎␛[0m ␛[2mthen␛[0m  plan, then this gate asks again
+␛[1;35m▎␛[0m
+␛[1;35m▎␛[0m ␛[1m↑↓␛[0m␛[2m choose␛[0m␛[2m · ␛[0m␛[1menter␛[0m␛[2m answer␛[0m␛[2m · ␛[0m␛[1mesc␛[0m␛[2m leave it waiting␛[0m

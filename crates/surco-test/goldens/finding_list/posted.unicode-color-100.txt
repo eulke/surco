@@ -1,0 +1,14 @@
+␛[1;35m▸␛[0m ␛[33m▲␛[0m ␛[2mmajor   ␛[0m ␛[1mGlobal plugin paths ignore the configured ACME_HOME␛[0m
+  ␛[33m▲␛[0m ␛[2mmajor   ␛[0m Global plugin commands ignore the configured ACME_HOME state root
+  ␛[2m◌␛[0m ␛[2mminor   ␛[0m Plugin audit cannot inspect globally installed plugins
+  ␛[31m✗␛[0m ␛[2mblocking␛[0m Plugin target API shapes are defined outside the declared file
+
+␛[1;35m▸␛[0m ␛[33m▲␛[0m ␛[2mmajor   ␛[0m ␛[1mGlobal plugin paths ignore the configured ACME_HOME␛[0m
+  ␛[33m▲␛[0m ␛[2mmajor   ␛[0m Global plugin commands ignore the configured ACME_HOME state root
+  ␛[2m◌␛[0m ␛[2mminor   ␛[0m Plugin audit cannot inspect globally installed plugins
+  ␛[31m✗␛[0m ␛[2mblocking␛[0m Plugin target API shapes are defined outside the declared file
+
+␛[1;35m▸␛[0m ␛[33m▲␛[0m ␛[2mmajor   ␛[0m ␛[1mGlobal plugin paths ignore the configured AC␛[0m␛[1m…␛[0m
+  ␛[33m▲␛[0m ␛[2mmajor   ␛[0m Global plugin commands ignore the configured…
+  ␛[2m◌␛[0m ␛[2mminor   ␛[0m Plugin audit cannot inspect globally install…
+  ␛[31m✗␛[0m ␛[2mblocking␛[0m Plugin target API shapes are defined outside…

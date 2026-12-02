@@ -1,0 +1,13 @@
+global-plugin-install  Add explicit global plugin install t…
+
+proved   red
+by      cargo test --workspace --test plugin_global_spec gl…
+keeps   lint, green at the baseline
+
+what it is doing · 12 calls
+… 8 above
+edit    crates/cli/src/plugin.rs
+edit    crates/cli/src/cli/plugin.rs
+edit    crates/cli/src/commands/plugin.rs
+edit    crates/cli/src/cli/dispatch.rs
+… 4 under

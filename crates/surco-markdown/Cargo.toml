@@ -1,0 +1,20 @@
+[package]
+name = "surco-markdown"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/surco-markdown"
+keywords.workspace = true
+categories.workspace = true
+description = "Pure GitHub-Flavored Markdown rendering surface for Surco."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+surco-tokens.workspace = true
+surco-core.workspace = true

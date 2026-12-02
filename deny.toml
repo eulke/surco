@@ -24,7 +24,9 @@ allow = [
 ]
 confidence-threshold = 0.8
 unused-allowed-license = "allow"
-exceptions = []
+exceptions = [
+    { allow = ["Zlib"], crate = "foldhash" },
+]
 
 [licenses.private]
 ignore = false
@@ -33,7 +35,9 @@ ignore = false
 multiple-versions = "deny"
 wildcards = "deny"
 allow-workspace = true
-skip = []
+skip = [
+    { crate = "syn:2.0.119", reason = "ratatui-core (strum_macros) and ratatui-crossterm (crossterm derive-more) require syn 2 while clap, serde, and tokio use syn 3" },
+]
 
 [sources]
 unknown-registry = "deny"

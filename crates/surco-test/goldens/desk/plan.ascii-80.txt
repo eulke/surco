@@ -1,0 +1,18 @@
+ plan ; PLAN-1 ; review ; 2 tasks                               pending  review
+ Make it
+ you asked  a file the run is about
+
+ proof · T001                                                       step 1 of 1
+
+ tested by    the file exists
+              test -f made.txt
+
+
+
+
+
+
+
+ ? Plan registered. Approve?
+ 1 approve   2 adjust   3 abort
+ tab next place ; p proof ; esc leave it waiting

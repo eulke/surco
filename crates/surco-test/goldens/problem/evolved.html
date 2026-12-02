@@ -1,0 +1,9 @@
+<div class="page no-toc no-decide">
+<main class="doc">
+<div class="problem"><p><span class="failed">error</span> <code>cycle</code> import cycle across 3 modules</p><p class="at"><code>src/tax.rs:14:9</code></p><pre class="wash">14 │ use crate::b::x;
+   │         <span class="failed">^^^^^^^^</span> <span class="muted">closes cycle</span></pre><dl class="hung"><dt>so</dt><dd>prevents dead-code elimination</dd><dt>fix</dt><dd>extract shared trait into <code>src/core.rs</code><pre>pub trait Shared {
+    fn id(&amp;self) -&gt; u64;
+}</pre></dd></dl><p class="help">help: run <code>app trace src/tax.rs</code> · see docs/cycles.md</p></div>
+<div class="problem"><p><span class="caution">warning</span> <code>unused</code> unused helper <code>legacy</code></p><dl class="hung"><dt>so</dt><dd>increases binary size without callers</dd><dt>fix</dt><dd>remove <code>legacy</code> or export it from <code>src/lib.rs</code></dd></dl></div>
+</main>
+</div>

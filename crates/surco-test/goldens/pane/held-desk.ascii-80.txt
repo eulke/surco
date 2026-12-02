@@ -1,0 +1,14 @@
+ plan ; PLAN-1 ; build ; 2 tasks in 2 steps              needs you  review-gate
+
+ Store plugins                                        task 1 of 2 ; step 1 of 2
+
+ line 1
+ line 2
+ line 3
+ line 4
+ line 5
+ ... 25 more lines
+
+ ? Plan registered. Approve?
+ 1 approve   2 adjust   3 abort
+ tab next place ; p proof ; esc leave it waiting

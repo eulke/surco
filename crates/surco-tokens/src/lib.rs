@@ -5,6 +5,7 @@
 //! `serde` support behind the `serde` feature), emits no ANSI escape sequences or
 //! HTML strings, and never panics in non-test library code.
 
+#![forbid(unsafe_code)]
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,

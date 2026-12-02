@@ -1,0 +1,7 @@
+acme › RUN-1 › plan            ◆ 13 need you · ▲ 1 stalled
+┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄┄
+steps
+ │ 
+plan
+◆ PLAN-1 needs you: implement asks at its t…  · a go there
+↑↓ step · s stats · g graph · q overview, it keeps going

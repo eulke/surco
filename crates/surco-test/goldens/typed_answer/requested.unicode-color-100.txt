@@ -1,0 +1,5 @@
+␛[1mWhat do you want to build?␛[0m
+␛[2m╭──────────────────────────────────────────────────────────────────────────────────────────────────╮␛[0m
+␛[2m│␛[0m ␛[2madd support for installing a plugin globally␛[0m                                                     ␛[2m│␛[0m
+␛[2m╰──────────────────────────────────────────────────────────────────────────────────────────────────╯␛[0m
+␛[2mthis becomes the brief; asks before deciding for you␛[0m

@@ -1,0 +1,2 @@
+␛[38;2;142;136;127macme plugin add https://github.com/acme/plugins//packs/starter@v0.1.0␛[0m
+␛[38;2;142;136;127macme init␛[0m

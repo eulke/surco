@@ -1,0 +1,24 @@
+␛[1mWhat do you want to build?␛[0m
+␛[2m╭──────────────────────────────────────────────────────────────────────────────────────────────────╮␛[0m
+␛[2m│␛[0m ␛[1madd support␛[0m                                                                                      ␛[2m│␛[0m
+␛[2m╰──────────────────────────────────────────────────────────────────────────────────────────────────╯␛[0m
+␛[2mthis becomes the brief; release asks only what it cannot decide for you␛[0m
+
+␛[2mworkflow␛[0m
+␛[1;35m▸␛[0m ␛[1macme/release   ␛[0mthe full cycle: questions, plan, tests, work, review, PR
+  lint-fix       lint and format, with one fix round
+  run-tasks      a tasks document you wrote by hand
+
+␛[2mtasks (document, required)␛[0m
+␛[2m╭──────────────────────────────────────────────────────────────────────────────────────────────────╮␛[0m
+␛[2m│␛[0m                                                                                                  ␛[2m│␛[0m
+␛[2m╰──────────────────────────────────────────────────────────────────────────────────────────────────╯␛[0m
+␛[2mTasks document YAML, relative to the repository root.␛[0m
+
+␛[2madapter␛[0m
+ ␛[2m▸␛[0m ␛[1mas configured in settings.yaml␛[0m   ␛[2massistant-a␛[0m   ␛[2massistant-b␛[0m
+
+␛[2mwhat runs␛[0m
+  ␛[2m┄┄␛[0m ␛[2m┄␛[0m ␛[2m╌␛[0m ␛[2m┄␛[0m
+  intake plan ship
+  it stops for you at ship

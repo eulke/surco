@@ -1,0 +1,46 @@
+#[derive(Subcommand)]
+enum CliAction {
+    /// Clones, vendors to `.cache/plugins/<publisher>/<name>/`, and locks a
+    /// plugin. `<source>` is a git URL or `host/publisher/name` shorthand,
+    /// optionally suffixed `@<ref>` (tag, branch or commit-ish).
+    Add {
+        source: String,
+        /// Confirms installing a plugin that ships hooks (executable
+        /// code, not just declarative config), required whenever the
+        /// plugin's `declares.hooks` is non-empty; review the audit
+        /// this command prints first.
+        #[arg(long)]
+        yes: bool,
+        /// Runs the plugin's own test cases (`.cache/tests/`, against the
+        /// mock adapter) once it is installed.
+        #[arg(long)]
+        run_tests: bool,
+    },
+    /// Re-clones an installed plugin at a new ref and re-vendors it.
+    Update {
+        /// `publisher/name`.
+        target: TargetRef,
+        r#ref: String,
+        /// Confirms updating to a ref that declares hooks.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Scaffolds a new plugin at `./<name>`.
+    New {
+        /// `publisher/name`.
+        target: TargetRef,
+    },
+    /// Removes a plugin's vendored directory and its lock entry.
+    Remove {
+        /// `publisher/name`.
+        target: TargetRef,
+    },
+    /// Lists every locked plugin, verifying its vendored content against
+    /// the lock.
+    List,
+    /// Full static inventory of an installed plugin.
+    Audit {
+        /// `publisher/name`.
+        target: TargetRef,
+    },
+}

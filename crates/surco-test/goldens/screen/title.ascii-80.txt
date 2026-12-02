@@ -1,0 +1,15 @@
+plan ; prompt                                       planner on assistant/model-alpha
+implement ; loop                                   executor on assistant/model-alpha
+tests ; check                                                       baseline_compare
+ship ; gate                                                            assignee lead
+build ; bash
+plan ; prompt                                 planner on assistant/model-alpha
+implement ; loop                             executor on assistant/model-alpha
+tests ; check                                                 baseline_compare
+ship ; gate                                                      assignee lead
+build ; bash
+plan ; prompt             planner on assistant/model-alpha
+implement ; loop         executor on assistant/model-alpha
+tests ; check                             baseline_compare
+ship ; gate                                  assignee lead
+build ; bash
