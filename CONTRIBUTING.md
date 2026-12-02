@@ -18,7 +18,7 @@ crates/surco-test      Dev-only golden matrix, WCAG/ASCII guards, architecture_g
 crates/surco-studio    `surco` CLI workbench (TUI + stdlib TcpListener web Storybook/Live Composer/Golden Diff)
 ```
 
-*(Workspace crates are brought online incrementally; `Cargo.toml` lists active workspace members.)*
+*(All 9 workspace crates listed in `Cargo.toml` are active and verified together in CI.)*
 
 ### Core Architectural Boundaries
 
@@ -40,21 +40,36 @@ Run the full CI suite locally before opening a pull request:
 # 1. Formatting
 cargo fmt --all -- --check
 
-# 2. Strict clippy (default and all features)
+# 2. Strict clippy (no-default, default, and all features)
+cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-# 3. Rustdoc warning check (default and all features)
+# 3. Rustdoc warning check (no-default, default, and all features)
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --no-default-features --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
 
-# 4. Workspace tests (default and all features)
-cargo test --workspace --locked
-cargo test --workspace --all-features --locked
+# 4. Architecture guard & workspace tests (no-default, default, and all features)
+env -u SURCO_BLESS cargo test -p surco-test --test architecture_guard --locked
+env -u SURCO_BLESS cargo test -p surco-cli --no-default-features --locked
+env -u SURCO_BLESS cargo test -p surco-tui --no-default-features --locked
+env -u SURCO_BLESS cargo test --workspace --no-default-features --locked
+env -u SURCO_BLESS cargo test --workspace --locked
+env -u SURCO_BLESS cargo test --workspace --all-features --locked
 
-# 5. Dependency governance (bans, licenses, sources, and advisories)
+# 5. Isolated 9-crate check matrix
+for crate in surco-tokens surco-core surco-cli surco-tui surco-markdown surco-web surco-desktop surco-test surco-studio; do
+  cargo check -p "$crate" --all-targets --no-default-features --locked
+  cargo check -p "$crate" --all-targets --locked
+  cargo check -p "$crate" --all-targets --all-features --locked
+done
+
+# 6. Dependency governance, release binary, and musl cross-check
 cargo deny --locked check
 cargo deny --locked --all-features check
+cargo build --release --locked --bin surco
+cargo check --target x86_64-unknown-linux-musl --locked
 ```
 
 ---

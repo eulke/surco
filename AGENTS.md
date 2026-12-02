@@ -6,7 +6,7 @@
 
 A fact has one home. Read it there, and update it there in the commit that changes behavior; write nothing the code, its tests, and its `//!` already say.
 
-1. Closed sets (`Tone`, `Fill`, `Syntax`, `Ground`, `Layer`, `Ansi`, `MotionToken`, and later `Block`, `Element`, `Depth`): the Rust type that defines them — never duplicated in prose.
+1. Closed sets (`Tone`, `Fill`, `Syntax`, `Ground`, `Layer`, `Ansi`, `MotionToken`, `Block`, `Element`, `Depth`): the Rust type that defines them — never duplicated in prose.
 2. Architectural invariants (strict 9-crate DAG, pure `surco-tokens` and `surco-core`, `surco-cli` feature-gated `interact` purity, `surco-desktop` zero-terminal purity, WCAG contrast floors, ASCII zero-fact-loss): enforced by automated tests (`surco-tokens` unit tests and `surco-test` / `architecture_guard`).
 3. How a module works or why it rejects an alternative: its `//!` doc comment. One item or subtlety: its `///` doc comment or an inline comment at that line.
 4. What users do and rely on: `README.md`.
@@ -43,14 +43,27 @@ Run before opening or updating a pull request (matching `.github/workflows/ci.ym
 
 ```sh
 cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --no-default-features --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
-cargo test --workspace --locked
-cargo test --workspace --all-features --locked
-cargo deny --locked check bans licenses sources
-cargo deny --locked --all-features check bans licenses sources
+env -u SURCO_BLESS cargo test -p surco-test --test architecture_guard --locked
+env -u SURCO_BLESS cargo test -p surco-cli --no-default-features --locked
+env -u SURCO_BLESS cargo test -p surco-tui --no-default-features --locked
+env -u SURCO_BLESS cargo test --workspace --no-default-features --locked
+env -u SURCO_BLESS cargo test --workspace --locked
+env -u SURCO_BLESS cargo test --workspace --all-features --locked
+cargo deny --locked check
+cargo deny --locked --all-features check
+cargo build --release --locked --bin surco
+cargo check --target x86_64-unknown-linux-musl --locked
+for crate in surco-tokens surco-core surco-cli surco-tui surco-markdown surco-web surco-desktop surco-test surco-studio; do
+  cargo check -p "$crate" --all-targets --no-default-features --locked
+  cargo check -p "$crate" --all-targets --locked
+  cargo check -p "$crate" --all-targets --all-features --locked
+done
 ```
 
 ## How to work
