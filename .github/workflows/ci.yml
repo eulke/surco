@@ -37,11 +37,17 @@ jobs:
       - name: fmt
         run: cargo fmt --all -- --check
 
+      - name: clippy (no default features)
+        run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+
       - name: clippy (default features)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       - name: clippy (all features)
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: rustdoc (no default features)
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --no-default-features --locked
 
       - name: rustdoc (default features)
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
@@ -49,13 +55,24 @@ jobs:
       - name: rustdoc (all features)
         run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
 
+      - name: architecture guard (strict DAG and surface purity)
+        run: env -u SURCO_BLESS cargo test -p surco-test --test architecture_guard --locked
+
       - name: check each crate in isolation
         run: |
-          for crate in surco-tokens surco-core; do
-            echo "::group::cargo check -p $crate"
-            cargo check -p "$crate" --locked
+          for crate in surco-tokens surco-core surco-cli surco-tui surco-markdown surco-web surco-desktop surco-test surco-studio; do
+            echo "::group::cargo check -p $crate (feature matrix)"
+            cargo check -p "$crate" --all-targets --no-default-features --locked
+            cargo check -p "$crate" --all-targets --locked
+            cargo check -p "$crate" --all-targets --all-features --locked
             echo "::endgroup::"
           done
+
+      - name: build release binary and smoke check CLI help
+        run: |
+          cargo build --release --locked --bin surco
+          ./target/release/surco --help > /dev/null
+          ./target/release/surco studio --help > /dev/null
 
   deny:
     runs-on: ubuntu-latest
@@ -67,11 +84,11 @@ jobs:
 
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: check
+          command: --locked check
 
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: --all-features check
+          command: --locked --all-features check
 
   test:
     strategy:
@@ -91,11 +108,19 @@ jobs:
           rustflags: ""
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: test isolated no-default-features (surco-cli & surco-tui)
+        run: |
+          env -u SURCO_BLESS cargo test -p surco-cli --no-default-features --locked --no-fail-fast
+          env -u SURCO_BLESS cargo test -p surco-tui --no-default-features --locked --no-fail-fast
+
+      - name: test (no default features)
+        run: env -u SURCO_BLESS cargo test --workspace --no-default-features --locked --no-fail-fast
+
       - name: test (default features)
-        run: cargo test --workspace --locked --no-fail-fast
+        run: env -u SURCO_BLESS cargo test --workspace --locked --no-fail-fast
 
       - name: test (all features)
-        run: cargo test --workspace --all-features --locked --no-fail-fast
+        run: env -u SURCO_BLESS cargo test --workspace --all-features --locked --no-fail-fast
 
   musl:
     runs-on: ubuntu-latest
