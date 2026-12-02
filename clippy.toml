@@ -1,0 +1,4 @@
+# Non-test code must never panic, unwrap, or expect; tests assert by panicking.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

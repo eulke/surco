@@ -1,0 +1,23 @@
+[package]
+name = "surco-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Pure semantic document, element, block, diagram, and code primitives for Surco."
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = []
+serde = ["surco-tokens/serde"]
+
+[dependencies]
+surco-tokens.workspace = true
