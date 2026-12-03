@@ -226,6 +226,42 @@ impl<H: PromptHost + ?Sized> Drop for TerminalGuard<'_, H> {
 const STDERR_SIZE_TTL: Duration = Duration::from_millis(500);
 
 #[cfg(unix)]
+fn probe_fd_alive(fd: std::os::fd::BorrowedFd<'_>, ignore_ebadf: bool) -> io::Result<()> {
+    use std::fs::File;
+    const EBADF: i32 = 9;
+    let cloned = fd.try_clone_to_owned()?;
+    let mut file = File::from(cloned);
+    match file.write(&[]) {
+        Ok(_) => Ok(()),
+        Err(err)
+            if ignore_ebadf
+                && (err.kind() == io::ErrorKind::PermissionDenied
+                    || err.raw_os_error() == Some(EBADF)) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(unix)]
+fn ensure_tty_alive() -> io::Result<()> {
+    use std::os::fd::AsFd;
+    if io::stderr().is_terminal() {
+        probe_fd_alive(io::stderr().as_fd(), false)?;
+    }
+    if io::stdin().is_terminal() {
+        probe_fd_alive(io::stdin().as_fd(), true)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn ensure_tty_alive() -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
 fn stderr_tty_size() -> Option<(usize, usize)> {
     use std::os::fd::AsFd;
     use std::process::{Command, Stdio};
@@ -399,6 +435,7 @@ impl PromptHost for CrosstermHost {
         if self.raw_active.load(Ordering::Acquire) {
             return Ok(());
         }
+        ensure_tty_alive()?;
         install_panic_hook();
         crossterm::terminal::enable_raw_mode()?;
         self.raw_active.store(true, Ordering::Release);
@@ -462,7 +499,13 @@ impl PromptHost for CrosstermHost {
     }
 
     fn discard_pending(&mut self) -> io::Result<()> {
-        while crossterm::event::poll(Duration::ZERO)? {
+        const MAX_DISCARD_EVENTS: usize = 4096;
+        for _ in 0..MAX_DISCARD_EVENTS {
+            ensure_tty_alive()?;
+            if !crossterm::event::poll(Duration::ZERO)? {
+                break;
+            }
+            ensure_tty_alive()?;
             let _ = crossterm::event::read()?;
         }
         Ok(())
@@ -472,9 +515,11 @@ impl PromptHost for CrosstermHost {
         if self.should_stop() {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "prompt stopped"));
         }
+        ensure_tty_alive()?;
         if !crossterm::event::poll(timeout)? {
             return Ok(None);
         }
+        ensure_tty_alive()?;
         let ev = crossterm::event::read()?;
         let mut mapped = to_stroke(&ev);
         if let Some(HostEvent::Resize { columns, rows }) = &mut mapped {

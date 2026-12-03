@@ -304,6 +304,71 @@ fn osc8_rejects_control_bearing_targets_and_preserves_valid_links() {
     assert!(painted_path.contains("\x1b]8;;file:///repo/src/lib.rs\x1b\\"));
 }
 
+#[test]
+fn strip_sgr_preserves_text_after_bel_terminated_osc8() {
+    let bel_only = "before \x1b]8;;https://example.com\x07link\x1b]8;;\x07 after";
+    assert_eq!(strip_sgr(bel_only), "before link after");
+
+    let bel_then_st = "a \x1b]8;;https://one.example\x07b\x1b]8;;\x1b\\ c";
+    assert_eq!(strip_sgr(bel_then_st), "a b c");
+
+    let st_then_bel = "a \x1b]8;;https://one.example\x1b\\b\x1b]8;;\x07 c";
+    assert_eq!(strip_sgr(st_then_bel), "a b c");
+
+    let title_bel_plus_sgr = "a \x1b]2;win\x07mid\x1b[31mred\x1b[0m";
+    assert_eq!(strip_sgr(title_bel_plus_sgr), "a midred");
+}
+
+#[test]
+fn osc8_links_reject_unsafe_schemes() {
+    let theme = Theme::dark();
+    let linked = Paint::Color {
+        layer: Layer::Ansi16,
+        links: true,
+    };
+
+    for unsafe_target in [
+        "javascript:alert(1)",
+        "JaVaScRiPt:alert(2)",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+        "about:blank",
+        "//evil.example/path",
+        "https:///missing-host",
+        "file://",
+        "relative/path.html",
+    ] {
+        let line = Line::new().link(Tone::Plain, unsafe_target, "click");
+        let rendered = paint::line_with_theme(&theme, linked, &line);
+        assert!(
+            !rendered.contains("\x1b]8;;"),
+            "unexpected OSC 8 escape for {unsafe_target:?}: {rendered:?}"
+        );
+        assert!(
+            !rendered
+                .to_ascii_lowercase()
+                .contains(&unsafe_target.to_ascii_lowercase()),
+            "unsafe target leaked into output for {unsafe_target:?}: {rendered:?}"
+        );
+        assert_eq!(strip_sgr(&rendered), "click");
+    }
+
+    for safe_target in [
+        "https://example.com/ok",
+        "http://localhost:8080/path",
+        "mailto:dev@example.com",
+        "file:///repo/src/lib.rs",
+    ] {
+        let line = Line::new().link(Tone::Plain, safe_target, "open");
+        let rendered = paint::line_with_theme(&theme, linked, &line);
+        assert!(
+            rendered.contains(&format!("\x1b]8;;{safe_target}\x1b\\")),
+            "expected OSC 8 escape for {safe_target:?}: {rendered:?}"
+        );
+        assert_eq!(strip_sgr(&rendered), "open");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn live_pty_detect_and_detect_with_observe_real_tty() -> Result<(), Box<dyn std::error::Error>> {

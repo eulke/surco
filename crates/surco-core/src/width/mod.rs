@@ -126,6 +126,9 @@ pub fn packed(items: &[&str], sep: char, room: usize) -> Vec<String> {
 /// a separator never takes a line alone.
 #[must_use]
 pub fn joined(items: &[&str], sep: &str, room: usize) -> Vec<String> {
+    if room == 0 {
+        return Vec::new();
+    }
     let mut lines: Vec<String> = Vec::new();
     let mut line = String::new();
     for (at, item) in items.iter().enumerate() {
@@ -149,14 +152,32 @@ pub fn joined(items: &[&str], sep: &str, room: usize) -> Vec<String> {
     lines
 }
 
-/// `item` wrapped on lines of `room` cells, never cut inside a word, with
-/// `sep` ending its last line when one follows it.
+/// `item` wrapped on lines of `room` cells, never cut inside a word unless a
+/// single word itself exceeds `room`, with `sep` ending its last line when one
+/// follows it and fits within `room`.
 fn wrapped_with(item: &str, sep: Option<&str>, room: usize) -> Vec<String> {
-    let Some(sep) = sep else {
-        return wrap_unbroken(item, room);
+    if room == 0 {
+        return Vec::new();
+    }
+    let budget = sep.map_or(room, |sep| room.saturating_sub(cell_width(sep)));
+    let candidates = if budget == 0 {
+        wrap(item, room)
+    } else {
+        wrap_unbroken(item, budget)
     };
-    let mut lines = wrap_unbroken(item, room.saturating_sub(cell_width(sep)));
-    if let Some(last) = lines.last_mut() {
+    let mut lines = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        if cell_width(&candidate) <= room {
+            lines.push(candidate);
+        } else {
+            lines.extend(wrap(&candidate, room));
+        }
+    }
+    if let Some(sep) = sep
+        && let Some(last) = lines.last_mut()
+        && !last.is_empty()
+        && cell_width(last) + cell_width(sep) <= room
+    {
         last.push_str(sep);
     }
     lines

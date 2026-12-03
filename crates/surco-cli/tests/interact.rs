@@ -1313,3 +1313,94 @@ sys.exit(proc.returncode)
 
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn live_pty_crossterm_host_closed_pty_exits_without_spinning()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::process::{Command, Stdio};
+
+    const SENTINEL: &str = "SURCO_INTERACT_CLOSED_PTY_CHILD";
+    const MODE_VAR: &str = "SURCO_INTERACT_CLOSED_PTY_MODE";
+
+    if std::env::var_os(SENTINEL).is_some() {
+        let mode = std::env::var(MODE_VAR)?;
+        let mut host = surco_cli::interact::CrosstermHost::detect();
+        match mode.as_str() {
+            "discard_pending" => {
+                let err = host
+                    .discard_pending()
+                    .expect_err("closed PTY discard_pending must fail");
+                println!("CLOSED_PTY_DISCARD_ERR={}", err.kind());
+            }
+            "poll_event" => {
+                let err = host
+                    .poll_event(Duration::from_millis(50))
+                    .expect_err("closed PTY poll_event must fail");
+                println!("CLOSED_PTY_POLL_ERR={}", err.kind());
+            }
+            "prompt_input" => {
+                let err = prompt_input(&mut host, TypedInput::asking("Name?"))
+                    .expect_err("closed PTY prompt_input must fail");
+                assert!(matches!(err, NoAnswer::Unreadable(_)), "got {err:?}");
+                println!("CLOSED_PTY_PROMPT_ERR=Unreadable");
+            }
+            other => return Err(format!("unknown closed-pty mode {other}").into()),
+        }
+        return Ok(());
+    }
+
+    let exe = std::env::current_exe()?;
+    let script = r#"
+import os, pty, subprocess, sys
+
+mode = sys.argv[1]
+exe = sys.argv[2]
+master, slave = pty.openpty()
+env = os.environ.copy()
+env["SURCO_INTERACT_CLOSED_PTY_CHILD"] = "1"
+env["SURCO_INTERACT_CLOSED_PTY_MODE"] = mode
+env["TERM"] = "xterm-256color"
+
+# Close master before child runs discard_pending / poll_event / prompt_input.
+os.close(master)
+proc = subprocess.Popen(
+    [exe, "--exact", "live_pty_crossterm_host_closed_pty_exits_without_spinning", "--nocapture"],
+    stdin=slave,
+    stdout=subprocess.PIPE,
+    stderr=slave,
+    env=env,
+    close_fds=True,
+)
+os.close(slave)
+out, _ = proc.communicate(timeout=5.0)
+sys.stdout.buffer.write(out)
+sys.exit(proc.returncode)
+"#;
+
+    for (mode, marker) in [
+        ("discard_pending", "CLOSED_PTY_DISCARD_ERR="),
+        ("poll_event", "CLOSED_PTY_POLL_ERR="),
+        ("prompt_input", "CLOSED_PTY_PROMPT_ERR=Unreadable"),
+    ] {
+        let out = Command::new("python3")
+            .args(["-c", script, mode])
+            .arg(&exe)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "closed-pty probe ({mode}) failed: status={:?}, stdout={stdout:?}, stderr={stderr:?}",
+            out.status
+        );
+        assert!(
+            stdout.contains(marker),
+            "missing marker {marker:?} for {mode}: stdout={stdout:?}, stderr={stderr:?}"
+        );
+    }
+
+    Ok(())
+}

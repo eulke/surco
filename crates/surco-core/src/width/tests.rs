@@ -344,3 +344,42 @@ fn truncate_and_middle_cut_at_tiny_widths_do_not_exceed_width() {
     assert_eq!(middle_cut("abcdef", 3, Glyphs::Ascii), "...");
     assert!(joined(&[], ",", 20).is_empty());
 }
+
+#[test]
+fn joined_strictly_honors_room_including_narrow_and_zero() {
+    assert!(joined(&["abc", "def"], " | ", 0).is_empty());
+    assert!(joined(&["abc", "def"], ",", 0).is_empty());
+
+    assert_eq!(joined(&["abc", "def"], " | ", 3), vec!["abc", "def"]);
+    assert_eq!(joined(&["ab", "cd"], ", ", 3), vec!["ab", "cd"]);
+    assert_eq!(joined(&["a b", "cd"], ", ", 3), vec!["a", "b, ", "cd"]);
+    assert_eq!(joined(&["abcdef", "gh"], ",", 3), vec!["abc", "def", "gh"]);
+
+    for room in 0..=12 {
+        for sep in [" | ", ", ", ",", ";"] {
+            for items in [
+                &["abc", "def"][..],
+                &["ab", "cd", "ef"][..],
+                &["a b", "c d e"][..],
+                &["abcdef", "ghijkl"][..],
+            ] {
+                let lines = joined(items, sep, room);
+                for line in &lines {
+                    assert!(
+                        cell_width(line) <= room,
+                        "joined({items:?}, {sep:?}, {room}) emitted {line:?} with width {} > {room}",
+                        cell_width(line)
+                    );
+                    assert_ne!(
+                        line.trim(),
+                        sep.trim(),
+                        "joined({items:?}, {sep:?}, {room}) emitted lone separator {line:?}"
+                    );
+                }
+            }
+            for line in joined(&["   ", "x"], sep, room) {
+                assert!(cell_width(&line) <= room);
+            }
+        }
+    }
+}

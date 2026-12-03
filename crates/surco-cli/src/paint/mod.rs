@@ -119,13 +119,45 @@ fn span(theme: &Theme, paint: Paint, span: &Span, line_fill: Option<Fill>) -> St
             escaped(theme.style(layer, span.tone, span.fill, line_fill), &text)
         }
     };
-    match (paint, &span.link) {
-        (Paint::Color { links: true, .. }, Some(target))
-            if !target.is_empty() && !target.chars().any(char::is_control) =>
-        {
+    match (paint, span.link.as_deref().and_then(sanitize_url)) {
+        (Paint::Color { links: true, .. }, Some(target)) => {
             format!("\x1b]8;;{target}\x1b\\{rendered}\x1b]8;;\x1b\\")
         }
         _ => rendered,
+    }
+}
+
+fn sanitize_url(raw: &str) -> Option<&str> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || matches!(ch, '"' | '\'' | '<' | '>' | '`' | '\\'))
+    {
+        return None;
+    }
+    let delim = trimmed.find([':', '/', '?', '#'])?;
+    if trimmed.as_bytes().get(delim) != Some(&b':') {
+        return None;
+    }
+    let scheme = &trimmed[..delim];
+    let rest = &trimmed[delim + 1..];
+    if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") {
+        let after_slashes = rest.strip_prefix("//")?;
+        if after_slashes.is_empty() || after_slashes.starts_with(['/', '?', '#']) {
+            return None;
+        }
+        Some(trimmed)
+    } else if scheme.eq_ignore_ascii_case("mailto") {
+        (!rest.is_empty()).then_some(trimmed)
+    } else if scheme.eq_ignore_ascii_case("file") {
+        let after_slashes = rest.strip_prefix("//")?;
+        (!after_slashes.is_empty()).then_some(trimmed)
+    } else {
+        None
     }
 }
 
@@ -203,7 +235,16 @@ pub fn strip_sgr(text: &str) -> String {
 fn skip_escape(escape: &str) -> &str {
     let mut bytes = escape.char_indices().skip(1);
     match bytes.next() {
-        Some((_, ']')) => escape.find("\x1b\\").map_or("", |end| &escape[end + 2..]),
+        Some((_, ']')) => {
+            let after_intro = &escape[2..];
+            let bel = after_intro.find('\x07').map(|end| end + 1);
+            let st = after_intro.find("\x1b\\").map(|end| end + 2);
+            match (bel, st) {
+                (Some(a), Some(b)) => &after_intro[a.min(b)..],
+                (Some(a), None) | (None, Some(a)) => &after_intro[a..],
+                (None, None) => "",
+            }
+        }
         Some((_, '[')) => bytes
             .find(|(_, c)| ('@'..='~').contains(c))
             .map_or("", |(end, _)| &escape[end + 1..]),

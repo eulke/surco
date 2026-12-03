@@ -715,3 +715,44 @@ fn empty_title_with_facts_after_headline_omits_empty_toc_entry() {
         "{body}"
     );
 }
+
+#[test]
+fn table_cells_render_added_removed_tones_and_avoid_nested_code() {
+    use surco_core::components::Cell;
+
+    let mut cmd_around = Cell::around("run ", "kndo check", " now");
+    cmd_around.tone = Tone::Command;
+    let table = Table::new(vec![
+        Column::new("a", Holds::Words),
+        Column::new("b", Holds::Id),
+    ])
+    .row(Row::new(vec![
+        Cell::toned(Tone::Added, "+added<script>"),
+        Cell::toned(Tone::Removed, "-removed"),
+    ]))
+    .row(Row::new(vec![
+        Cell::toned(Tone::Command, "run `kndo check` now"),
+        cmd_around,
+    ]))
+    .row(Row::new(vec![
+        Cell::plain("plain"),
+        Cell::around("pkg ", "cli-global", " target"),
+    ]));
+
+    let html = Html::new().body(&Doc::new().with(table));
+    assert_clean_html(&html);
+    assert!(html.contains("<ins>+added&lt;script&gt;</ins>"), "{html}");
+    assert!(html.contains("<del>-removed</del>"), "{html}");
+    assert!(
+        html.contains(r#"<td class="id"><code class="command">run kndo check now</code></td>"#),
+        "{html}"
+    );
+    assert!(
+        html.contains(r#"<td class="id">pkg <code>cli-global</code> target</td>"#),
+        "{html}"
+    );
+    assert!(
+        !html.contains("<code class=\"command\"><code") && !html.contains("<code><code"),
+        "nested <code> tags emitted: {html}"
+    );
+}

@@ -49,6 +49,8 @@ fn toned(tone: Tone, text: &str) -> String {
         (Some(class), _) => format!(r#"<span class="{class}">{text}</span>"#),
         (None, Tone::Strong) => format!("<b>{text}</b>"),
         (None, Tone::Command) => format!(r#"<code class="command">{text}</code>"#),
+        (None, Tone::Added) => format!("<ins>{text}</ins>"),
+        (None, Tone::Removed) => format!("<del>{text}</del>"),
         (None, _) => text.to_string(),
     }
 }
@@ -87,7 +89,11 @@ fn cell_html(cell: &Cell, holds: Holds) -> String {
     let text = match holds {
         Holds::Id => id_cell(cell),
         Holds::State | Holds::Words | Holds::Figure | Holds::Rest | Holds::Prose => {
-            text::words(&cell.text)
+            if cell.tone == Tone::Command {
+                text::esc(&cell.text).replace('\n', "<br>")
+            } else {
+                text::words(&cell.text)
+            }
         }
     };
     toned(cell.tone, &text)
@@ -102,12 +108,21 @@ fn id_cell(cell: &Cell) -> String {
     };
     let before = cell.text.get(..id.start).unwrap_or_default();
     let after = cell.text.get(id.end..).unwrap_or_default();
-    format!(
-        "{}<code>{}</code>{}",
-        text::words(before),
-        text::esc(mid),
-        text::words(after)
-    )
+    if cell.tone == Tone::Command {
+        format!(
+            "{}{}{}",
+            text::esc(before).replace('\n', "<br>"),
+            text::esc(mid),
+            text::esc(after).replace('\n', "<br>")
+        )
+    } else {
+        format!(
+            "{}<code>{}</code>{}",
+            text::words(before),
+            text::esc(mid),
+            text::words(after)
+        )
+    }
 }
 
 /// Renders command [`Evidence`] with quoted output and safe whole-output reference.
