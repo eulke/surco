@@ -428,6 +428,138 @@ sys.stdout.write(f"RC={rc}:ELAPSED={elapsed:.3f}\n")
     Ok(())
 }
 
+#[test]
+fn live_pty_run_repeated_resizes_never_drop_quit_or_spin() -> Result<(), Box<dyn std::error::Error>>
+{
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let mut app = PtyTestApp;
+        let exit = run(&mut app, RunConfig::default())?;
+        assert_eq!(exit, Exit::Left);
+        return Ok(());
+    }
+
+    let exe = std::env::current_exe()?;
+    let script = r#"
+import fcntl, os, pty, select, struct, subprocess, sys, termios, time
+
+exe = sys.argv[1]
+iterations = int(sys.argv[2])
+
+for idx in range(iterations):
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 14, 40, 0, 0))
+    env = os.environ.copy()
+    env["SURCO_TUI_PTY_CHILD"] = "1"
+    env["SURCO_TUI_PTY_MODE"] = "resize_stress"
+    env["TERM"] = "xterm-256color"
+
+    def child_setup():
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+    proc = subprocess.Popen(
+        [exe, "--exact", "live_pty_run_repeated_resizes_never_drop_quit_or_spin", "--nocapture"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        env=env,
+        preexec_fn=child_setup,
+        close_fds=True,
+    )
+    os.close(slave)
+    os.set_blocking(master, False)
+
+    buf = bytearray()
+    def drain():
+        while True:
+            try:
+                chunk = os.read(master, 65536)
+            except (BlockingIOError, OSError):
+                break
+            if not chunk:
+                break
+            buf.extend(chunk)
+
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 5.0:
+        r, _, _ = select.select([master], [], [], 0.02)
+        if r:
+            drain()
+        if b"\x1b[?2026l" in buf:
+            break
+    else:
+        proc.kill()
+        proc.wait()
+        os.close(master)
+        sys.stderr.write(f"iter {idx}: missing initial frame\n")
+        sys.exit(97)
+
+    start = len(buf)
+    fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 140, 0, 0))
+    if idx % 2 == 0:
+        # Half the iterations send 'q' immediately alongside TIOCSWINSZ (t2_a7_05 race).
+        os.write(master, b"q")
+    else:
+        # Half wait for the 140x40 re-render first, then send 'q'.
+        t1 = time.monotonic()
+        while time.monotonic() - t1 < 5.0:
+            r, _, _ = select.select([master], [], [], 0.02)
+            if r:
+                drain()
+            if b"\x1b[?2026l" in buf[start:]:
+                break
+        os.write(master, b"q")
+
+    t2 = time.monotonic()
+    rc = None
+    while time.monotonic() - t2 < 3.0:
+        r, _, _ = select.select([master], [], [], 0.02)
+        if r:
+            drain()
+        rc = proc.poll()
+        if rc is not None:
+            break
+
+    if rc is None:
+        proc.kill()
+        proc.wait()
+        os.close(master)
+        sys.stderr.write(f"iter {idx}: timed out waiting for exit after resize+'q'\n")
+        sys.exit(98)
+
+    if rc != 0:
+        os.close(master)
+        sys.stderr.write(f"iter {idx}: unexpected rc={rc}\n")
+        sys.exit(99)
+
+    attrs = termios.tcgetattr(master)
+    lflag = attrs[3]
+    os.close(master)
+    if not ((lflag & termios.ICANON) and (lflag & termios.ECHO)):
+        sys.stderr.write(f"iter {idx}: termios not restored\n")
+        sys.exit(100)
+
+sys.stdout.write(f"RESIZE_OK:{iterations}\n")
+"#;
+
+    let out = Command::new("python3")
+        .args(["-c", script])
+        .arg(&exe)
+        .arg("24")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "repeated resize PTY stress failed: status={:?}, stdout={stdout:?}, stderr={stderr:?}",
+        out.status
+    );
+    assert!(stdout.contains("RESIZE_OK:24"), "{stdout:?}");
+    Ok(())
+}
+
 #[cfg(feature = "async")]
 #[test]
 fn live_pty_run_async_handles_channel_event_and_asked_to_end()
