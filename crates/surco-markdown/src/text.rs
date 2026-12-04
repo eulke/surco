@@ -215,19 +215,25 @@ pub(super) fn line(line: &Line) -> String {
     line.spans()
         .iter()
         .map(|span| {
-            let rendered = match span.tone {
-                Tone::Strong if !span.text.trim().is_empty() => {
-                    format!("**{}**", plain_text(span.text.trim()))
-                }
-                Tone::Command if !span.text.trim().is_empty() => code_span(span.text.trim()),
-                _ => plain_text(&span.text),
-            };
-            match span
+            let safe_target = span
                 .link
                 .as_deref()
-                .filter(|target| is_safe_link_target(target) && !rendered.trim().is_empty())
-            {
-                Some(target) => {
+                .and_then(sanitize_link_target)
+                .filter(|_| !span.text.trim().is_empty());
+            let source = if safe_target.is_some() {
+                std::borrow::Cow::Owned(collapse_line_breaks(&span.text))
+            } else {
+                std::borrow::Cow::Borrowed(span.text.as_str())
+            };
+            let rendered = match span.tone {
+                Tone::Strong if !source.trim().is_empty() => {
+                    format!("**{}**", strong_inner(source.trim()))
+                }
+                Tone::Command if !source.trim().is_empty() => code_span(source.trim()),
+                _ => plain_text(&source),
+            };
+            match safe_target {
+                Some(target) if !rendered.trim().is_empty() => {
                     let label = if span.tone == Tone::Command {
                         rendered
                     } else {
@@ -235,7 +241,7 @@ pub(super) fn line(line: &Line) -> String {
                     };
                     format!("[{label}]({})", escape_link_destination(target))
                 }
-                None => rendered,
+                _ => rendered,
             }
         })
         .collect::<String>()
@@ -243,17 +249,91 @@ pub(super) fn line(line: &Line) -> String {
         .to_string()
 }
 
-fn is_safe_link_target(target: &str) -> bool {
-    !target.trim().is_empty() && !target.chars().any(char::is_control)
+fn collapse_line_breaks(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_break = false;
+    for ch in text.chars() {
+        if matches!(ch, '\r' | '\n') {
+            if !in_break {
+                out.push(' ');
+                in_break = true;
+            }
+        } else {
+            in_break = false;
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn sanitize_link_target(target: &str) -> Option<&str> {
+    if target.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().any(|ch| {
+        (ch.is_whitespace() && ch != ' ') || matches!(ch, '"' | '\'' | '<' | '>' | '`' | '\\')
+    }) {
+        return None;
+    }
+    if trimmed.starts_with("//") {
+        return None;
+    }
+    if trimmed.starts_with('#')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
+    {
+        return Some(trimmed);
+    }
+    let delim = trimmed.find([':', '/', '?', '#'])?;
+    if trimmed.as_bytes().get(delim) != Some(&b':') {
+        return None;
+    }
+    let scheme = &trimmed[..delim];
+    let rest = &trimmed[delim + 1..];
+    if scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http") {
+        let after_slashes = rest.strip_prefix("//")?;
+        if after_slashes.is_empty() || after_slashes.starts_with(['/', '?', '#', ' ']) {
+            return None;
+        }
+        Some(trimmed)
+    } else if scheme.eq_ignore_ascii_case("mailto") {
+        (!rest.is_empty() && !rest.chars().any(char::is_whitespace)).then_some(trimmed)
+    } else if scheme.eq_ignore_ascii_case("file") {
+        let after_slashes = rest.strip_prefix("//")?;
+        (!after_slashes.is_empty() && !after_slashes.starts_with(' ')).then_some(trimmed)
+    } else {
+        None
+    }
+}
+
+fn strong_inner(text: &str) -> String {
+    let plain = plain_text(text);
+    escape_outside_code_spans(&plain, |out, words| {
+        for ch in words.chars() {
+            match ch {
+                '*' => push_escape(out, "\\*"),
+                other => out.push(other),
+            }
+        }
+    })
 }
 
 fn escape_link_label(label: &str) -> String {
-    let mut out = String::with_capacity(label.len());
-    let mut rest = label;
+    escape_outside_code_spans(label, push_link_label_words)
+}
+
+fn escape_outside_code_spans(text: &str, mut push_words: impl FnMut(&mut String, &str)) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
     while let Some(at) = rest.find('`') {
         let prefix = &rest[..at];
         let backslashes = prefix.len() - prefix.trim_end_matches('\\').len();
-        push_link_label_words(&mut out, prefix);
+        push_words(&mut out, prefix);
         rest = &rest[at..];
         if backslashes % 2 == 1 {
             out.push('`');
@@ -272,7 +352,7 @@ fn escape_link_label(label: &str) -> String {
             }
         }
     }
-    push_link_label_words(&mut out, rest);
+    push_words(&mut out, rest);
     out
 }
 
@@ -294,6 +374,7 @@ fn escape_link_destination(target: &str) -> String {
             '(' => out.push_str("\\("),
             ')' => out.push_str("\\)"),
             ' ' => out.push_str("%20"),
+            '"' => out.push_str("%22"),
             '<' => out.push_str("%3C"),
             '>' => out.push_str("%3E"),
             other => out.push(other),

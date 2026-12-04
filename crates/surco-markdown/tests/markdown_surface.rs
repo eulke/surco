@@ -716,3 +716,92 @@ fn tree_multiline_sparkline_infinity_weighted_segment_bar_and_cjk_fault_width() 
         "{prefix_md}"
     );
 }
+
+#[test]
+fn link_sanitization_rejects_unsafe_schemes_and_hardens_labels_and_strong_spans() {
+    for bad in [
+        "javascript:alert(1)",
+        "JAVASCRIPT:alert(1)",
+        "  JaVaScRiPt:alert(2) ",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+        "about:blank",
+        "//evil.example/path",
+        "https:///missing-host",
+        "http://",
+        "file://",
+        "mailto:",
+        "relative/path.html",
+        "https://example.com/?a=\"onclick=\"alert(1)",
+        "https://example.com/?a='x'",
+        "https://example.com/<tag>",
+        "https://example.com/`code`",
+        "https://example.com/a\\b",
+        "https://example.com/\tbad",
+    ] {
+        let md = Markdown.draw(&Doc::new().with(Block::Lines(vec![Line::new().link(
+            Tone::Plain,
+            bad,
+            "click [here]",
+        )])));
+        assert_eq!(
+            md, "click [here]\n",
+            "unsafe target {bad:?} leaked into markdown: {md:?}"
+        );
+        assert!(
+            !md.to_ascii_lowercase().contains("javascript:")
+                && !md.to_ascii_lowercase().contains("vbscript:")
+                && !md.to_ascii_lowercase().contains("data:"),
+            "unexpected scheme in {md:?}"
+        );
+    }
+
+    for (safe, expected_dest) in [
+        ("https://example.com/ok", "https://example.com/ok"),
+        ("HTTPS://example.com/ok", "HTTPS://example.com/ok"),
+        ("http://localhost:8080/p", "http://localhost:8080/p"),
+        ("mailto:dev@example.com", "mailto:dev@example.com"),
+        ("file:///repo/src/lib.rs", "file:///repo/src/lib.rs"),
+        ("#section-1", "#section-1"),
+        ("/docs/guide", "/docs/guide"),
+        ("./local.md", "./local.md"),
+        ("../parent.md", "../parent.md"),
+    ] {
+        let md = Markdown.draw(&Doc::new().with(Block::Lines(vec![Line::new().link(
+            Tone::Plain,
+            safe,
+            "open",
+        )])));
+        assert_eq!(md, format!("[open]({expected_dest})\n"));
+    }
+
+    // Blank lines / carriage returns inside link labels collapse so the link cannot split paragraphs.
+    let multiline_links = Doc::new().with(Block::Lines(vec![
+        Line::new().link(Tone::Plain, "https://example.com", "line1\n\nline2"),
+        Line::new().link(Tone::Strong, "https://example.com", "bold1\r\n\r\nbold2"),
+        Line::new().link(Tone::Command, "https://example.com", "cmd1\n\ncmd2"),
+    ]));
+    assert_eq!(
+        Markdown.draw(&multiline_links),
+        concat!(
+            "[line1 line2](https://example.com)  \n",
+            "[**bold1 bold2**](https://example.com)  \n",
+            "[`cmd1 cmd2`](https://example.com)\n",
+        )
+    );
+
+    // Raw `**` inside Tone::Strong is escaped outside backtick code spans so emphasis never breaks out.
+    let strong_doc = Doc::new().with(Block::Lines(vec![
+        Line::new().push(Tone::Strong, "**a**b**"),
+        Line::new().link(Tone::Strong, "https://example.com", "**a**b**"),
+        Line::new().push(Tone::Strong, "**a** `x**y` **b**"),
+    ]));
+    assert_eq!(
+        Markdown.draw(&strong_doc),
+        concat!(
+            "**\\*\\*a\\*\\*b\\*\\***  \n",
+            "[**\\*\\*a\\*\\*b\\*\\***](https://example.com)  \n",
+            "**\\*\\*a\\*\\* `x**y` \\*\\*b\\*\\***\n",
+        )
+    );
+}

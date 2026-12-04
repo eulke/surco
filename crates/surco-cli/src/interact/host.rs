@@ -512,15 +512,28 @@ impl PromptHost for CrosstermHost {
     }
 
     fn poll_event(&mut self, timeout: Duration) -> io::Result<Option<HostEvent>> {
-        if self.should_stop() {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "prompt stopped"));
-        }
-        ensure_tty_alive()?;
-        if !crossterm::event::poll(timeout)? {
-            return Ok(None);
-        }
-        ensure_tty_alive()?;
-        let ev = crossterm::event::read()?;
+        const POLL_SLICE: Duration = Duration::from_millis(10);
+        let deadline = Instant::now().checked_add(timeout);
+        let ev = loop {
+            if self.should_stop() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "prompt stopped"));
+            }
+            // Probe TTY liveness in short slices instead of blocking inside
+            // crossterm::event::poll(timeout): crossterm 0.29's unix mio source
+            // loops forever on Ok(0)/EIO if the PTY master closes mid-poll.
+            ensure_tty_alive()?;
+            if crossterm::event::poll(Duration::ZERO)? {
+                ensure_tty_alive()?;
+                break crossterm::event::read()?;
+            }
+            let remaining = deadline.map_or(Duration::MAX, |end| {
+                end.saturating_duration_since(Instant::now())
+            });
+            if remaining.is_zero() {
+                return Ok(None);
+            }
+            std::thread::sleep(remaining.min(POLL_SLICE));
+        };
         let mut mapped = to_stroke(&ev);
         if let Some(HostEvent::Resize { columns, rows }) = &mut mapped {
             if !io::stdout().is_terminal() && io::stderr().is_terminal() {

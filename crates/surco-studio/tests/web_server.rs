@@ -130,6 +130,42 @@ fn web_server_render_api_escapes_xss_and_rejects_unsafe_osc8() -> Result<(), Box
     assert!(rust_code.contains("Doc::new()"));
     assert!(rust_code.contains(".at_depth(Depth::Dig)"));
 
+    let md_payload = serde_json::json!({
+        "preset": "kndo-fix",
+        "surface": "markdown",
+        "depth": "dig",
+        "width": 64,
+        "blocks": ["headline", "problem", "card", "next"],
+        "sample_text": "<script>alert(1)</script>",
+        "sample_link": "javascript:alert(1)"
+    })
+    .to_string();
+    let md_req = format!(
+        "POST /api/render HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{md_payload}",
+        md_payload.len()
+    );
+    let (md_status, _, md_body) = send_raw_http(port, md_req.as_bytes())?;
+    assert_eq!(md_status, 200);
+    let md_out: Value = serde_json::from_str(&md_body)?;
+    let md_plain = md_out["plain_text"]
+        .as_str()
+        .ok_or("missing markdown plain_text")?;
+    let md_preview = md_out["preview_html"]
+        .as_str()
+        .ok_or("missing markdown preview_html")?;
+    assert!(
+        !md_plain.to_ascii_lowercase().contains("javascript:"),
+        "markdown plain_text leaked javascript: {md_plain:?}"
+    );
+    assert!(
+        !md_preview.to_ascii_lowercase().contains("javascript:"),
+        "markdown preview_html leaked javascript: {md_preview:?}"
+    );
+    assert!(
+        md_plain.contains("`<script>alert(1)</script>`"),
+        "{md_plain:?}"
+    );
+
     handle.shutdown();
     Ok(())
 }

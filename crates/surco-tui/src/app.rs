@@ -330,7 +330,19 @@ where
             None => POLL_SLICE,
         };
 
-        if crossterm::event::poll(timeout)? {
+        crate::full_screen::ensure_input_alive()?;
+        let has_event = if crossterm::event::poll(Duration::ZERO)? {
+            true
+        } else if timeout.is_zero() {
+            false
+        } else if crate::full_screen::poll_input_ready(timeout)? {
+            crate::full_screen::ensure_input_alive()?;
+            crossterm::event::poll(Duration::ZERO)?
+        } else {
+            false
+        };
+
+        if has_event {
             let first = crossterm::event::read()?;
             if let Some(exit) = running.handle_terminal_event(
                 app,
@@ -339,7 +351,11 @@ where
             )? {
                 return Ok(exit);
             }
-            while crossterm::event::poll(Duration::ZERO)? {
+            loop {
+                crate::full_screen::ensure_input_alive()?;
+                if !crossterm::event::poll(Duration::ZERO)? {
+                    break;
+                }
                 let queued = crossterm::event::read()?;
                 if let Some(exit) = running.handle_terminal_event(
                     app,

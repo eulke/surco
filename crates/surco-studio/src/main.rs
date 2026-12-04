@@ -9,7 +9,7 @@
 )]
 #![cfg_attr(test, allow(clippy::unreachable))]
 
-use std::io;
+use std::io::{self, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,7 +30,7 @@ fn main() -> ExitCode {
         Command::Studio(args) => match run_studio(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
-                eprintln!("surco studio error: {err}");
+                let _ = writeln!(io::stderr(), "surco studio error: {err}");
                 ExitCode::FAILURE
             }
         },

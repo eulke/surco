@@ -11,6 +11,7 @@
 use std::io::{self, IsTerminal, Write, stdout};
 use std::panic::{self, PanicHookInfo};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use surco_cli::paint::{
@@ -165,6 +166,84 @@ fn give_back(title: &WindowTitle) -> io::Result<()> {
         disable_raw_mode(),
     ];
     steps.into_iter().collect()
+}
+
+#[cfg(unix)]
+pub(crate) fn ensure_input_alive() -> io::Result<()> {
+    use std::os::fd::AsFd;
+
+    use nix::errno::Errno;
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+
+    let stdin = io::stdin();
+    let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
+    loop {
+        match poll(&mut fds, PollTimeout::ZERO) {
+            Ok(_) => {
+                let revents = fds[0].revents().unwrap_or(PollFlags::empty());
+                if revents.intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "terminal input closed",
+                    ));
+                }
+                return Ok(());
+            }
+            Err(Errno::EINTR) => continue,
+            Err(err) => return Err(io::Error::from(err)),
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn ensure_input_alive() -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+pub(crate) fn poll_input_ready(timeout: Duration) -> io::Result<bool> {
+    use std::os::fd::AsFd;
+
+    use nix::errno::Errno;
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+
+    // Wait via nix::poll instead of blocking inside crossterm::event::poll(timeout):
+    // crossterm 0.29's unix mio reader loops indefinitely on Ok(0)/EIO when the
+    // PTY master closes mid-poll.
+    let stdin = io::stdin();
+    let mut fds = [PollFd::new(stdin.as_fd(), PollFlags::POLLIN)];
+    let poll_timeout = if timeout.is_zero() {
+        PollTimeout::ZERO
+    } else if let Ok(ms) = u32::try_from(timeout.as_millis()) {
+        PollTimeout::try_from(ms.max(1)).unwrap_or(PollTimeout::MAX)
+    } else {
+        PollTimeout::MAX
+    };
+
+    match poll(&mut fds, poll_timeout) {
+        Ok(0) => Ok(false),
+        Ok(_) => {
+            let revents = fds[0].revents().unwrap_or(PollFlags::empty());
+            if revents.intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL) {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "terminal input closed",
+                ));
+            }
+            Ok(revents.contains(PollFlags::POLLIN))
+        }
+        Err(Errno::EINTR) => {
+            ensure_input_alive()?;
+            Ok(true)
+        }
+        Err(err) => Err(io::Error::from(err)),
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn poll_input_ready(timeout: Duration) -> io::Result<bool> {
+    crossterm::event::poll(timeout)
 }
 
 #[cfg(test)]
