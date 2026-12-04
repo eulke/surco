@@ -1558,6 +1558,24 @@ fn live_pty_crossterm_host_rdonly_stdin_closed_with_live_stderr_exits_without_sp
                 drop(guard);
                 println!("RDONLY_POLL_ERR={}", err.kind());
             }
+            "poll_loop" => {
+                let mut guard = TerminalGuard::raw(&mut host)?;
+                guard.host_mut().write_bytes(b"RDONLY_LOOP_READY\r\n")?;
+                guard.host_mut().flush()?;
+                let err = loop {
+                    match guard.host_mut().poll_event(Duration::ZERO) {
+                        Ok(None) => {}
+                        Ok(Some(_)) => {}
+                        Err(err) => break err,
+                    }
+                    match guard.host_mut().poll_event(Duration::from_millis(2)) {
+                        Ok(None) | Ok(Some(_)) => {}
+                        Err(err) => break err,
+                    }
+                };
+                drop(guard);
+                println!("RDONLY_LOOP_ERR={}", err.kind());
+            }
             "prompt_card" => {
                 let card = CardPrompt::new("Proceed?", [CardAction::new("ok", "ok")]);
                 let err = prompt_card(&mut host, card)
@@ -1577,75 +1595,95 @@ import fcntl, os, pty, select, struct, subprocess, sys, termios, time
 mode = sys.argv[1]
 exe = sys.argv[2]
 marker = sys.argv[3].encode("ascii")
+iterations = int(sys.argv[4])
+out_marker = sys.argv[5].encode("ascii")
 
-m_in, s_in = pty.openpty()
-m_err, s_err = pty.openpty()
-fcntl.ioctl(s_err, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-s_in_ro = os.open(os.ttyname(s_in), os.O_RDONLY)
-os.close(s_in)
+for i in range(iterations):
+    m_in, s_in = pty.openpty()
+    m_err, s_err = pty.openpty()
+    fcntl.ioctl(s_err, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    s_in_ro = os.open(os.ttyname(s_in), os.O_RDONLY)
+    os.close(s_in)
 
-env = os.environ.copy()
-env["SURCO_INTERACT_RDONLY_STDIN_PTY_CHILD"] = "1"
-env["SURCO_INTERACT_RDONLY_STDIN_PTY_MODE"] = mode
-env["TERM"] = "xterm-256color"
+    env = os.environ.copy()
+    env["SURCO_INTERACT_RDONLY_STDIN_PTY_CHILD"] = "1"
+    env["SURCO_INTERACT_RDONLY_STDIN_PTY_MODE"] = mode
+    env["TERM"] = "xterm-256color"
 
-proc = subprocess.Popen(
-    [exe, "--exact", "live_pty_crossterm_host_rdonly_stdin_closed_with_live_stderr_exits_without_spinning", "--nocapture"],
-    stdin=s_in_ro,
-    stdout=subprocess.PIPE,
-    stderr=s_err,
-    env=env,
-    close_fds=True,
-)
-os.close(s_in_ro)
-os.close(s_err)
-os.set_blocking(m_err, False)
+    proc = subprocess.Popen(
+        [exe, "--exact", "live_pty_crossterm_host_rdonly_stdin_closed_with_live_stderr_exits_without_spinning", "--nocapture"],
+        stdin=s_in_ro,
+        stdout=subprocess.PIPE,
+        stderr=s_err,
+        env=env,
+        close_fds=True,
+    )
+    os.close(s_in_ro)
+    os.close(s_err)
+    os.set_blocking(m_err, False)
 
-buf = bytearray()
-deadline = time.monotonic() + 5.0
-saw_marker = False
-while time.monotonic() < deadline:
-    r, _, _ = select.select([m_err], [], [], 0.02)
-    if r:
-        while True:
-            try:
-                chunk = os.read(m_err, 4096)
-            except (BlockingIOError, OSError):
-                chunk = b""
-            if not chunk:
+    buf = bytearray()
+    deadline = time.monotonic() + 5.0
+    saw_marker = False
+    while time.monotonic() < deadline:
+        r, _, _ = select.select([m_err], [], [], 0.02)
+        if r:
+            while True:
+                try:
+                    chunk = os.read(m_err, 4096)
+                except (BlockingIOError, OSError):
+                    chunk = b""
+                if not chunk:
+                    break
+                buf.extend(chunk)
+            if marker in buf:
+                saw_marker = True
                 break
-            buf.extend(chunk)
-        if marker in buf:
-            saw_marker = True
-            break
 
-if not saw_marker:
+    if not saw_marker:
+        os.close(m_in)
+        os.close(m_err)
+        proc.kill()
+        proc.wait()
+        sys.stderr.write(f"iter={i} did not observe marker {marker!r}; buf={bytes(buf)!r}\n")
+        sys.exit(98)
+
+    # Sweep jitter across poll/read TOCTOU boundaries and close ONLY stdin master while keeping stderr PTY open.
+    if iterations > 1:
+        time.sleep((i % 20) * 0.0005)
+    else:
+        time.sleep(0.05)
+    t0 = time.monotonic()
     os.close(m_in)
+    try:
+        out, _ = proc.communicate(timeout=1.5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        os.close(m_err)
+        sys.stderr.write(f"iter={i} mode={mode} SPIN_TIMEOUT after 1.5s\n")
+        sys.exit(99)
+    elapsed = time.monotonic() - t0
     os.close(m_err)
-    proc.kill()
-    sys.stderr.write(f"did not observe marker {marker!r}; buf={bytes(buf)!r}\n")
-    sys.exit(98)
-
-# Close ONLY stdin master while keeping stderr PTY open!
-time.sleep(0.05)
-t0 = time.monotonic()
-os.close(m_in)
-out, _ = proc.communicate(timeout=1.5)
-elapsed = time.monotonic() - t0
-os.close(m_err)
-sys.stdout.buffer.write(out)
-sys.stdout.write(f"ELAPSED={elapsed:.3f}\n")
-sys.exit(proc.returncode)
+    if proc.returncode != 0 or out_marker not in out:
+        sys.stderr.write(f"iter={i} mode={mode} rc={proc.returncode} out={out!r}\n")
+        sys.exit(proc.returncode or 1)
+    if i == iterations - 1:
+        sys.stdout.buffer.write(out)
+        sys.stdout.write(f"ITERS={iterations} LAST_ELAPSED={elapsed:.3f}\n")
 "#;
 
-    for (mode, wait_marker, out_marker) in [
-        ("poll_event", "RDONLY_POLL_READY", "RDONLY_POLL_ERR="),
-        ("prompt_card", SYNC_END, "RDONLY_CARD_ERR=Unreadable"),
+    for (mode, wait_marker, iterations, out_marker) in [
+        ("poll_event", "RDONLY_POLL_READY", "1", "RDONLY_POLL_ERR="),
+        ("poll_loop", "RDONLY_LOOP_READY", "20", "RDONLY_LOOP_ERR="),
+        ("prompt_card", SYNC_END, "5", "RDONLY_CARD_ERR=Unreadable"),
     ] {
         let out = Command::new("python3")
             .args(["-c", script, mode])
             .arg(&exe)
             .arg(wait_marker)
+            .arg(iterations)
+            .arg(out_marker)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .output()?;
@@ -1653,7 +1691,7 @@ sys.exit(proc.returncode)
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(
             out.status.success(),
-            "rdonly stdin closed-pty ({mode}) failed: status={:?}, stdout={stdout:?}, stderr={stderr:?}",
+            "rdonly stdin closed-pty ({mode} x{iterations}) failed: status={:?}, stdout={stdout:?}, stderr={stderr:?}",
             out.status
         );
         assert!(

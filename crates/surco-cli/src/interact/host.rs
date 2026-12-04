@@ -223,7 +223,7 @@ impl<H: PromptHost + ?Sized> Drop for TerminalGuard<'_, H> {
 }
 
 #[cfg(unix)]
-const STDERR_SIZE_TTL: Duration = Duration::from_millis(500);
+const STDERR_SIZE_TTL: Duration = Duration::from_millis(200);
 
 #[cfg(unix)]
 fn probe_fd_alive(fd: std::os::fd::BorrowedFd<'_>, ignore_ebadf: bool) -> io::Result<()> {
@@ -270,11 +270,18 @@ fn poll_stdin_alive(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
 }
 
 #[cfg(unix)]
-fn ensure_tty_alive() -> io::Result<()> {
+fn ensure_stderr_alive() -> io::Result<()> {
     use std::os::fd::AsFd;
     if io::stderr().is_terminal() {
         probe_fd_alive(io::stderr().as_fd(), false)?;
     }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn ensure_tty_alive() -> io::Result<()> {
+    use std::os::fd::AsFd;
+    ensure_stderr_alive()?;
     if io::stdin().is_terminal() {
         poll_stdin_alive(io::stdin().as_fd())?;
         probe_fd_alive(io::stdin().as_fd(), true)?;
@@ -308,8 +315,13 @@ fn stderr_tty_size() -> Option<(usize, usize)> {
     (cols > 0 && rows > 0).then_some((cols, rows))
 }
 
-/// Live terminal backend powered by `crossterm`, writing inline prompts to
-/// `stderr` while keeping `stdout` clean for structured command output.
+/// Live terminal backend writing inline prompts to `stderr` while keeping
+/// `stdout` clean for structured command output.
+///
+/// On Unix, input is polled and read directly via `nix::poll` and unbuffered
+/// `std::fs::File::read` on `stdin` rather than `crossterm::event::{poll, read}`
+/// so closed PTYs (`POLLHUP` / `Ok(0)` / `EIO`) and `SIGWINCH` transitions
+/// never spin or drop events.
 pub struct CrosstermHost {
     env: TerminalEnv,
     color_when: ColorWhen,
@@ -321,6 +333,8 @@ pub struct CrosstermHost {
     hidden: Arc<AtomicBool>,
     cached_stderr_size: Mutex<Option<(Instant, (usize, usize))>>,
     stop: Option<Arc<AtomicBool>>,
+    #[cfg(unix)]
+    unix_events: Option<unix_events::UnixHostEvents>,
 }
 
 impl CrosstermHost {
@@ -345,6 +359,8 @@ impl CrosstermHost {
             hidden: Arc::new(AtomicBool::new(false)),
             cached_stderr_size: Mutex::new(None),
             stop: None,
+            #[cfg(unix)]
+            unix_events: None,
         }
     }
 
@@ -525,70 +541,89 @@ impl PromptHost for CrosstermHost {
     }
 
     fn discard_pending(&mut self) -> io::Result<()> {
-        const MAX_DISCARD_EVENTS: usize = 4096;
-        for _ in 0..MAX_DISCARD_EVENTS {
-            ensure_tty_alive()?;
-            if !crossterm::event::poll(Duration::ZERO)? {
-                break;
+        #[cfg(unix)]
+        {
+            ensure_stderr_alive()?;
+            if self.unix_events.is_none() {
+                let initial_size = self.size().ok();
+                self.unix_events = Some(unix_events::UnixHostEvents::new(initial_size)?);
             }
-            ensure_tty_alive()?;
-            let _ = crossterm::event::read()?;
+            if let Some(events) = self.unix_events.as_mut() {
+                return events.discard_pending();
+            }
+            Ok(())
         }
-        Ok(())
+        #[cfg(not(unix))]
+        {
+            const MAX_DISCARD_EVENTS: usize = 4096;
+            for _ in 0..MAX_DISCARD_EVENTS {
+                ensure_tty_alive()?;
+                if !crossterm::event::poll(Duration::ZERO)? {
+                    break;
+                }
+                ensure_tty_alive()?;
+                let _ = crossterm::event::read()?;
+            }
+            Ok(())
+        }
     }
 
     fn poll_event(&mut self, timeout: Duration) -> io::Result<Option<HostEvent>> {
-        const POLL_SLICE: Duration = Duration::from_millis(10);
-        let deadline = Instant::now().checked_add(timeout);
-        let ev = loop {
+        #[cfg(unix)]
+        {
             if self.should_stop() {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "prompt stopped"));
             }
-            // Probe TTY liveness in short slices instead of blocking inside
-            // crossterm::event::poll(timeout): crossterm 0.29's unix mio source
-            // loops forever on Ok(0)/EIO if the PTY master closes mid-poll.
-            ensure_tty_alive()?;
-            if crossterm::event::poll(Duration::ZERO)? {
-                ensure_tty_alive()?;
-                break crossterm::event::read()?;
+            ensure_stderr_alive()?;
+            if self.unix_events.is_none() {
+                let initial_size = self.size().ok();
+                self.unix_events = Some(unix_events::UnixHostEvents::new(initial_size)?);
             }
-            let remaining = deadline.map_or(Duration::MAX, |end| {
-                end.saturating_duration_since(Instant::now())
-            });
-            if remaining.is_zero() {
+            let raw_active = self.raw_active.load(Ordering::Acquire);
+            let Some(events) = self.unix_events.as_mut() else {
                 return Ok(None);
-            }
-            std::thread::sleep(remaining.min(POLL_SLICE));
-        };
-        let mut mapped = to_stroke(&ev);
-        if let Some(HostEvent::Resize { columns, rows }) = &mut mapped {
-            if !io::stdout().is_terminal() && io::stderr().is_terminal() {
-                {
-                    let mut cache = self
-                        .cached_stderr_size
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    *cache = None;
+            };
+            events.poll_next(
+                timeout,
+                raw_active,
+                &self.cached_stderr_size,
+                self.stop.as_deref(),
+            )
+        }
+        #[cfg(not(unix))]
+        {
+            const POLL_SLICE: Duration = Duration::from_millis(10);
+            let deadline = Instant::now().checked_add(timeout);
+            let ev = loop {
+                if self.should_stop() {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "prompt stopped"));
                 }
-                #[cfg(unix)]
-                if let Some((cols, row_count)) = stderr_tty_size() {
-                    let mut cache = self
-                        .cached_stderr_size
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner);
-                    *cache = Some((Instant::now(), (cols, row_count)));
-                    *columns = cols;
-                    *rows = row_count;
+                ensure_tty_alive()?;
+                if crossterm::event::poll(Duration::ZERO)? {
+                    ensure_tty_alive()?;
+                    break crossterm::event::read()?;
                 }
-            } else if *columns > 0 && *rows > 0 {
+                let remaining = deadline.map_or(Duration::MAX, |end| {
+                    end.saturating_duration_since(Instant::now())
+                });
+                if remaining.is_zero() {
+                    return Ok(None);
+                }
+                std::thread::sleep(remaining.min(POLL_SLICE));
+            };
+            let mut mapped = to_stroke(&ev);
+            if let Some(HostEvent::Resize { columns, rows }) = &mut mapped
+                && *columns > 0
+                && *rows > 0
+            {
                 let mut cache = self
                     .cached_stderr_size
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 *cache = Some((Instant::now(), (*columns, *rows)));
             }
+            Ok(mapped)
         }
-        Ok(mapped)
     }
 
     fn write_bytes(&mut self, bytes: &[u8]) -> io::Result<()> {
@@ -961,6 +996,969 @@ impl PromptHost for MockHost {
     }
 }
 
+#[cfg(unix)]
+mod unix_events {
+    use std::collections::VecDeque;
+    use std::fs::File;
+    use std::io::{self, IsTerminal, Read};
+    use std::os::fd::AsFd;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, PoisonError};
+    use std::time::{Duration, Instant};
+
+    use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
+    use nix::errno::Errno;
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+
+    use super::{HostEvent, STDERR_SIZE_TTL, ensure_stderr_alive, stderr_tty_size, to_stroke};
+
+    // Level-triggered nix::poll + direct unbuffered File::read(2) on stdin.
+    // crossterm 0.29's Unix mio/kqueue source loops forever on Ok(0)/EIO if a
+    // PTY master closes in the TOCTOU window between liveness probing and
+    // crossterm::event::poll, and can drop keystrokes on simultaneous SIGWINCH.
+    const RESIZE_CHECK_SLICE: Duration = Duration::from_millis(25);
+    const ESC_GRACE: Duration = Duration::from_millis(20);
+    const MAX_READ_BATCH: usize = 64 * 1024;
+    const MAX_DISCARD_BATCHES: usize = 64;
+    const MAX_CSI_BYTES: usize = 256;
+    const MAX_OSC_BYTES: usize = 4096;
+    const MAX_PASTE_BYTES: usize = 1024 * 1024;
+
+    pub(super) struct UnixHostEvents {
+        input: File,
+        buf: Vec<u8>,
+        queued: VecDeque<HostEvent>,
+        last_size: Option<(usize, usize)>,
+        saw_eof: bool,
+    }
+
+    impl UnixHostEvents {
+        pub(super) fn new(initial_size: Option<(usize, usize)>) -> io::Result<Self> {
+            let owned = io::stdin().as_fd().try_clone_to_owned()?;
+            Ok(Self::from_file(File::from(owned), initial_size))
+        }
+
+        pub(super) fn from_file(input: File, initial_size: Option<(usize, usize)>) -> Self {
+            Self {
+                input,
+                buf: Vec::with_capacity(256),
+                queued: VecDeque::with_capacity(16),
+                last_size: initial_size,
+                saw_eof: false,
+            }
+        }
+
+        pub(super) fn discard_pending(&mut self) -> io::Result<()> {
+            self.queued.clear();
+            self.buf.clear();
+            if self.saw_eof {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "terminal input closed",
+                ));
+            }
+            for _ in 0..MAX_DISCARD_BATCHES {
+                ensure_stderr_alive()?;
+                let mut fds = [PollFd::new(self.input.as_fd(), PollFlags::POLLIN)];
+                match poll(&mut fds, PollTimeout::ZERO) {
+                    Err(Errno::EINTR) => continue,
+                    Err(err) => return Err(io::Error::from(err)),
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let revents = fds[0].revents().unwrap_or(PollFlags::empty());
+                        if revents.contains(PollFlags::POLLIN) {
+                            let res = self.drain_available_bytes();
+                            self.buf.clear();
+                            res?;
+                            if self.saw_eof {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::BrokenPipe,
+                                    "terminal input closed",
+                                ));
+                            }
+                        } else if revents.intersects(
+                            PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL,
+                        ) {
+                            self.saw_eof = true;
+                            return Err(io::Error::new(
+                                io::ErrorKind::BrokenPipe,
+                                "terminal input closed",
+                            ));
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        pub(super) fn poll_next(
+            &mut self,
+            timeout: Duration,
+            raw_active: bool,
+            cached_stderr_size: &Mutex<Option<(Instant, (usize, usize))>>,
+            stop: Option<&AtomicBool>,
+        ) -> io::Result<Option<HostEvent>> {
+            if let Some(ev) = self.queued.pop_front() {
+                return Ok(Some(ev));
+            }
+            if !self.saw_eof {
+                self.read_nonblocking_and_parse(timeout.is_zero(), raw_active)?;
+                self.check_resize(cached_stderr_size)?;
+                if let Some(ev) = self.queued.pop_front() {
+                    return Ok(Some(ev));
+                }
+            } else if !self.buf.is_empty() {
+                parse_and_queue(&mut self.buf, &mut self.queued, false, false, raw_active);
+                if let Some(ev) = self.queued.pop_front() {
+                    return Ok(Some(ev));
+                }
+            }
+            if self.saw_eof && self.buf.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "terminal input closed",
+                ));
+            }
+            if timeout.is_zero() {
+                return Ok(None);
+            }
+
+            let deadline = Instant::now().checked_add(timeout);
+            loop {
+                if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "prompt stopped"));
+                }
+                ensure_stderr_alive()?;
+                self.check_resize(cached_stderr_size)?;
+                if let Some(ev) = self.queued.pop_front() {
+                    return Ok(Some(ev));
+                }
+                if self.saw_eof && self.buf.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "terminal input closed",
+                    ));
+                }
+
+                let remaining = deadline.map_or(Duration::MAX, |end| {
+                    end.saturating_duration_since(Instant::now())
+                });
+                if remaining.is_zero() {
+                    if needs_esc_grace(&self.buf) {
+                        parse_and_queue(
+                            &mut self.buf,
+                            &mut self.queued,
+                            !self.saw_eof,
+                            false,
+                            raw_active,
+                        );
+                        if let Some(ev) = self.queued.pop_front() {
+                            return Ok(Some(ev));
+                        }
+                    }
+                    return Ok(None);
+                }
+
+                let slice = if needs_esc_grace(&self.buf) {
+                    remaining.min(ESC_GRACE)
+                } else {
+                    remaining.min(RESIZE_CHECK_SLICE)
+                };
+
+                let mut fds = [PollFd::new(self.input.as_fd(), PollFlags::POLLIN)];
+                match poll(&mut fds, to_poll_timeout(slice)) {
+                    Err(Errno::EINTR) => continue,
+                    Err(err) => return Err(io::Error::from(err)),
+                    Ok(0) => {
+                        if needs_esc_grace(&self.buf) {
+                            parse_and_queue(
+                                &mut self.buf,
+                                &mut self.queued,
+                                !self.saw_eof,
+                                false,
+                                raw_active,
+                            );
+                            if let Some(ev) = self.queued.pop_front() {
+                                return Ok(Some(ev));
+                            }
+                        }
+                    }
+                    Ok(_) => {
+                        let revents = fds[0].revents().unwrap_or(PollFlags::empty());
+                        if revents.contains(PollFlags::POLLIN) {
+                            self.drain_available_bytes()?;
+                            parse_and_queue(
+                                &mut self.buf,
+                                &mut self.queued,
+                                !self.saw_eof,
+                                !self.saw_eof,
+                                raw_active,
+                            );
+                            if !self.saw_eof && needs_esc_grace(&self.buf) && self.queued.is_empty()
+                            {
+                                self.finish_incomplete_sequence(raw_active)?;
+                            }
+                            self.check_resize(cached_stderr_size)?;
+                            if let Some(ev) = self.queued.pop_front() {
+                                return Ok(Some(ev));
+                            }
+                            if self.saw_eof && self.buf.is_empty() {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::BrokenPipe,
+                                    "terminal input closed",
+                                ));
+                            }
+                        } else if revents.intersects(
+                            PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL,
+                        ) {
+                            self.saw_eof = true;
+                            parse_and_queue(
+                                &mut self.buf,
+                                &mut self.queued,
+                                false,
+                                false,
+                                raw_active,
+                            );
+                            if let Some(ev) = self.queued.pop_front() {
+                                return Ok(Some(ev));
+                            }
+                            return Err(io::Error::new(
+                                io::ErrorKind::BrokenPipe,
+                                "terminal input closed",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        fn read_nonblocking_and_parse(
+            &mut self,
+            wait_esc_grace: bool,
+            raw_active: bool,
+        ) -> io::Result<()> {
+            let mut fds = [PollFd::new(self.input.as_fd(), PollFlags::POLLIN)];
+            loop {
+                match poll(&mut fds, PollTimeout::ZERO) {
+                    Err(Errno::EINTR) => continue,
+                    Err(err) => return Err(io::Error::from(err)),
+                    Ok(0) => {
+                        if !self.buf.is_empty() {
+                            if wait_esc_grace && needs_esc_grace(&self.buf) {
+                                self.finish_incomplete_sequence(raw_active)?;
+                            } else {
+                                parse_and_queue(
+                                    &mut self.buf,
+                                    &mut self.queued,
+                                    true,
+                                    true,
+                                    raw_active,
+                                );
+                            }
+                        }
+                        return Ok(());
+                    }
+                    Ok(_) => {
+                        let revents = fds[0].revents().unwrap_or(PollFlags::empty());
+                        if revents.contains(PollFlags::POLLIN) {
+                            self.drain_available_bytes()?;
+                            parse_and_queue(
+                                &mut self.buf,
+                                &mut self.queued,
+                                !self.saw_eof,
+                                !self.saw_eof,
+                                raw_active,
+                            );
+                            if !self.saw_eof
+                                && wait_esc_grace
+                                && needs_esc_grace(&self.buf)
+                                && self.queued.is_empty()
+                            {
+                                self.finish_incomplete_sequence(raw_active)?;
+                            }
+                            if self.saw_eof && self.buf.is_empty() && self.queued.is_empty() {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::BrokenPipe,
+                                    "terminal input closed",
+                                ));
+                            }
+                            return Ok(());
+                        }
+                        if revents.intersects(
+                            PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL,
+                        ) {
+                            self.saw_eof = true;
+                            parse_and_queue(
+                                &mut self.buf,
+                                &mut self.queued,
+                                false,
+                                false,
+                                raw_active,
+                            );
+                            if self.queued.is_empty() {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::BrokenPipe,
+                                    "terminal input closed",
+                                ));
+                            }
+                            return Ok(());
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
+
+        fn finish_incomplete_sequence(&mut self, raw_active: bool) -> io::Result<()> {
+            let grace_end = Instant::now() + ESC_GRACE;
+            while needs_esc_grace(&self.buf) && self.queued.is_empty() && !self.saw_eof {
+                let remaining = grace_end.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let mut fds = [PollFd::new(self.input.as_fd(), PollFlags::POLLIN)];
+                match poll(&mut fds, to_poll_timeout(remaining)) {
+                    Err(Errno::EINTR) => continue,
+                    Err(err) => return Err(io::Error::from(err)),
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let revents = fds[0].revents().unwrap_or(PollFlags::empty());
+                        if revents.contains(PollFlags::POLLIN) {
+                            self.drain_available_bytes()?;
+                            parse_and_queue(
+                                &mut self.buf,
+                                &mut self.queued,
+                                !self.saw_eof,
+                                !self.saw_eof,
+                                raw_active,
+                            );
+                        } else if revents.intersects(
+                            PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL,
+                        ) {
+                            self.saw_eof = true;
+                            break;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+            if self.queued.is_empty() && !self.buf.is_empty() {
+                parse_and_queue(
+                    &mut self.buf,
+                    &mut self.queued,
+                    !self.saw_eof,
+                    false,
+                    raw_active,
+                );
+            }
+            Ok(())
+        }
+
+        fn drain_available_bytes(&mut self) -> io::Result<()> {
+            let mut tmp = [0u8; 4096];
+            let mut total = 0usize;
+            loop {
+                match self.input.read(&mut tmp) {
+                    Ok(0) => {
+                        self.saw_eof = true;
+                        break;
+                    }
+                    Ok(n) => {
+                        self.buf.extend_from_slice(&tmp[..n]);
+                        total += n;
+                        if total >= MAX_READ_BATCH {
+                            break;
+                        }
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(err) => {
+                        self.saw_eof = true;
+                        if self.buf.is_empty() && self.queued.is_empty() {
+                            return Err(io::Error::new(io::ErrorKind::BrokenPipe, err));
+                        }
+                        break;
+                    }
+                }
+
+                let mut fds = [PollFd::new(self.input.as_fd(), PollFlags::POLLIN)];
+                let ready = loop {
+                    match poll(&mut fds, PollTimeout::ZERO) {
+                        Err(Errno::EINTR) => continue,
+                        Err(err) => return Err(io::Error::from(err)),
+                        Ok(0) => break false,
+                        Ok(_) => {
+                            let revents = fds[0].revents().unwrap_or(PollFlags::empty());
+                            if revents.contains(PollFlags::POLLIN) {
+                                break true;
+                            }
+                            if revents.intersects(
+                                PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL,
+                            ) {
+                                self.saw_eof = true;
+                            }
+                            break false;
+                        }
+                    }
+                };
+                if !ready {
+                    break;
+                }
+            }
+            Ok(())
+        }
+
+        fn check_resize(
+            &mut self,
+            cached_stderr_size: &Mutex<Option<(Instant, (usize, usize))>>,
+        ) -> io::Result<()> {
+            ensure_stderr_alive()?;
+            let current = query_terminal_size(cached_stderr_size);
+            if let Some((columns, rows)) = current {
+                if let Some(prev) = self.last_size {
+                    if (columns, rows) != prev {
+                        self.last_size = Some((columns, rows));
+                        self.queued.push_back(HostEvent::Resize { columns, rows });
+                    }
+                } else {
+                    self.last_size = Some((columns, rows));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn query_terminal_size(
+        cached_stderr_size: &Mutex<Option<(Instant, (usize, usize))>>,
+    ) -> Option<(usize, usize)> {
+        if !io::stdout().is_terminal() && io::stderr().is_terminal() {
+            {
+                let cache = cached_stderr_size
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some((at, size)) = *cache
+                    && at.elapsed() < STDERR_SIZE_TTL
+                {
+                    return Some(size);
+                }
+            }
+            let size = stderr_tty_size()?;
+            let mut cache = cached_stderr_size
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *cache = Some((Instant::now(), size));
+            return Some(size);
+        }
+        if let Ok((cols, rows)) = crossterm::terminal::size()
+            && cols > 0
+            && rows > 0
+        {
+            let size = (usize::from(cols), usize::from(rows));
+            let mut cache = cached_stderr_size
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *cache = Some((Instant::now(), size));
+            return Some(size);
+        }
+        None
+    }
+
+    fn to_poll_timeout(timeout: Duration) -> PollTimeout {
+        if timeout.is_zero() {
+            PollTimeout::ZERO
+        } else if let Ok(ms) = u32::try_from(timeout.as_millis()) {
+            PollTimeout::try_from(ms.max(1)).unwrap_or(PollTimeout::MAX)
+        } else {
+            PollTimeout::MAX
+        }
+    }
+
+    fn needs_esc_grace(buf: &[u8]) -> bool {
+        buf.first() == Some(&b'\x1b')
+            && !buf.starts_with(b"\x1b[200~")
+            && !(buf.len() > 1 && is_incomplete_utf8(&buf[1..]))
+    }
+
+    fn is_incomplete_utf8(buf: &[u8]) -> bool {
+        let Some(&first) = buf.first() else {
+            return false;
+        };
+        let expected_len = match first {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => return false,
+        };
+        buf.len() < expected_len
+            && buf
+                .iter()
+                .skip(1)
+                .all(|&byte| (byte & 0b1100_0000) == 0b1000_0000)
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum ParseStep {
+        Event(usize, Event),
+        Skip(usize),
+        NeedMore,
+    }
+
+    fn parse_and_queue(
+        buf: &mut Vec<u8>,
+        out: &mut VecDeque<HostEvent>,
+        wait_utf8: bool,
+        wait_esc: bool,
+        raw_active: bool,
+    ) {
+        let mut raw_events = VecDeque::new();
+        parse_buffered_with(buf, &mut raw_events, wait_utf8, wait_esc, raw_active);
+        for ev in raw_events {
+            if let Some(mapped) = to_stroke(&ev) {
+                out.push_back(mapped);
+            }
+        }
+    }
+
+    pub(super) fn parse_buffered_with(
+        buf: &mut Vec<u8>,
+        out: &mut VecDeque<Event>,
+        wait_utf8: bool,
+        wait_esc: bool,
+        raw_active: bool,
+    ) {
+        while !buf.is_empty() {
+            match parse_one(buf, wait_utf8, wait_esc, raw_active) {
+                ParseStep::Event(consumed, ev) => {
+                    buf.drain(..consumed);
+                    out.push_back(ev);
+                }
+                ParseStep::Skip(consumed) => {
+                    buf.drain(..consumed);
+                }
+                ParseStep::NeedMore => break,
+            }
+        }
+    }
+
+    fn parse_one(buf: &[u8], wait_utf8: bool, wait_esc: bool, raw_active: bool) -> ParseStep {
+        let Some(&first) = buf.first() else {
+            return ParseStep::NeedMore;
+        };
+        match first {
+            b'\r' => ParseStep::Event(1, Event::Key(KeyCode::Enter.into())),
+            b'\n' if !raw_active => ParseStep::Event(1, Event::Key(KeyCode::Enter.into())),
+            b'\t' => ParseStep::Event(1, Event::Key(KeyCode::Tab.into())),
+            b'\x7f' => ParseStep::Event(1, Event::Key(KeyCode::Backspace.into())),
+            b'\0' => ParseStep::Event(
+                1,
+                Event::Key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL)),
+            ),
+            c @ b'\x01'..=b'\x1a' => ParseStep::Event(
+                1,
+                Event::Key(KeyEvent::new(
+                    KeyCode::Char(char::from(c - 0x01 + b'a')),
+                    KeyModifiers::CONTROL,
+                )),
+            ),
+            c @ b'\x1c'..=b'\x1f' => ParseStep::Event(
+                1,
+                Event::Key(KeyEvent::new(
+                    KeyCode::Char(char::from(c - 0x1c + b'4')),
+                    KeyModifiers::CONTROL,
+                )),
+            ),
+            b'\x1b' => parse_escape(buf, wait_utf8, wait_esc, raw_active),
+            _ => parse_utf8(buf, wait_utf8),
+        }
+    }
+
+    fn char_key(ch: char) -> KeyEvent {
+        let modifiers = if ch.is_uppercase() {
+            KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::NONE
+        };
+        KeyEvent::new(KeyCode::Char(ch), modifiers)
+    }
+
+    fn parse_utf8(buf: &[u8], wait_utf8: bool) -> ParseStep {
+        let first = buf[0];
+        if first.is_ascii() {
+            return ParseStep::Event(1, Event::Key(char_key(char::from(first))));
+        }
+        let expected_len = match first {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => return ParseStep::Skip(1),
+        };
+        for &byte in buf.iter().take(expected_len).skip(1) {
+            if (byte & 0b1100_0000) != 0b1000_0000 {
+                return ParseStep::Skip(1);
+            }
+        }
+        if buf.len() < expected_len {
+            return if wait_utf8 {
+                ParseStep::NeedMore
+            } else {
+                ParseStep::Skip(1)
+            };
+        }
+        match std::str::from_utf8(&buf[..expected_len]) {
+            Ok(s) => match s.chars().next() {
+                Some(ch) => ParseStep::Event(expected_len, Event::Key(char_key(ch))),
+                None => ParseStep::Skip(expected_len),
+            },
+            Err(_) => ParseStep::Skip(1),
+        }
+    }
+
+    fn parse_escape(buf: &[u8], wait_utf8: bool, wait_esc: bool, raw_active: bool) -> ParseStep {
+        if buf.len() == 1 {
+            return if wait_esc {
+                ParseStep::NeedMore
+            } else {
+                ParseStep::Event(1, Event::Key(KeyCode::Esc.into()))
+            };
+        }
+        match buf[1] {
+            b'[' => parse_csi(buf, wait_utf8, wait_esc),
+            b'O' => {
+                if buf.len() == 2 {
+                    return if wait_esc {
+                        ParseStep::NeedMore
+                    } else {
+                        ParseStep::Event(
+                            2,
+                            Event::Key(KeyEvent::new(
+                                KeyCode::Char('O'),
+                                KeyModifiers::ALT | KeyModifiers::SHIFT,
+                            )),
+                        )
+                    };
+                }
+                let code = match buf[2] {
+                    b'A' => Some(KeyCode::Up),
+                    b'B' => Some(KeyCode::Down),
+                    b'C' => Some(KeyCode::Right),
+                    b'D' => Some(KeyCode::Left),
+                    b'H' => Some(KeyCode::Home),
+                    b'F' => Some(KeyCode::End),
+                    val @ b'P'..=b'S' => Some(KeyCode::F(1 + (val - b'P'))),
+                    _ => None,
+                };
+                match code {
+                    Some(k) => ParseStep::Event(3, Event::Key(k.into())),
+                    None => ParseStep::Skip(3),
+                }
+            }
+            b'\x1b' => ParseStep::Event(1, Event::Key(KeyCode::Esc.into())),
+            b']' | b'P' | b'^' | b'_' => {
+                if buf.len() == 2 && !wait_esc {
+                    return ParseStep::Event(
+                        2,
+                        Event::Key(KeyEvent::new(
+                            KeyCode::Char(char::from(buf[1])),
+                            KeyModifiers::ALT,
+                        )),
+                    );
+                }
+                let bel = buf[2..]
+                    .iter()
+                    .position(|&b| b == b'\x07')
+                    .map(|p| 2 + p + 1);
+                let st = buf[2..]
+                    .windows(2)
+                    .position(|w| w == b"\x1b\\")
+                    .map(|p| 2 + p + 2);
+                match (bel, st) {
+                    (Some(a), Some(b)) => return ParseStep::Skip(a.min(b)),
+                    (Some(a), None) | (None, Some(a)) => return ParseStep::Skip(a),
+                    (None, None) => {}
+                }
+                if wait_esc && buf.len() < MAX_OSC_BYTES {
+                    ParseStep::NeedMore
+                } else {
+                    ParseStep::Skip(2)
+                }
+            }
+            _ => match parse_one(&buf[1..], wait_utf8, wait_esc, raw_active) {
+                ParseStep::Event(n, Event::Key(mut key)) => {
+                    key.modifiers |= KeyModifiers::ALT;
+                    ParseStep::Event(1 + n, Event::Key(key))
+                }
+                ParseStep::Event(n, other) => ParseStep::Event(1 + n, other),
+                ParseStep::Skip(n) => ParseStep::Skip(1 + n),
+                ParseStep::NeedMore => ParseStep::NeedMore,
+            },
+        }
+    }
+
+    fn parse_csi(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
+        if buf.len() == 2 {
+            return if wait_esc {
+                ParseStep::NeedMore
+            } else {
+                ParseStep::Event(
+                    2,
+                    Event::Key(KeyEvent::new(KeyCode::Char('['), KeyModifiers::ALT)),
+                )
+            };
+        }
+        if buf.starts_with(b"\x1b[200~") {
+            let body = &buf[6..];
+            if let Some(pos) = body.windows(6).position(|w| w == b"\x1b[201~") {
+                let text = String::from_utf8_lossy(&body[..pos]).into_owned();
+                return ParseStep::Event(6 + pos + 6, Event::Paste(text));
+            }
+            if wait_utf8 && buf.len() < MAX_PASTE_BYTES {
+                return ParseStep::NeedMore;
+            }
+            let text = String::from_utf8_lossy(body).into_owned();
+            return ParseStep::Event(buf.len(), Event::Paste(text));
+        }
+        if buf[2] == b'[' {
+            if buf.len() == 3 {
+                return if wait_esc {
+                    ParseStep::NeedMore
+                } else {
+                    ParseStep::Skip(3)
+                };
+            }
+            if let val @ b'A'..=b'E' = buf[3] {
+                return ParseStep::Event(4, Event::Key(KeyCode::F(1 + (val - b'A')).into()));
+            }
+            return ParseStep::Skip(4);
+        }
+        if buf[2] == b'M' {
+            if buf.len() < 6 {
+                return if wait_esc {
+                    ParseStep::NeedMore
+                } else {
+                    ParseStep::Skip(buf.len())
+                };
+            }
+            return ParseStep::Skip(6);
+        }
+
+        let Some(rel_end) = buf[2..].iter().position(|&b| (0x40..=0x7E).contains(&b)) else {
+            return if wait_esc && buf.len() < MAX_CSI_BYTES {
+                ParseStep::NeedMore
+            } else {
+                ParseStep::Skip(buf.len().min(MAX_CSI_BYTES))
+            };
+        };
+
+        let end = 2 + rel_end;
+        let consumed = end + 1;
+        let final_byte = buf[end];
+
+        if end == 2 {
+            return match final_byte {
+                b'A' => ParseStep::Event(consumed, Event::Key(KeyCode::Up.into())),
+                b'B' => ParseStep::Event(consumed, Event::Key(KeyCode::Down.into())),
+                b'C' => ParseStep::Event(consumed, Event::Key(KeyCode::Right.into())),
+                b'D' => ParseStep::Event(consumed, Event::Key(KeyCode::Left.into())),
+                b'H' => ParseStep::Event(consumed, Event::Key(KeyCode::Home.into())),
+                b'F' => ParseStep::Event(consumed, Event::Key(KeyCode::End.into())),
+                b'Z' => ParseStep::Event(
+                    consumed,
+                    Event::Key(KeyEvent::new_with_kind(
+                        KeyCode::BackTab,
+                        KeyModifiers::SHIFT,
+                        KeyEventKind::Press,
+                    )),
+                ),
+                b'I' => ParseStep::Event(consumed, Event::FocusGained),
+                b'O' => ParseStep::Event(consumed, Event::FocusLost),
+                b'P' => ParseStep::Event(consumed, Event::Key(KeyCode::F(1).into())),
+                b'Q' => ParseStep::Event(consumed, Event::Key(KeyCode::F(2).into())),
+                b'S' => ParseStep::Event(consumed, Event::Key(KeyCode::F(4).into())),
+                _ => ParseStep::Skip(consumed),
+            };
+        }
+
+        let Ok(params) = std::str::from_utf8(&buf[2..end]) else {
+            return ParseStep::Skip(consumed);
+        };
+        if params.starts_with(['?', '>', '<', '=']) {
+            return ParseStep::Skip(consumed);
+        }
+
+        match final_byte {
+            b'~' => parse_csi_tilde(params, consumed),
+            b'u' => parse_csi_u(params, consumed),
+            b'A' | b'B' | b'C' | b'D' | b'F' | b'H' | b'P' | b'Q' | b'R' | b'S' => {
+                parse_csi_modified(params, final_byte, consumed)
+            }
+            _ => ParseStep::Skip(consumed),
+        }
+    }
+
+    fn parse_modifiers(mask: u8) -> KeyModifiers {
+        let bits = mask.saturating_sub(1);
+        let mut modifiers = KeyModifiers::empty();
+        if bits & 1 != 0 {
+            modifiers |= KeyModifiers::SHIFT;
+        }
+        if bits & 2 != 0 {
+            modifiers |= KeyModifiers::ALT;
+        }
+        if bits & 4 != 0 {
+            modifiers |= KeyModifiers::CONTROL;
+        }
+        if bits & 8 != 0 {
+            modifiers |= KeyModifiers::SUPER;
+        }
+        if bits & 16 != 0 {
+            modifiers |= KeyModifiers::HYPER;
+        }
+        if bits & 32 != 0 {
+            modifiers |= KeyModifiers::META;
+        }
+        modifiers
+    }
+
+    fn parse_modifiers_state(mask: u8) -> KeyEventState {
+        let bits = mask.saturating_sub(1);
+        let mut state = KeyEventState::empty();
+        if bits & 64 != 0 {
+            state |= KeyEventState::CAPS_LOCK;
+        }
+        if bits & 128 != 0 {
+            state |= KeyEventState::NUM_LOCK;
+        }
+        state
+    }
+
+    fn parse_kind(kind: u8) -> KeyEventKind {
+        match kind {
+            2 => KeyEventKind::Repeat,
+            3 => KeyEventKind::Release,
+            _ => KeyEventKind::Press,
+        }
+    }
+
+    fn parse_mod_and_kind(
+        part: Option<&str>,
+    ) -> Option<(KeyModifiers, KeyEventKind, KeyEventState)> {
+        let raw = part?;
+        let mut sub = raw.split(':');
+        let mask: u8 = sub.next()?.parse().ok()?;
+        let kind = sub
+            .next()
+            .and_then(|s| s.parse::<u8>().ok())
+            .map_or(KeyEventKind::Press, parse_kind);
+        Some((parse_modifiers(mask), kind, parse_modifiers_state(mask)))
+    }
+
+    fn parse_csi_tilde(params: &str, consumed: usize) -> ParseStep {
+        let mut split = params.split(';');
+        let Some(first) = split.next().and_then(|s| s.parse::<u8>().ok()) else {
+            return ParseStep::Skip(consumed);
+        };
+        let (modifiers, kind, state) = parse_mod_and_kind(split.next()).unwrap_or((
+            KeyModifiers::NONE,
+            KeyEventKind::Press,
+            KeyEventState::NONE,
+        ));
+        let keycode = match first {
+            1 | 7 => KeyCode::Home,
+            2 => KeyCode::Insert,
+            3 => KeyCode::Delete,
+            4 | 8 => KeyCode::End,
+            5 => KeyCode::PageUp,
+            6 => KeyCode::PageDown,
+            v @ 11..=15 => KeyCode::F(v - 10),
+            v @ 17..=21 => KeyCode::F(v - 11),
+            v @ 23..=26 => KeyCode::F(v - 12),
+            v @ 28..=29 => KeyCode::F(v - 15),
+            v @ 31..=34 => KeyCode::F(v - 17),
+            _ => return ParseStep::Skip(consumed),
+        };
+        ParseStep::Event(
+            consumed,
+            Event::Key(KeyEvent::new_with_kind_and_state(
+                keycode, modifiers, kind, state,
+            )),
+        )
+    }
+
+    fn parse_csi_modified(params: &str, final_byte: u8, consumed: usize) -> ParseStep {
+        let mut split = params.split(';');
+        let first_part = split.next();
+        if final_byte == b'R' && !matches!(first_part, Some("" | "1")) {
+            return ParseStep::Skip(consumed);
+        }
+        let (modifiers, kind, state) = parse_mod_and_kind(split.next()).unwrap_or((
+            KeyModifiers::NONE,
+            KeyEventKind::Press,
+            KeyEventState::NONE,
+        ));
+        let keycode = match final_byte {
+            b'A' => KeyCode::Up,
+            b'B' => KeyCode::Down,
+            b'C' => KeyCode::Right,
+            b'D' => KeyCode::Left,
+            b'F' => KeyCode::End,
+            b'H' => KeyCode::Home,
+            b'P' => KeyCode::F(1),
+            b'Q' => KeyCode::F(2),
+            b'R' => KeyCode::F(3),
+            b'S' => KeyCode::F(4),
+            _ => return ParseStep::Skip(consumed),
+        };
+        ParseStep::Event(
+            consumed,
+            Event::Key(KeyEvent::new_with_kind_and_state(
+                keycode, modifiers, kind, state,
+            )),
+        )
+    }
+
+    fn parse_csi_u(params: &str, consumed: usize) -> ParseStep {
+        let mut split = params.split(';');
+        let mut codepoints = split.next().unwrap_or_default().split(':');
+        let Some(codepoint) = codepoints.next().and_then(|s| s.parse::<u32>().ok()) else {
+            return ParseStep::Skip(consumed);
+        };
+        let (mut modifiers, kind, state) = parse_mod_and_kind(split.next()).unwrap_or((
+            KeyModifiers::NONE,
+            KeyEventKind::Press,
+            KeyEventState::NONE,
+        ));
+        let Some(ch) = char::from_u32(codepoint) else {
+            return ParseStep::Skip(consumed);
+        };
+        let mut keycode = match ch {
+            '\x1b' => KeyCode::Esc,
+            '\r' => KeyCode::Enter,
+            '\t' if modifiers.contains(KeyModifiers::SHIFT) => KeyCode::BackTab,
+            '\t' => KeyCode::Tab,
+            '\x7f' => KeyCode::Backspace,
+            other => KeyCode::Char(other),
+        };
+        if modifiers.contains(KeyModifiers::SHIFT)
+            && let Some(shifted) = codepoints
+                .next()
+                .and_then(|s| s.parse::<u32>().ok())
+                .and_then(char::from_u32)
+        {
+            keycode = KeyCode::Char(shifted);
+            modifiers.set(KeyModifiers::SHIFT, false);
+        }
+        ParseStep::Event(
+            consumed,
+            Event::Key(KeyEvent::new_with_kind_and_state(
+                keycode, modifiers, kind, state,
+            )),
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -988,5 +1986,147 @@ mod tests {
         drop(host);
         let guard = RESTORE_STATE.lock().unwrap_or_else(PoisonError::into_inner);
         assert!(guard.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_host_parser_decodes_keys_csi_u_utf8_paste_and_osc_st_bel() {
+        use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+        let mut buf =
+            b"qQ\r\t\x7f\x03\x1b[27u\x1b[13u\x1b[99;5u\x1b[Z\x1b[5~\x1b[6~\x1bOH\x1bOF".to_vec();
+        let mut out = VecDeque::new();
+        unix_events::parse_buffered_with(&mut buf, &mut out, false, false, true);
+        assert!(buf.is_empty());
+        assert_eq!(
+            out.into_iter().collect::<Vec<_>>(),
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT)),
+                Event::Key(KeyCode::Enter.into()),
+                Event::Key(KeyCode::Tab.into()),
+                Event::Key(KeyCode::Backspace.into()),
+                Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+                Event::Key(KeyEvent::new_with_kind_and_state(
+                    KeyCode::Esc,
+                    KeyModifiers::NONE,
+                    KeyEventKind::Press,
+                    crossterm::event::KeyEventState::NONE,
+                )),
+                Event::Key(KeyEvent::new_with_kind_and_state(
+                    KeyCode::Enter,
+                    KeyModifiers::NONE,
+                    KeyEventKind::Press,
+                    crossterm::event::KeyEventState::NONE,
+                )),
+                Event::Key(KeyEvent::new_with_kind_and_state(
+                    KeyCode::Char('c'),
+                    KeyModifiers::CONTROL,
+                    KeyEventKind::Press,
+                    crossterm::event::KeyEventState::NONE,
+                )),
+                Event::Key(KeyEvent::new_with_kind(
+                    KeyCode::BackTab,
+                    KeyModifiers::SHIFT,
+                    KeyEventKind::Press,
+                )),
+                Event::Key(KeyEvent::new_with_kind_and_state(
+                    KeyCode::PageUp,
+                    KeyModifiers::NONE,
+                    KeyEventKind::Press,
+                    crossterm::event::KeyEventState::NONE,
+                )),
+                Event::Key(KeyEvent::new_with_kind_and_state(
+                    KeyCode::PageDown,
+                    KeyModifiers::NONE,
+                    KeyEventKind::Press,
+                    crossterm::event::KeyEventState::NONE,
+                )),
+                Event::Key(KeyCode::Home.into()),
+                Event::Key(KeyCode::End.into()),
+            ]
+        );
+
+        // Split UTF-8 is preserved across ESC grace flush (`wait_esc = false`),
+        // and ST-terminated OSC never swallows subsequent keystrokes before BEL.
+        let mut buf = b"\xe2\x82".to_vec();
+        let mut out = VecDeque::new();
+        unix_events::parse_buffered_with(&mut buf, &mut out, true, false, true);
+        assert_eq!(buf, b"\xe2\x82");
+        assert!(out.is_empty());
+        buf.extend_from_slice(b"\xac\x1b]11;rgb:1515/1313/1a1a\x1b\\q\x07\x1b[200~hi\x1b[201~");
+        unix_events::parse_buffered_with(&mut buf, &mut out, true, true, true);
+        assert!(buf.is_empty());
+        assert_eq!(
+            out.into_iter().collect::<Vec<_>>(),
+            vec![
+                Event::Key(KeyEvent::new(KeyCode::Char('€'), KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE)),
+                Event::Key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL)),
+                Event::Paste("hi".to_string()),
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_host_events_drains_pollin_pollhup_then_returns_broken_pipe() {
+        use std::io::{ErrorKind, Write};
+        use std::os::fd::OwnedFd;
+
+        let (reader, mut writer) = std::io::pipe().expect("pipe");
+        writer.write_all(b"y\r").expect("write input");
+        drop(writer);
+
+        let cache = Mutex::new(None);
+        let mut events = unix_events::UnixHostEvents::from_file(
+            std::fs::File::from(OwnedFd::from(reader)),
+            Some((80, 24)),
+        );
+        assert_eq!(
+            events
+                .poll_next(Duration::from_millis(50), true, &cache, None)
+                .expect("deliver 'y'"),
+            Some(HostEvent::Stroke(Stroke::Insert('y')))
+        );
+        assert_eq!(
+            events
+                .poll_next(Duration::from_millis(50), true, &cache, None)
+                .expect("deliver Enter"),
+            Some(HostEvent::Stroke(Stroke::Enter))
+        );
+        let err = events
+            .poll_next(Duration::from_millis(50), true, &cache, None)
+            .expect_err("closed pipe must return BrokenPipe after draining");
+        assert_eq!(err.kind(), ErrorKind::BrokenPipe);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_host_events_discard_pending_clears_open_and_rejects_closed_pipe() {
+        use std::io::{ErrorKind, Write};
+        use std::os::fd::OwnedFd;
+
+        let (reader, mut writer) = std::io::pipe().expect("pipe");
+        writer.write_all(b"stale").expect("write stale");
+
+        let cache = Mutex::new(None);
+        let mut events = unix_events::UnixHostEvents::from_file(
+            std::fs::File::from(OwnedFd::from(reader)),
+            Some((80, 24)),
+        );
+        events.discard_pending().expect("discard on open pipe");
+        assert_eq!(
+            events
+                .poll_next(Duration::ZERO, true, &cache, None)
+                .expect("no stale events remain"),
+            None
+        );
+
+        drop(writer);
+        let err = events
+            .discard_pending()
+            .expect_err("discard on closed pipe returns BrokenPipe");
+        assert_eq!(err.kind(), ErrorKind::BrokenPipe);
     }
 }
