@@ -62,13 +62,31 @@ fn longest_run(text: &str) -> usize {
         .unwrap_or_default()
 }
 
-/// Normalizes CRLF line endings to LF so stray carriage returns never leak.
+/// Normalizes CRLF/CR line endings to LF and strips unsafe control characters
+/// (preserving only `\n` and `\t`) so stray carriage returns or ANSI escapes
+/// never leak into Markdown output.
 pub(super) fn normalize_newlines(text: &str) -> String {
-    if text.contains('\r') {
-        text.replace("\r\n", "\n").replace('\r', "\n")
-    } else {
-        text.to_string()
+    if !text
+        .chars()
+        .any(|ch| ch == '\r' || (ch.is_control() && !matches!(ch, '\n' | '\t')))
+    {
+        return text.to_string();
     }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(sign) = chars.next() {
+        match sign {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push('\n');
+            }
+            ch if ch.is_control() && !matches!(ch, '\n' | '\t') => {}
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// `text` as Markdown says it as written, with a backslash before each sign

@@ -220,17 +220,32 @@ mod unix_events {
             })
         }
 
+        #[cfg(test)]
+        pub(super) fn from_file(input: File, last_size: (u16, u16)) -> Self {
+            Self {
+                input,
+                buf: Vec::with_capacity(256),
+                queued: VecDeque::with_capacity(16),
+                last_size,
+                saw_eof: false,
+            }
+        }
+
         pub(crate) fn poll_next(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
             if let Some(ev) = self.queued.pop_front() {
                 return Ok(Some(ev));
             }
-            self.check_resize()?;
-            if let Some(ev) = self.queued.pop_front() {
-                return Ok(Some(ev));
-            }
-            self.read_nonblocking_and_parse(timeout.is_zero())?;
-            if let Some(ev) = self.queued.pop_front() {
-                return Ok(Some(ev));
+            if !self.saw_eof {
+                self.read_nonblocking_and_parse(timeout.is_zero())?;
+                self.check_resize()?;
+                if let Some(ev) = self.queued.pop_front() {
+                    return Ok(Some(ev));
+                }
+            } else if !self.buf.is_empty() {
+                parse_buffered_with(&mut self.buf, &mut self.queued, false, false);
+                if let Some(ev) = self.queued.pop_front() {
+                    return Ok(Some(ev));
+                }
             }
             if self.saw_eof && self.buf.is_empty() {
                 return Err(io::Error::new(
@@ -257,8 +272,8 @@ mod unix_events {
 
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
-                    if !self.buf.is_empty() && !self.buf.starts_with(b"\x1b[200~") {
-                        parse_buffered(&mut self.buf, &mut self.queued, false);
+                    if needs_esc_grace(&self.buf) {
+                        parse_buffered_with(&mut self.buf, &mut self.queued, !self.saw_eof, false);
                         if let Some(ev) = self.queued.pop_front() {
                             return Ok(Some(ev));
                         }
@@ -266,7 +281,7 @@ mod unix_events {
                     return Ok(None);
                 }
 
-                let slice = if !self.buf.is_empty() && !self.buf.starts_with(b"\x1b[200~") {
+                let slice = if needs_esc_grace(&self.buf) {
                     remaining.min(ESC_GRACE)
                 } else {
                     remaining.min(RESIZE_CHECK_SLICE)
@@ -277,8 +292,13 @@ mod unix_events {
                     Err(Errno::EINTR) => continue,
                     Err(err) => return Err(io::Error::from(err)),
                     Ok(0) => {
-                        if !self.buf.is_empty() && !self.buf.starts_with(b"\x1b[200~") {
-                            parse_buffered(&mut self.buf, &mut self.queued, false);
+                        if needs_esc_grace(&self.buf) {
+                            parse_buffered_with(
+                                &mut self.buf,
+                                &mut self.queued,
+                                !self.saw_eof,
+                                false,
+                            );
                             if let Some(ev) = self.queued.pop_front() {
                                 return Ok(Some(ev));
                             }
@@ -288,15 +308,17 @@ mod unix_events {
                         let revents = fds[0].revents().unwrap_or(PollFlags::empty());
                         if revents.contains(PollFlags::POLLIN) {
                             self.drain_available_bytes()?;
-                            self.check_resize()?;
-                            parse_buffered(&mut self.buf, &mut self.queued, !self.saw_eof);
-                            if !self.buf.is_empty()
-                                && !self.saw_eof
-                                && !self.buf.starts_with(b"\x1b[200~")
-                                && self.queued.is_empty()
+                            parse_buffered_with(
+                                &mut self.buf,
+                                &mut self.queued,
+                                !self.saw_eof,
+                                !self.saw_eof,
+                            );
+                            if !self.saw_eof && needs_esc_grace(&self.buf) && self.queued.is_empty()
                             {
                                 self.finish_incomplete_sequence()?;
                             }
+                            self.check_resize()?;
                             if let Some(ev) = self.queued.pop_front() {
                                 return Ok(Some(ev));
                             }
@@ -310,7 +332,7 @@ mod unix_events {
                             PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL,
                         ) {
                             self.saw_eof = true;
-                            parse_buffered(&mut self.buf, &mut self.queued, false);
+                            parse_buffered_with(&mut self.buf, &mut self.queued, false, false);
                             if let Some(ev) = self.queued.pop_front() {
                                 return Ok(Some(ev));
                             }
@@ -328,13 +350,9 @@ mod unix_events {
             if let Some(ev) = self.queued.pop_front() {
                 return Ok(Some(ev));
             }
-            self.check_resize()?;
-            if let Some(ev) = self.queued.pop_front() {
-                return Ok(Some(ev));
-            }
             if self.saw_eof {
                 if !self.buf.is_empty() {
-                    parse_buffered(&mut self.buf, &mut self.queued, false);
+                    parse_buffered_with(&mut self.buf, &mut self.queued, false, false);
                     if let Some(ev) = self.queued.pop_front() {
                         return Ok(Some(ev));
                     }
@@ -345,6 +363,7 @@ mod unix_events {
                 ));
             }
             self.read_nonblocking_and_parse(true)?;
+            self.check_resize()?;
             Ok(self.queued.pop_front())
         }
 
@@ -356,10 +375,10 @@ mod unix_events {
                     Err(err) => return Err(io::Error::from(err)),
                     Ok(0) => {
                         if !self.buf.is_empty() {
-                            if wait_esc_grace && !self.buf.starts_with(b"\x1b[200~") {
+                            if wait_esc_grace && needs_esc_grace(&self.buf) {
                                 self.finish_incomplete_sequence()?;
                             } else {
-                                parse_buffered(&mut self.buf, &mut self.queued, true);
+                                parse_buffered_with(&mut self.buf, &mut self.queued, true, true);
                             }
                         }
                         return Ok(());
@@ -368,16 +387,20 @@ mod unix_events {
                         let revents = fds[0].revents().unwrap_or(PollFlags::empty());
                         if revents.contains(PollFlags::POLLIN) {
                             self.drain_available_bytes()?;
-                            self.check_resize()?;
-                            parse_buffered(&mut self.buf, &mut self.queued, !self.saw_eof);
-                            if !self.buf.is_empty()
-                                && !self.saw_eof
+                            parse_buffered_with(
+                                &mut self.buf,
+                                &mut self.queued,
+                                !self.saw_eof,
+                                !self.saw_eof,
+                            );
+                            if !self.saw_eof
                                 && wait_esc_grace
-                                && !self.buf.starts_with(b"\x1b[200~")
+                                && needs_esc_grace(&self.buf)
                                 && self.queued.is_empty()
                             {
                                 self.finish_incomplete_sequence()?;
                             }
+                            self.check_resize()?;
                             if self.saw_eof && self.buf.is_empty() && self.queued.is_empty() {
                                 return Err(io::Error::new(
                                     io::ErrorKind::BrokenPipe,
@@ -390,7 +413,7 @@ mod unix_events {
                             PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL,
                         ) {
                             self.saw_eof = true;
-                            parse_buffered(&mut self.buf, &mut self.queued, false);
+                            parse_buffered_with(&mut self.buf, &mut self.queued, false, false);
                             if self.queued.is_empty() {
                                 return Err(io::Error::new(
                                     io::ErrorKind::BrokenPipe,
@@ -407,7 +430,7 @@ mod unix_events {
 
         fn finish_incomplete_sequence(&mut self) -> io::Result<()> {
             let grace_end = Instant::now() + ESC_GRACE;
-            while !self.buf.is_empty() && self.queued.is_empty() && !self.saw_eof {
+            while needs_esc_grace(&self.buf) && self.queued.is_empty() && !self.saw_eof {
                 let remaining = grace_end.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
                     break;
@@ -421,7 +444,12 @@ mod unix_events {
                         let revents = fds[0].revents().unwrap_or(PollFlags::empty());
                         if revents.contains(PollFlags::POLLIN) {
                             self.drain_available_bytes()?;
-                            parse_buffered(&mut self.buf, &mut self.queued, !self.saw_eof);
+                            parse_buffered_with(
+                                &mut self.buf,
+                                &mut self.queued,
+                                !self.saw_eof,
+                                !self.saw_eof,
+                            );
                         } else if revents.intersects(
                             PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL,
                         ) {
@@ -434,7 +462,7 @@ mod unix_events {
                 }
             }
             if self.queued.is_empty() && !self.buf.is_empty() {
-                parse_buffered(&mut self.buf, &mut self.queued, false);
+                parse_buffered_with(&mut self.buf, &mut self.queued, !self.saw_eof, false);
             }
             Ok(())
         }
@@ -503,8 +531,28 @@ mod unix_events {
                     Ok(())
                 }
                 Err(err) => {
+                    // Never drop already-buffered or still-readable bytes when the PTY
+                    // closes immediately after sending input (`POLLIN | POLLHUP`).
+                    if !self.queued.is_empty() || !self.buf.is_empty() || self.has_pollin()? {
+                        return Ok(());
+                    }
                     self.ensure_alive()?;
                     Err(err)
+                }
+            }
+        }
+
+        fn has_pollin(&self) -> io::Result<bool> {
+            let mut fds = [PollFd::new(self.input.as_fd(), PollFlags::POLLIN)];
+            loop {
+                match poll(&mut fds, PollTimeout::ZERO) {
+                    Ok(0) => return Ok(false),
+                    Ok(_) => {
+                        let revents = fds[0].revents().unwrap_or(PollFlags::empty());
+                        return Ok(revents.contains(PollFlags::POLLIN));
+                    }
+                    Err(Errno::EINTR) => continue,
+                    Err(err) => return Err(io::Error::from(err)),
                 }
             }
         }
@@ -542,6 +590,29 @@ mod unix_events {
         }
     }
 
+    fn needs_esc_grace(buf: &[u8]) -> bool {
+        buf.first() == Some(&b'\x1b')
+            && !buf.starts_with(b"\x1b[200~")
+            && !(buf.len() > 1 && is_incomplete_utf8(&buf[1..]))
+    }
+
+    fn is_incomplete_utf8(buf: &[u8]) -> bool {
+        let Some(&first) = buf.first() else {
+            return false;
+        };
+        let expected_len = match first {
+            0xC2..=0xDF => 2,
+            0xE0..=0xEF => 3,
+            0xF0..=0xF4 => 4,
+            _ => return false,
+        };
+        buf.len() < expected_len
+            && buf
+                .iter()
+                .skip(1)
+                .all(|&byte| (byte & 0b1100_0000) == 0b1000_0000)
+    }
+
     #[derive(Debug, PartialEq, Eq)]
     enum ParseStep {
         Event(usize, Event),
@@ -549,9 +620,19 @@ mod unix_events {
         NeedMore,
     }
 
+    #[cfg(test)]
     pub(super) fn parse_buffered(buf: &mut Vec<u8>, out: &mut VecDeque<Event>, more_coming: bool) {
+        parse_buffered_with(buf, out, more_coming, more_coming);
+    }
+
+    pub(super) fn parse_buffered_with(
+        buf: &mut Vec<u8>,
+        out: &mut VecDeque<Event>,
+        wait_utf8: bool,
+        wait_esc: bool,
+    ) {
         while !buf.is_empty() {
-            match parse_one(buf, more_coming) {
+            match parse_one(buf, wait_utf8, wait_esc) {
                 ParseStep::Event(consumed, ev) => {
                     buf.drain(..consumed);
                     out.push_back(ev);
@@ -564,7 +645,7 @@ mod unix_events {
         }
     }
 
-    fn parse_one(buf: &[u8], more_coming: bool) -> ParseStep {
+    fn parse_one(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
         let Some(&first) = buf.first() else {
             return ParseStep::NeedMore;
         };
@@ -590,8 +671,8 @@ mod unix_events {
                     KeyModifiers::CONTROL,
                 )),
             ),
-            b'\x1b' => parse_escape(buf, more_coming),
-            _ => parse_utf8(buf, more_coming),
+            b'\x1b' => parse_escape(buf, wait_utf8, wait_esc),
+            _ => parse_utf8(buf, wait_utf8),
         }
     }
 
@@ -604,7 +685,7 @@ mod unix_events {
         KeyEvent::new(KeyCode::Char(ch), modifiers)
     }
 
-    fn parse_utf8(buf: &[u8], more_coming: bool) -> ParseStep {
+    fn parse_utf8(buf: &[u8], wait_utf8: bool) -> ParseStep {
         let first = buf[0];
         if first.is_ascii() {
             return ParseStep::Event(1, Event::Key(char_key(char::from(first))));
@@ -621,7 +702,7 @@ mod unix_events {
             }
         }
         if buf.len() < expected_len {
-            return if more_coming {
+            return if wait_utf8 {
                 ParseStep::NeedMore
             } else {
                 ParseStep::Skip(1)
@@ -636,19 +717,19 @@ mod unix_events {
         }
     }
 
-    fn parse_escape(buf: &[u8], more_coming: bool) -> ParseStep {
+    fn parse_escape(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
         if buf.len() == 1 {
-            return if more_coming {
+            return if wait_esc {
                 ParseStep::NeedMore
             } else {
                 ParseStep::Event(1, Event::Key(KeyCode::Esc.into()))
             };
         }
         match buf[1] {
-            b'[' => parse_csi(buf, more_coming),
+            b'[' => parse_csi(buf, wait_utf8, wait_esc),
             b'O' => {
                 if buf.len() == 2 {
-                    return if more_coming {
+                    return if wait_esc {
                         ParseStep::NeedMore
                     } else {
                         ParseStep::Event(
@@ -677,7 +758,7 @@ mod unix_events {
             }
             b'\x1b' => ParseStep::Event(1, Event::Key(KeyCode::Esc.into())),
             b']' | b'P' | b'^' | b'_' => {
-                if buf.len() == 2 && !more_coming {
+                if buf.len() == 2 && !wait_esc {
                     return ParseStep::Event(
                         2,
                         Event::Key(KeyEvent::new(
@@ -686,19 +767,26 @@ mod unix_events {
                         )),
                     );
                 }
-                if let Some(pos) = buf[2..].iter().position(|&b| b == b'\x07') {
-                    return ParseStep::Skip(2 + pos + 1);
+                let bel = buf[2..]
+                    .iter()
+                    .position(|&b| b == b'\x07')
+                    .map(|p| 2 + p + 1);
+                let st = buf[2..]
+                    .windows(2)
+                    .position(|w| w == b"\x1b\\")
+                    .map(|p| 2 + p + 2);
+                match (bel, st) {
+                    (Some(a), Some(b)) => return ParseStep::Skip(a.min(b)),
+                    (Some(a), None) | (None, Some(a)) => return ParseStep::Skip(a),
+                    (None, None) => {}
                 }
-                if let Some(pos) = buf[2..].windows(2).position(|w| w == b"\x1b\\") {
-                    return ParseStep::Skip(2 + pos + 2);
-                }
-                if more_coming && buf.len() < MAX_OSC_BYTES {
+                if wait_esc && buf.len() < MAX_OSC_BYTES {
                     ParseStep::NeedMore
                 } else {
                     ParseStep::Skip(2)
                 }
             }
-            _ => match parse_one(&buf[1..], more_coming) {
+            _ => match parse_one(&buf[1..], wait_utf8, wait_esc) {
                 ParseStep::Event(n, Event::Key(mut key)) => {
                     key.modifiers |= KeyModifiers::ALT;
                     ParseStep::Event(1 + n, Event::Key(key))
@@ -710,9 +798,9 @@ mod unix_events {
         }
     }
 
-    fn parse_csi(buf: &[u8], more_coming: bool) -> ParseStep {
+    fn parse_csi(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
         if buf.len() == 2 {
-            return if more_coming {
+            return if wait_esc {
                 ParseStep::NeedMore
             } else {
                 ParseStep::Event(
@@ -727,7 +815,7 @@ mod unix_events {
                 let text = String::from_utf8_lossy(&body[..pos]).into_owned();
                 return ParseStep::Event(6 + pos + 6, Event::Paste(text));
             }
-            if more_coming && buf.len() < MAX_PASTE_BYTES {
+            if wait_utf8 && buf.len() < MAX_PASTE_BYTES {
                 return ParseStep::NeedMore;
             }
             let text = String::from_utf8_lossy(body).into_owned();
@@ -735,7 +823,7 @@ mod unix_events {
         }
         if buf[2] == b'[' {
             if buf.len() == 3 {
-                return if more_coming {
+                return if wait_esc {
                     ParseStep::NeedMore
                 } else {
                     ParseStep::Skip(3)
@@ -748,7 +836,7 @@ mod unix_events {
         }
         if buf[2] == b'M' {
             if buf.len() < 6 {
-                return if more_coming {
+                return if wait_esc {
                     ParseStep::NeedMore
                 } else {
                     ParseStep::Skip(buf.len())
@@ -758,7 +846,7 @@ mod unix_events {
         }
 
         let Some(rel_end) = buf[2..].iter().position(|&b| (0x40..=0x7E).contains(&b)) else {
-            return if more_coming && buf.len() < MAX_CSI_BYTES {
+            return if wait_esc && buf.len() < MAX_CSI_BYTES {
                 ParseStep::NeedMore
             } else {
                 ParseStep::Skip(buf.len().min(MAX_CSI_BYTES))

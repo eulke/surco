@@ -245,12 +245,38 @@ fn probe_fd_alive(fd: std::os::fd::BorrowedFd<'_>, ignore_ebadf: bool) -> io::Re
 }
 
 #[cfg(unix)]
+fn poll_stdin_alive(fd: std::os::fd::BorrowedFd<'_>) -> io::Result<()> {
+    use nix::errno::Errno;
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+
+    let mut fds = [PollFd::new(fd, PollFlags::POLLIN)];
+    loop {
+        match poll(&mut fds, PollTimeout::ZERO) {
+            Ok(_) => {
+                let revents = fds[0].revents().unwrap_or(PollFlags::empty());
+                if revents.intersects(PollFlags::POLLHUP | PollFlags::POLLERR | PollFlags::POLLNVAL)
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "terminal input closed",
+                    ));
+                }
+                return Ok(());
+            }
+            Err(Errno::EINTR) => continue,
+            Err(err) => return Err(io::Error::from(err)),
+        }
+    }
+}
+
+#[cfg(unix)]
 fn ensure_tty_alive() -> io::Result<()> {
     use std::os::fd::AsFd;
     if io::stderr().is_terminal() {
         probe_fd_alive(io::stderr().as_fd(), false)?;
     }
     if io::stdin().is_terminal() {
+        poll_stdin_alive(io::stdin().as_fd())?;
         probe_fd_alive(io::stdin().as_fd(), true)?;
     }
     Ok(())

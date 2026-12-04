@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crossterm::event::Event;
-#[cfg(feature = "async")]
+#[cfg(all(feature = "async", not(unix)))]
 use futures_core::Stream;
 use ratatui::backend::CrosstermBackend;
 use ratatui::buffer::Buffer;
@@ -259,7 +259,7 @@ impl Application {
         run_with_stop(app, self.config, should_stop)
     }
 
-    /// Holds the terminal and runs `app` asynchronously over `crossterm::event::EventStream`,
+    /// Holds the terminal and runs `app` asynchronously over terminal events,
     /// an external `events_rx` channel, optional `tick_every`, and `asked_to_end`.
     #[cfg(feature = "async")]
     pub async fn run_async<A, E>(
@@ -392,7 +392,165 @@ where
     .map_err(TerminalFailure::Lost)
 }
 
-#[cfg(feature = "async")]
+#[cfg(all(feature = "async", unix))]
+async fn held_async<A, E>(
+    (mut full_screen, mut terminal, drawing): (FullScreen, Drawing, Synchronized),
+    config: RunConfig,
+    app: &mut A,
+    mut events_rx: tokio::sync::mpsc::UnboundedReceiver<A::Event>,
+    asked_to_end: impl Future<Output = E>,
+) -> io::Result<Exit<E>>
+where
+    A: App,
+{
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct ReaderGuard {
+        stop: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Drop for ReaderGuard {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    let mut events = crate::full_screen::TerminalEvents::new()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let (term_tx, mut term_rx) = tokio::sync::mpsc::unbounded_channel();
+    let handle = std::thread::Builder::new()
+        .name("surco-tui-events".to_string())
+        .spawn(move || {
+            const READER_SLICE: Duration = Duration::from_millis(25);
+            while !thread_stop.load(Ordering::Acquire) {
+                match events.poll_next(READER_SLICE) {
+                    Ok(Some(first)) => {
+                        if term_tx.send(Ok(first)).is_err() {
+                            break;
+                        }
+                        loop {
+                            match events.try_next() {
+                                Ok(Some(ev)) => {
+                                    if term_tx.send(Ok(ev)).is_err() {
+                                        return;
+                                    }
+                                }
+                                Ok(None) => break,
+                                Err(err) => {
+                                    let _ = term_tx.send(Err(err));
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        let _ = term_tx.send(Err(err));
+                        break;
+                    }
+                }
+            }
+        })?;
+    let _reader_guard = ReaderGuard {
+        stop,
+        handle: Some(handle),
+    };
+
+    let mut running = Running::new(config, drawing, full_screen.window_title());
+    let mut cadence = app.tick_every().map(|period| {
+        let mut interval = tokio::time::interval(period);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        interval
+    });
+    let mut app_channel_open = true;
+    tokio::pin!(asked_to_end);
+
+    loop {
+        if let Some(exit) = running.draw(&mut terminal, app, &mut stdout())? {
+            return Ok(exit);
+        }
+
+        enum Arrived<Ev> {
+            Terminal(Event),
+            App(Ev),
+            Tick,
+        }
+
+        let arrived = tokio::select! {
+            ended = &mut asked_to_end => return Ok(Exit::AskedToEnd(ended)),
+            event = term_rx.recv() => match event {
+                Some(Ok(event)) => Arrived::Terminal(event),
+                Some(Err(error)) => return Err(error),
+                None => return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "terminal event stream closed",
+                )),
+            },
+            maybe_ev = events_rx.recv(), if app_channel_open => match maybe_ev {
+                Some(ev) => Arrived::App(ev),
+                None => {
+                    app_channel_open = false;
+                    continue;
+                }
+            },
+            _ = async {
+                match cadence.as_mut() {
+                    Some(interval) => interval.tick().await,
+                    None => std::future::pending().await,
+                }
+            } => Arrived::Tick,
+        };
+
+        match arrived {
+            Arrived::Terminal(event) => {
+                if let Some(exit) = running.handle_terminal_event(
+                    app,
+                    event,
+                    Some((&mut full_screen, &mut terminal)),
+                )? {
+                    return Ok(exit);
+                }
+                while let Ok(next) = term_rx.try_recv() {
+                    match next {
+                        Ok(ev) => {
+                            if let Some(exit) = running.handle_terminal_event(
+                                app,
+                                ev,
+                                Some((&mut full_screen, &mut terminal)),
+                            )? {
+                                return Ok(exit);
+                            }
+                        }
+                        Err(err) => return Err(err),
+                    }
+                }
+            }
+            Arrived::App(ev) => {
+                if let Some(exit) = running.dispatch_event(app, TuiEvent::App(ev), false) {
+                    return Ok(exit);
+                }
+            }
+            Arrived::Tick => {
+                if let Some(exit) = running.dispatch_event(app, TuiEvent::Tick, false) {
+                    return Ok(exit);
+                }
+            }
+        }
+
+        while let Ok(ev) = events_rx.try_recv() {
+            if let Some(exit) = running.dispatch_event(app, TuiEvent::App(ev), false) {
+                return Ok(exit);
+            }
+        }
+    }
+}
+
+#[cfg(all(feature = "async", not(unix)))]
 async fn held_async<A, E>(
     (mut full_screen, mut terminal, drawing): (FullScreen, Drawing, Synchronized),
     config: RunConfig,

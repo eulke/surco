@@ -1528,3 +1528,139 @@ sys.exit(proc.returncode)
 
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn live_pty_crossterm_host_rdonly_stdin_closed_with_live_stderr_exits_without_spinning()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::process::{Command, Stdio};
+    use surco_cli::interact::TerminalGuard;
+
+    const SENTINEL: &str = "SURCO_INTERACT_RDONLY_STDIN_PTY_CHILD";
+    const MODE_VAR: &str = "SURCO_INTERACT_RDONLY_STDIN_PTY_MODE";
+
+    if std::env::var_os(SENTINEL).is_some() {
+        let mode = std::env::var(MODE_VAR)?;
+        let mut host = surco_cli::interact::CrosstermHost::detect();
+        assert!(
+            host.is_attended(),
+            "split PTY stdin+stderr must be attended"
+        );
+        match mode.as_str() {
+            "poll_event" => {
+                let mut guard = TerminalGuard::raw(&mut host)?;
+                guard.host_mut().write_bytes(b"RDONLY_POLL_READY\r\n")?;
+                guard.host_mut().flush()?;
+                let err = guard
+                    .host_mut()
+                    .poll_event(Duration::from_secs(5))
+                    .expect_err("closed O_RDONLY stdin PTY must return Err");
+                drop(guard);
+                println!("RDONLY_POLL_ERR={}", err.kind());
+            }
+            "prompt_card" => {
+                let card = CardPrompt::new("Proceed?", [CardAction::new("ok", "ok")]);
+                let err = prompt_card(&mut host, card)
+                    .expect_err("closed O_RDONLY stdin PTY prompt_card must fail");
+                assert!(matches!(err, NoAnswer::Unreadable(_)), "got {err:?}");
+                println!("RDONLY_CARD_ERR=Unreadable");
+            }
+            other => return Err(format!("unknown rdonly mode {other}").into()),
+        }
+        return Ok(());
+    }
+
+    let exe = std::env::current_exe()?;
+    let script = r#"
+import fcntl, os, pty, select, struct, subprocess, sys, termios, time
+
+mode = sys.argv[1]
+exe = sys.argv[2]
+marker = sys.argv[3].encode("ascii")
+
+m_in, s_in = pty.openpty()
+m_err, s_err = pty.openpty()
+fcntl.ioctl(s_err, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+s_in_ro = os.open(os.ttyname(s_in), os.O_RDONLY)
+os.close(s_in)
+
+env = os.environ.copy()
+env["SURCO_INTERACT_RDONLY_STDIN_PTY_CHILD"] = "1"
+env["SURCO_INTERACT_RDONLY_STDIN_PTY_MODE"] = mode
+env["TERM"] = "xterm-256color"
+
+proc = subprocess.Popen(
+    [exe, "--exact", "live_pty_crossterm_host_rdonly_stdin_closed_with_live_stderr_exits_without_spinning", "--nocapture"],
+    stdin=s_in_ro,
+    stdout=subprocess.PIPE,
+    stderr=s_err,
+    env=env,
+    close_fds=True,
+)
+os.close(s_in_ro)
+os.close(s_err)
+os.set_blocking(m_err, False)
+
+buf = bytearray()
+deadline = time.monotonic() + 5.0
+saw_marker = False
+while time.monotonic() < deadline:
+    r, _, _ = select.select([m_err], [], [], 0.02)
+    if r:
+        while True:
+            try:
+                chunk = os.read(m_err, 4096)
+            except (BlockingIOError, OSError):
+                chunk = b""
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if marker in buf:
+            saw_marker = True
+            break
+
+if not saw_marker:
+    os.close(m_in)
+    os.close(m_err)
+    proc.kill()
+    sys.stderr.write(f"did not observe marker {marker!r}; buf={bytes(buf)!r}\n")
+    sys.exit(98)
+
+# Close ONLY stdin master while keeping stderr PTY open!
+time.sleep(0.05)
+t0 = time.monotonic()
+os.close(m_in)
+out, _ = proc.communicate(timeout=1.5)
+elapsed = time.monotonic() - t0
+os.close(m_err)
+sys.stdout.buffer.write(out)
+sys.stdout.write(f"ELAPSED={elapsed:.3f}\n")
+sys.exit(proc.returncode)
+"#;
+
+    for (mode, wait_marker, out_marker) in [
+        ("poll_event", "RDONLY_POLL_READY", "RDONLY_POLL_ERR="),
+        ("prompt_card", SYNC_END, "RDONLY_CARD_ERR=Unreadable"),
+    ] {
+        let out = Command::new("python3")
+            .args(["-c", script, mode])
+            .arg(&exe)
+            .arg(wait_marker)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()?;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "rdonly stdin closed-pty ({mode}) failed: status={:?}, stdout={stdout:?}, stderr={stderr:?}",
+            out.status
+        );
+        assert!(
+            stdout.contains(out_marker),
+            "missing {out_marker:?} for {mode}: stdout={stdout:?}, stderr={stderr:?}"
+        );
+    }
+
+    Ok(())
+}

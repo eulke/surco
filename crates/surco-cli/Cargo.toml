@@ -17,7 +17,7 @@ workspace = true
 
 [features]
 default = ["interact"]
-interact = ["dep:crossterm"]
+interact = ["dep:crossterm", "dep:nix"]
 clap = ["dep:clap", "surco-core/clap"]
 
 [dependencies]
@@ -25,3 +25,6 @@ surco-tokens.workspace = true
 surco-core.workspace = true
 clap = { workspace = true, optional = true }
 crossterm = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+nix = { workspace = true, optional = true }

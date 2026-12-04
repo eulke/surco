@@ -610,3 +610,266 @@ fn live_pty_run_async_handles_channel_event_and_asked_to_end()
     assert_terminal_restored(&stream, &info);
     Ok(())
 }
+
+#[cfg(feature = "async")]
+#[test]
+fn live_pty_run_async_mid_session_closed_pty_exits_cleanly_without_spinning()
+-> Result<(), Box<dyn std::error::Error>> {
+    const RESULT_ENV: &str = "SURCO_TUI_ASYNC_PTY_RESULT_FILE";
+
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let result_path = std::env::var(RESULT_ENV)?;
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let mut app = PtyTestApp;
+        let err = rt
+            .block_on(async {
+                let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                surco_tui::run_async(
+                    &mut app,
+                    RunConfig::default(),
+                    rx,
+                    std::future::pending::<()>(),
+                )
+                .await
+            })
+            .expect_err("mid-session closed PTY run_async must return TerminalFailure::Lost");
+        assert!(
+            matches!(err, TerminalFailure::Lost(_)),
+            "expected TerminalFailure::Lost, got {err:?}"
+        );
+        std::fs::write(result_path, "LOST_ASYNC")?;
+        return Ok(());
+    }
+
+    let tmp = tempfile::NamedTempFile::new()?;
+    let result_path = tmp.path().to_path_buf();
+    let exe = std::env::current_exe()?;
+    let script = r#"
+import fcntl, os, pty, select, struct, subprocess, sys, termios, time
+
+exe = sys.argv[1]
+result_path = sys.argv[2]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+env = os.environ.copy()
+env["SURCO_TUI_PTY_CHILD"] = "1"
+env["SURCO_TUI_ASYNC_PTY_RESULT_FILE"] = result_path
+env["TERM"] = "xterm-256color"
+
+def child_setup():
+    os.setsid()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+proc = subprocess.Popen(
+    [exe, "--exact", "live_pty_run_async_mid_session_closed_pty_exits_cleanly_without_spinning", "--nocapture"],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    env=env,
+    preexec_fn=child_setup,
+    close_fds=True,
+)
+os.close(slave)
+os.set_blocking(master, False)
+
+buf = bytearray()
+deadline = time.monotonic() + 5.0
+saw_frame = False
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.02)
+    if r:
+        while True:
+            try:
+                chunk = os.read(master, 4096)
+            except (BlockingIOError, OSError):
+                chunk = b""
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if b"\x1b[?2026l" in buf:
+            saw_frame = True
+            break
+
+if not saw_frame:
+    os.close(master)
+    proc.kill()
+    sys.stderr.write(f"did not observe first sync frame; buf={bytes(buf)!r}\n")
+    sys.exit(98)
+
+time.sleep(0.05)
+t0 = time.monotonic()
+os.close(master)
+rc = proc.wait(timeout=2.0)
+elapsed = time.monotonic() - t0
+sys.stdout.write(f"RC={rc}:ELAPSED={elapsed:.3f}\n")
+"#;
+
+    let out = Command::new("python3")
+        .args(["-c", script])
+        .arg(&exe)
+        .arg(&result_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "mid-session closed-pty run_async failed: status={:?}, stdout={stdout:?}, stderr={stderr:?}",
+        out.status
+    );
+    let result = std::fs::read_to_string(&result_path)?;
+    assert_eq!(
+        result, "LOST_ASYNC",
+        "child must return TerminalFailure::Lost cleanly (stdout={stdout:?}, stderr={stderr:?})"
+    );
+    Ok(())
+}
+
+#[test]
+fn live_pty_run_osc_st_then_q_bel_and_split_utf8_across_30ms_deliver_all_keys()
+-> Result<(), Box<dyn std::error::Error>> {
+    const CHARS_ENV: &str = "SURCO_TUI_PTY_CHARS_FILE";
+
+    struct CharCaptureApp {
+        chars: Vec<char>,
+    }
+
+    impl App for CharCaptureApp {
+        type Event = ();
+
+        fn update(&mut self, event: TuiEvent<Self::Event>) -> Action {
+            match event {
+                TuiEvent::Stroke(Stroke::Insert('q')) => Action::leave(),
+                TuiEvent::Stroke(Stroke::Insert(ch)) => {
+                    self.chars.push(ch);
+                    Action::keep()
+                }
+                _ => Action::keep(),
+            }
+        }
+
+        fn view(&self, _look: &Look) -> Screen {
+            Screen::new(Region::new(Doc::new().with(Prose::new("pty edge view"))).titled(["edge"]))
+        }
+    }
+
+    if std::env::var_os(CHILD_ENV).is_some() {
+        let mode = std::env::var(MODE_ENV)?;
+        let mut app = CharCaptureApp { chars: Vec::new() };
+        let exit = run(&mut app, RunConfig::default())?;
+        assert_eq!(exit, Exit::Left);
+        if mode == "split_utf8" {
+            let path = std::env::var(CHARS_ENV)?;
+            let recorded: String = app.chars.into_iter().collect();
+            std::fs::write(path, recorded)?;
+        }
+        return Ok(());
+    }
+
+    let fn_name = "live_pty_run_osc_st_then_q_bel_and_split_utf8_across_30ms_deliver_all_keys";
+
+    // Gap 3: ST-terminated OSC followed immediately by `q\x07` must exit cleanly without swallowing `q`.
+    let (code, info, stream) = run_pty_mode(
+        fn_name,
+        "osc_st_q_bel",
+        Some((SYNC_END, b"\x1b]11;rgb:1515/1313/1a1a\x1b\\q\x07")),
+    )?;
+    assert_eq!(code, 0, "{stream}");
+    assert_terminal_restored(&stream, &info);
+
+    // Gap 6b: 3-byte UTF-8 `'€'` split across a 30ms gap (> ESC_GRACE 20ms) before `'q'`.
+    let tmp = tempfile::NamedTempFile::new()?;
+    let chars_path = tmp.path().to_path_buf();
+    let exe = std::env::current_exe()?;
+    let script = r#"
+import fcntl, os, pty, select, struct, subprocess, sys, termios, time
+
+exe = sys.argv[1]
+chars_path = sys.argv[2]
+master, slave = pty.openpty()
+fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+env = os.environ.copy()
+env["SURCO_TUI_PTY_CHILD"] = "1"
+env["SURCO_TUI_PTY_MODE"] = "split_utf8"
+env["SURCO_TUI_PTY_CHARS_FILE"] = chars_path
+env["TERM"] = "xterm-256color"
+
+def child_setup():
+    os.setsid()
+    fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+
+proc = subprocess.Popen(
+    [exe, "--exact", "live_pty_run_osc_st_then_q_bel_and_split_utf8_across_30ms_deliver_all_keys", "--nocapture"],
+    stdin=slave,
+    stdout=slave,
+    stderr=slave,
+    env=env,
+    preexec_fn=child_setup,
+    close_fds=True,
+)
+os.close(slave)
+os.set_blocking(master, False)
+
+buf = bytearray()
+deadline = time.monotonic() + 5.0
+while time.monotonic() < deadline:
+    r, _, _ = select.select([master], [], [], 0.02)
+    if r:
+        while True:
+            try:
+                chunk = os.read(master, 4096)
+            except (BlockingIOError, OSError):
+                chunk = b""
+            if not chunk:
+                break
+            buf.extend(chunk)
+        if b"\x1b[?2026l" in buf:
+            break
+
+os.write(master, b"\xe2\x82")
+time.sleep(0.03)
+os.write(master, b"\xacq")
+
+t0 = time.monotonic()
+rc = None
+while time.monotonic() - t0 < 3.0:
+    r, _, _ = select.select([master], [], [], 0.02)
+    if r:
+        while True:
+            try:
+                chunk = os.read(master, 4096)
+            except (BlockingIOError, OSError):
+                chunk = b""
+            if not chunk:
+                break
+            buf.extend(chunk)
+    rc = proc.poll()
+    if rc is not None:
+        break
+
+if rc is None:
+    proc.kill()
+    proc.wait()
+    os.close(master)
+    sys.stderr.write(f"timed out waiting for exit after split_utf8; buf={bytes(buf)!r}\n")
+    sys.exit(99)
+
+os.close(master)
+sys.exit(rc)
+"#;
+
+    let out = Command::new("python3")
+        .args(["-c", script])
+        .arg(&exe)
+        .arg(&chars_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()?;
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&chars_path)?, "€");
+
+    Ok(())
+}

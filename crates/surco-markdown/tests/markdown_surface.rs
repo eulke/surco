@@ -805,3 +805,48 @@ fn link_sanitization_rejects_unsafe_schemes_and_hardens_labels_and_strong_spans(
         )
     );
 }
+
+#[test]
+fn ansi_escapes_and_control_characters_are_stripped_across_plain_literal_and_code_spans() {
+    let osc8 = "\x1b]8;;javascript:alert(1)\x07click\x1b]8;;\x07";
+    let sgr = "\x1b[31mred\x1b[0m";
+    let c1 = "\u{9b}31mcsi\u{9c}\x00\x7f";
+
+    let doc = Doc::new()
+        .with(Prose::new(format!("{osc8} {sgr} {c1}")))
+        .with(
+            Fields::new()
+                .push_literal("lit", format!("{osc8} {sgr}"))
+                .push_command("cmd", format!("{osc8} {sgr}")),
+        )
+        .with(Block::Lines(vec![
+            Line::new()
+                .plain(osc8)
+                .plain(" ")
+                .push(Tone::Strong, sgr)
+                .plain(" ")
+                .push(Tone::Command, sgr),
+        ]))
+        .with(Fold::new(
+            Section::new(Line::new().plain(osc8).push(Tone::Command, sgr))
+                .with(Prose::new("inside")),
+        ))
+        .with(Code::whole(
+            "src/esc.ts",
+            None,
+            &format!("const s = \"{sgr}\";"),
+        ));
+
+    let rendered = Markdown.draw(&doc);
+    assert_zero_ansi(&rendered);
+    assert!(
+        !rendered
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t')),
+        "unexpected control char in markdown: {rendered:?}"
+    );
+    assert!(rendered.contains("click"), "{rendered}");
+    assert!(rendered.contains("red"), "{rendered}");
+    assert!(rendered.contains("`[31mred[0m`"), "{rendered}");
+    assert!(rendered.contains("const s = \"[31mred[0m\";"), "{rendered}");
+}

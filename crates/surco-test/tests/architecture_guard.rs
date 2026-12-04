@@ -1619,7 +1619,7 @@ fn surco_cli_gates_crossterm_behind_interact_and_forbids_tui_or_yunta_vocab() {
     let cli_dir = root.join("crates/surco-cli");
     let manifest = parse_manifest(&cli_dir.join("Cargo.toml"));
 
-    let allowed: BTreeSet<&str> = ["surco-tokens", "surco-core", "clap", "crossterm"]
+    let allowed: BTreeSet<&str> = ["surco-tokens", "surco-core", "clap", "crossterm", "nix"]
         .into_iter()
         .collect();
     for dep in &manifest.deps {
@@ -1628,8 +1628,15 @@ fn surco_cli_gates_crossterm_behind_interact_and_forbids_tui_or_yunta_vocab() {
             "surco-cli may not depend on `{}`",
             dep.name
         );
-        if matches!(dep.name.as_str(), "clap" | "crossterm") {
+        if matches!(dep.name.as_str(), "clap" | "crossterm" | "nix") {
             assert!(dep.optional, "`{}` in surco-cli must be optional", dep.name);
+        }
+        if dep.name == "nix" {
+            assert_eq!(
+                dep.target.as_deref(),
+                Some("cfg(unix)"),
+                "nix in surco-cli must be strictly gated under [target.'cfg(unix)'.dependencies]"
+            );
         }
     }
 
@@ -1640,14 +1647,14 @@ fn surco_cli_gates_crossterm_behind_interact_and_forbids_tui_or_yunta_vocab() {
     );
     assert_eq!(
         manifest.feature_values.get("interact").map(Vec::as_slice),
-        Some(["dep:crossterm".to_string()].as_slice()),
-        "surco-cli interact feature must be [\"dep:crossterm\"]"
+        Some(["dep:crossterm".to_string(), "dep:nix".to_string()].as_slice()),
+        "surco-cli interact feature must be [\"dep:crossterm\", \"dep:nix\"]"
     );
     for (feat, vals) in &manifest.feature_values {
         if feat != "default" && feat != "interact" {
             for val in vals {
                 assert!(
-                    !val.contains("crossterm") && val != "interact",
+                    !val.contains("crossterm") && !val.contains("nix") && val != "interact",
                     "non-interact feature `{feat}` must not pull `{val}`"
                 );
             }
@@ -1711,14 +1718,7 @@ fn surco_cli_gates_crossterm_behind_interact_and_forbids_tui_or_yunta_vocab() {
             .any(|line| contains_ident(line, "crossterm")),
         "surco-cli default build must resolve `crossterm` via `interact`:\n{default_tree_text}"
     );
-    for forbidden_crate in [
-        "ratatui",
-        "tokio",
-        "futures-core",
-        "console",
-        "nix",
-        "indicatif",
-    ] {
+    for forbidden_crate in ["ratatui", "tokio", "futures-core", "console", "indicatif"] {
         assert!(
             !default_tree_text.lines().any(|line| {
                 line.split_whitespace().any(|tok| {
@@ -1728,6 +1728,32 @@ fn surco_cli_gates_crossterm_behind_interact_and_forbids_tui_or_yunta_vocab() {
             "surco-cli default build resolved forbidden `{forbidden_crate}`:\n{default_tree_text}"
         );
     }
+
+    let win_tree_out = Command::new(&cargo)
+        .current_dir(&root)
+        .args([
+            "tree",
+            "-p",
+            "surco-cli",
+            "--target",
+            "x86_64-pc-windows-msvc",
+            "-f",
+            "{p}",
+            "--locked",
+            "--offline",
+        ])
+        .output()
+        .expect("run cargo tree -p surco-cli windows target");
+    assert!(
+        win_tree_out.status.success(),
+        "cargo tree -p surco-cli windows target failed: {}",
+        String::from_utf8_lossy(&win_tree_out.stderr)
+    );
+    let win_tree_text = String::from_utf8_lossy(&win_tree_out.stdout);
+    assert!(
+        !win_tree_text.lines().any(|l| contains_ident(l, "nix")),
+        "surco-cli Windows target pulled `nix`:\n{win_tree_text}"
+    );
 
     // Verify `lib.rs` gates `pub mod interact;` behind `#[cfg(feature = "interact")]`.
     let lib_raw =
@@ -1745,6 +1771,7 @@ fn surco_cli_gates_crossterm_behind_interact_and_forbids_tui_or_yunta_vocab() {
         true,
     );
     let interact_dir = cli_dir.join("src/interact");
+    let host_rs = interact_dir.join("host.rs");
     let lib_path = cli_dir.join("src/lib.rs");
     let mut files = Vec::new();
     collect_non_test_rs_files(&cli_dir.join("src"), &mut files);
@@ -1753,13 +1780,35 @@ fn surco_cli_gates_crossterm_behind_interact_and_forbids_tui_or_yunta_vocab() {
         let cleaned = strip_comments_and_cfg_test(&raw);
         let code_only = strip_strings_preserving_newlines(&cleaned);
         let normalized = collapse_ascii_whitespace(&code_only);
-        for (line_idx, line) in cleaned.lines().enumerate() {
-            if contains_ident(line, "nix") {
-                violations.push(format!(
-                    "{}:{}: forbidden `nix` reference",
-                    file.display(),
-                    line_idx + 1
-                ));
+        if file != host_rs {
+            for (line_idx, line) in cleaned.lines().enumerate() {
+                if contains_ident(line, "nix") {
+                    violations.push(format!(
+                        "{}:{}: `nix` is only permitted inside #[cfg(unix)] blocks in src/interact/host.rs",
+                        file.display(),
+                        line_idx + 1
+                    ));
+                }
+            }
+        } else {
+            assert!(
+                normalized.contains("#[cfg(unix)]"),
+                "src/interact/host.rs must guard `nix` with #[cfg(unix)]"
+            );
+            for (line_idx, line) in code_only.lines().enumerate() {
+                if contains_ident(line, "nix") {
+                    let prefix: String = code_only
+                        .lines()
+                        .take(line_idx)
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    assert!(
+                        prefix.contains("#[cfg(unix)]"),
+                        "{}:{}: `nix` must appear inside #[cfg(unix)] block",
+                        file.display(),
+                        line_idx + 1
+                    );
+                }
             }
         }
         if !file.starts_with(&interact_dir) {
