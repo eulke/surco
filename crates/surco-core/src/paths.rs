@@ -34,36 +34,53 @@ pub fn from_home(path: &Path, home: Option<&Path>) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{MAIN_SEPARATOR_STR, PathBuf};
+
     use super::*;
+
+    /// `text` with the host's separator, so each case reads the same on every host.
+    fn native(text: &str) -> String {
+        text.replace('/', MAIN_SEPARATOR_STR)
+    }
+
+    fn path(text: &str) -> PathBuf {
+        PathBuf::from(native(text))
+    }
 
     #[test]
     fn a_path_is_shown_as_short_as_it_names_one_file() {
-        let (cwd, home) = (Path::new("/home/ana/repo"), Some(Path::new("/home/ana")));
-        let shown = |path: &str| shown(Path::new(path), cwd, home);
-        assert_eq!(shown("/home/ana/repo/src/lib.rs"), "src/lib.rs");
+        let (cwd, home) = (path("/home/ana/repo"), path("/home/ana"));
+        let shown = |text: &str| shown(&path(text), &cwd, Some(&home));
+        assert_eq!(shown("/home/ana/repo/src/lib.rs"), native("src/lib.rs"));
         assert_eq!(shown("/home/ana/repo"), ".");
-        assert_eq!(shown("/home/ana/.surco/runs/X"), "~/.surco/runs/X");
-        assert_eq!(shown("/var/log/x"), "/var/log/x");
+        assert_eq!(shown("/home/ana/.surco/runs/X"), native("~/.surco/runs/X"));
+        assert_eq!(shown("/var/log/x"), native("/var/log/x"));
     }
 
     #[test]
     fn a_place_is_shown_from_the_home_whatever_directory_it_is_read_from() {
-        let home = Some(Path::new("/home/ana"));
-        assert_eq!(from_home(Path::new("/home/ana/repo"), home), "~/repo");
-        assert_eq!(from_home(Path::new("/cut/worktree"), home), "/cut/worktree");
+        let home = path("/home/ana");
+        assert_eq!(
+            from_home(&path("/home/ana/repo"), Some(&home)),
+            native("~/repo")
+        );
+        assert_eq!(
+            from_home(&path("/cut/worktree"), Some(&home)),
+            native("/cut/worktree")
+        );
     }
 
     #[test]
     fn paths_without_home_or_at_home_root_behave_consistently() {
-        let home = Path::new("/home/ana");
+        let home = path("/home/ana");
         assert_eq!(
-            from_home(Path::new("/home/ana/repo"), None),
-            "/home/ana/repo"
+            from_home(&path("/home/ana/repo"), None),
+            native("/home/ana/repo")
         );
-        assert_eq!(from_home(home, Some(home)), "~/");
+        assert_eq!(from_home(&home, Some(&home)), native("~/"));
         assert_eq!(
-            shown(Path::new("/home/ana/repo"), Path::new("/other"), None),
-            "/home/ana/repo"
+            shown(&path("/home/ana/repo"), &path("/other"), None),
+            native("/home/ana/repo")
         );
     }
 }
