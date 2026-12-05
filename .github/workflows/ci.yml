@@ -82,13 +82,17 @@ jobs:
         with:
           persist-credentials: false
 
+      # The action's `arguments` defaults to `--all-features`, so each step sets it: the
+      # first checks the default-feature graph, the second passes the flag once.
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: --locked check
+          arguments: --locked
+          command: check
 
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          command: --locked --all-features check
+          arguments: --locked --all-features
+          command: check
 
   test:
     strategy:
