@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crossterm::event::Event;
 #[cfg(all(feature = "async", not(unix)))]
 use futures_core::Stream;
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Position, Rect};
 use ratatui::{TerminalOptions, Viewport};
@@ -841,11 +841,7 @@ impl<A: App> HeadlessApp<A> {
     /// Creates a headless application at fixed `cols x rows` viewport dimensions.
     pub fn new(app: A, cols: u16, rows: u16, config: RunConfig) -> io::Result<Self> {
         let drawing = Synchronized::default();
-        let options = TerminalOptions {
-            viewport: Viewport::Fixed(Rect::new(0, 0, cols, rows)),
-        };
-        let terminal =
-            ratatui::Terminal::with_options(CrosstermBackend::new(drawing.clone()), options)?;
+        let terminal = fixed(&drawing, cols, rows)?;
         let running = Running::new(config, drawing, WindowTitle::default());
         Ok(Self {
             app,
@@ -872,8 +868,7 @@ impl<A: App> HeadlessApp<A> {
     /// fixed viewport too).
     pub fn send_event(&mut self, event: Event) -> io::Result<Option<Exit<()>>> {
         if let Event::Resize(cols, rows) = event {
-            self.terminal.resize(Rect::new(0, 0, cols, rows))?;
-            self.running.on_screen = None;
+            self.resized(cols, rows)?;
         }
         self.running
             .handle_terminal_event(&mut self.app, event, None)
@@ -900,8 +895,7 @@ impl<A: App> HeadlessApp<A> {
 
     /// Resizes the headless viewport to `cols x rows` and notifies [`App::update`].
     pub fn resize(&mut self, cols: u16, rows: u16) -> io::Result<Option<Exit<()>>> {
-        self.terminal.resize(Rect::new(0, 0, cols, rows))?;
-        self.running.on_screen = None;
+        self.resized(cols, rows)?;
         Ok(self.running.dispatch_event(
             &mut self.app,
             TuiEvent::Resize {
@@ -910,6 +904,18 @@ impl<A: App> HeadlessApp<A> {
             },
             false,
         ))
+    }
+
+    /// Lays the viewport out afresh at `cols x rows` and clears the screen under it.
+    ///
+    /// Not [`ratatui::Terminal::resize`]: on a fixed viewport it asks the backend for
+    /// the size of the process's own terminal, which fails where there is none and
+    /// otherwise makes the bytes depend on the window the driver runs in.
+    fn resized(&mut self, cols: u16, rows: u16) -> io::Result<()> {
+        self.terminal = fixed(&self.running.drawing, cols, rows)?;
+        self.terminal.backend_mut().clear()?;
+        self.running.on_screen = None;
+        Ok(())
     }
 
     /// Returns the most recently rendered Ratatui [`Buffer`].
@@ -966,6 +972,14 @@ impl<A: App> HeadlessApp<A> {
     }
 }
 
+/// A terminal drawing into `drawing` at a fixed `cols x rows` viewport.
+fn fixed(drawing: &Synchronized, cols: u16, rows: u16) -> io::Result<Drawing> {
+    let options = TerminalOptions {
+        viewport: Viewport::Fixed(Rect::new(0, 0, cols, rows)),
+    };
+    ratatui::Terminal::with_options(CrosstermBackend::new(drawing.clone()), options)
+}
+
 /// Renders a single [`Screen`] into synchronized ANSI bytes, returning
 /// `(ansi_bytes, laid_metrics, rendered_buffer)`.
 pub fn draw_screen_ansi(
@@ -976,11 +990,7 @@ pub fn draw_screen_ansi(
     theme: Option<&Theme>,
 ) -> io::Result<(Vec<u8>, ScreenLaid, Buffer)> {
     let drawing = Synchronized::default();
-    let options = TerminalOptions {
-        viewport: Viewport::Fixed(Rect::new(0, 0, cols, rows)),
-    };
-    let mut terminal =
-        ratatui::Terminal::with_options(CrosstermBackend::new(drawing.clone()), options)?;
+    let mut terminal = fixed(&drawing, cols, rows)?;
     let mut laid = ScreenLaid::default();
     let completed = terminal.draw(|frame| {
         let inner = usize::from(layout::inner_columns(frame.area().width));
