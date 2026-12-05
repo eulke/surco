@@ -13,7 +13,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.98"
 license = "Apache-2.0"
@@ -27,14 +27,14 @@ publish = false
 [workspace.dependencies]
 # Internal crates carry `version` so `cargo deny check bans` (`wildcards = "deny"`)
 # and future crates.io readiness remain valid.
-surco-tokens = { path = "crates/surco-tokens", version = "0.1.0" }
-surco-core = { path = "crates/surco-core", version = "0.1.0" }
-surco-cli = { path = "crates/surco-cli", version = "0.1.0", default-features = false }
-surco-tui = { path = "crates/surco-tui", version = "0.1.0" }
-surco-markdown = { path = "crates/surco-markdown", version = "0.1.0" }
-surco-web = { path = "crates/surco-web", version = "0.1.0" }
-surco-desktop = { path = "crates/surco-desktop", version = "0.1.0" }
-surco-test = { path = "crates/surco-test", version = "0.1.0" }
+surco-tokens = { path = "crates/surco-tokens", version = "0.1.1" }
+surco-core = { path = "crates/surco-core", version = "0.1.1" }
+surco-cli = { path = "crates/surco-cli", version = "0.1.1", default-features = false }
+surco-tui = { path = "crates/surco-tui", version = "0.1.1" }
+surco-markdown = { path = "crates/surco-markdown", version = "0.1.1" }
+surco-web = { path = "crates/surco-web", version = "0.1.1" }
+surco-desktop = { path = "crates/surco-desktop", version = "0.1.1" }
+surco-test = { path = "crates/surco-test", version = "0.1.1" }
 
 # Shared external dependencies.
 serde = "1"

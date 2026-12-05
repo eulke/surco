@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "surco-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "crossterm",
@@ -882,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "surco-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "serde",
@@ -893,7 +893,7 @@ dependencies = [
 
 [[package]]
 name = "surco-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "surco-core",
  "surco-tokens",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "surco-markdown"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "surco-core",
  "surco-tokens",
@@ -909,7 +909,7 @@ dependencies = [
 
 [[package]]
 name = "surco-studio"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "serde",
@@ -926,7 +926,7 @@ dependencies = [
 
 [[package]]
 name = "surco-test"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossterm",
  "surco-cli",
@@ -942,14 +942,14 @@ dependencies = [
 
 [[package]]
 name = "surco-tokens"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "surco-tui"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossterm",
  "futures-core",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "surco-web"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "surco-core",
  "surco-tokens",
