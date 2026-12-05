@@ -345,7 +345,7 @@ fn live_pty_run_mid_session_closed_pty_exits_cleanly_without_spinning()
     let result_path = tmp.path().to_path_buf();
     let exe = std::env::current_exe()?;
     let script = r#"
-import fcntl, os, pty, select, struct, subprocess, sys, termios, time
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
 
 exe = sys.argv[1]
 result_path = sys.argv[2]
@@ -360,6 +360,10 @@ env["TERM"] = "xterm-256color"
 def child_setup():
     os.setsid()
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    # Closing the master sends SIGHUP to the child, the session leader. At its default
+    # it ends the child before the library reads the lost terminal, so ignore it, as a
+    # host does that runs under nohup or handles SIGHUP itself.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
 proc = subprocess.Popen(
     [exe, "--exact", "live_pty_run_mid_session_closed_pty_exits_cleanly_without_spinning", "--nocapture"],
@@ -647,7 +651,7 @@ fn live_pty_run_async_mid_session_closed_pty_exits_cleanly_without_spinning()
     let result_path = tmp.path().to_path_buf();
     let exe = std::env::current_exe()?;
     let script = r#"
-import fcntl, os, pty, select, struct, subprocess, sys, termios, time
+import fcntl, os, pty, select, signal, struct, subprocess, sys, termios, time
 
 exe = sys.argv[1]
 result_path = sys.argv[2]
@@ -661,6 +665,10 @@ env["TERM"] = "xterm-256color"
 def child_setup():
     os.setsid()
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+    # Closing the master sends SIGHUP to the child, the session leader. At its default
+    # it ends the child before the library reads the lost terminal, so ignore it, as a
+    # host does that runs under nohup or handles SIGHUP itself.
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
 
 proc = subprocess.Popen(
     [exe, "--exact", "live_pty_run_async_mid_session_closed_pty_exits_cleanly_without_spinning", "--nocapture"],
