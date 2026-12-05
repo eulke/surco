@@ -1,0 +1,3 @@
+# Every text file is checked out with LF on every host. Goldens and fixtures are compared
+# byte for byte, and surco-web compiles its stylesheet and script into the HTML it ships.
+* text=auto eol=lf
