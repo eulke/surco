@@ -83,7 +83,8 @@ proc = subprocess.Popen(
     preexec_fn=child_setup,
     close_fds=True,
 )
-os.close(slave)
+# Hold the slave until the master is drained: on macOS the last close of the slave
+# discards output the master has not read yet, and the child's exit would be that close.
 os.set_blocking(master, False)
 
 chunks = []
@@ -140,6 +141,7 @@ lflag = attrs[3]
 icanon = bool(lflag & termios.ICANON)
 echo = bool(lflag & termios.ECHO)
 os.close(master)
+os.close(slave)
 
 sys.stdout.write(f"TERMIOS:icanon={int(icanon)}:echo={int(echo)}\n")
 sys.stderr.buffer.write(b"".join(chunks))
