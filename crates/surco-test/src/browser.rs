@@ -331,6 +331,55 @@ impl BrowserDriver {
         Ok(resp)
     }
 
+    /// Sends a real W3C WebDriver keyboard press+release action (e.g. `"\u{E015}"` for ArrowDown).
+    pub fn send_key(&self, key_value: &str) -> Result<(), String> {
+        let q = json_quote(key_value);
+        let body = format!(
+            r#"{{"actions":[{{"type":"key","id":"kb","actions":[{{"type":"keyDown","value":{q}}},{{"type":"keyUp","value":{q}}}]}}]}}"#
+        );
+        let (status, resp) = http_json(
+            self.port,
+            "POST",
+            &format!("/session/{}/actions", self.session_id),
+            Some(&body),
+        )?;
+        if status != 200 {
+            return Err(format!("send_key failed ({status}): {resp}"));
+        }
+        Ok(())
+    }
+
+    /// Finds an element by CSS selector and clicks it via W3C WebDriver.
+    pub fn click_selector(&self, selector: &str) -> Result<(), String> {
+        let find_body = format!(
+            r#"{{"using":"css selector","value":{}}}"#,
+            json_quote(selector)
+        );
+        let (status, resp) = http_json(
+            self.port,
+            "POST",
+            &format!("/session/{}/element", self.session_id),
+            Some(&find_body),
+        )?;
+        if status != 200 {
+            return Err(format!(
+                "find element `{selector}` failed ({status}): {resp}"
+            ));
+        }
+        let el_id = extract_json_string(&resp, "element-6066-11e4-a52e-4f735466cecf")
+            .ok_or_else(|| format!("missing element id in webdriver response: {resp}"))?;
+        let (status, resp) = http_json(
+            self.port,
+            "POST",
+            &format!("/session/{}/element/{el_id}/click", self.session_id),
+            Some("{}"),
+        )?;
+        if status != 200 {
+            return Err(format!("click `{selector}` failed ({status}): {resp}"));
+        }
+        Ok(())
+    }
+
     /// Navigates browser history back.
     pub fn back(&self) -> Result<(), String> {
         let (status, resp) = http_json(

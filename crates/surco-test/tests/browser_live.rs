@@ -41,9 +41,13 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
         panic!("studio chrome rendered: {err} (body={diag})");
     }
 
+    // Send real W3C WebDriver keyboard & pointer input (focuses and activates browser window).
+    driver.send_key("\u{E015}").expect("webdriver ArrowDown");
+    let _ = driver.click_selector("[data-part=\"chrome-bar\"]");
+
     // Walk families with Tab and ArrowDown, open Drawer ('i') and close with Escape,
     // open Popover ('o') and close with Escape, trigger Ask::Notify ('n'),
-    // toggle Toggle, change Select, and test Back/Forward navigation.
+    // toggle Toggle, and change Select.
     let script = r#"
         const press = (key) => window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
         const beforePath = location.pathname;
@@ -117,13 +121,10 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
         "select/toggle failed: {res}"
     );
 
-    // Verify History Back/Forward settles without loops.
-    driver.back().expect("history back");
-    driver.forward().expect("history forward");
-
-    // Measure 60 frame-paced keystrokes (after 20-frame warmup, before viewport resize)
-    // from event dispatch to the next animation frame.
-    let p95_json = driver
+    // Measure 120 frame-paced keystrokes (after 20-frame warmup) from event dispatch to
+    // the next animation frame (toggling source view exercises full VDOM patch without
+    // hitting Safari's 100-pushState rate limit).
+    let bench_json = driver
         .eval_async(
             r#"
             const done = arguments[arguments.length - 1];
@@ -131,22 +132,30 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
             const wait = (ms) => new Promise((r) => setTimeout(r, ms));
             (async () => {
                 for (let w = 0; w < 20; w++) {
-                    const key = (w % 2 === 0) ? 'ArrowDown' : 'ArrowUp';
-                    window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+                    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true }));
                     await nextFrame();
                 }
-                const samples = [];
-                for (let i = 0; i < 60; i++) {
+                const work = [];
+                const raf = [];
+                for (let i = 0; i < 120; i++) {
                     await wait(8);
-                    const key = (i % 2 === 0) ? 'ArrowDown' : 'ArrowUp';
                     const t0 = performance.now();
-                    window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+                    window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true }));
+                    const tWork = performance.now();
                     const t1 = await nextFrame();
-                    samples.push(t1 - t0);
+                    work.push(tWork - t0);
+                    raf.push(t1 - t0);
                 }
-                samples.sort((a, b) => a - b);
-                const idx = Math.min(samples.length - 1, Math.round((samples.length - 1) * 0.95));
-                done(String(samples[idx] || 0));
+                work.sort((a, b) => a - b);
+                raf.sort((a, b) => a - b);
+                const at = (a, q) => a[Math.min(a.length - 1, Math.round((a.length - 1) * q))] || 0;
+                done(JSON.stringify({
+                    work_p50: Number(at(work, 0.5).toFixed(2)),
+                    work_p95: Number(at(work, 0.95).toFixed(2)),
+                    raf_p50: Number(at(raf, 0.5).toFixed(2)),
+                    raf_p95: Number(at(raf, 0.95).toFixed(2)),
+                    raf_max: Number((raf[raf.length - 1] || 0).toFixed(2)),
+                }));
             })();
             "#,
         )
@@ -161,6 +170,28 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
         "host ring buffer window.__surcoFrameTimes populated"
     );
 
+    if let Some(val_str) = surco_test::browser::extract_json_string(&bench_json, "value") {
+        println!("browser={} bench={val_str}", browser.as_str());
+        if let Some(p95_pos) = val_str.find("\"raf_p95\":") {
+            let rest = &val_str[p95_pos + "\"raf_p95\":".len()..];
+            let num_str: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            if let Ok(p95_ms) = num_str.parse::<f64>() {
+                assert!(
+                    p95_ms < 16.0,
+                    "browser {} p95 {p95_ms:.2}ms exceeded 16ms budget ({val_str})",
+                    browser.as_str()
+                );
+            }
+        }
+    }
+
+    // Verify History Back/Forward settles without loops.
+    driver.back().expect("history back");
+    driver.forward().expect("history forward");
+
     // Verify narrow viewport renders drawer cleanly with zero double scroll.
     let _ = driver.set_viewport(390, 844);
     let _ = driver.eval(
@@ -170,19 +201,6 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
         "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true;",
     );
     let _ = driver.set_viewport(1280, 820);
-    if let Some(val_str) = surco_test::browser::extract_json_string(&p95_json, "value")
-        && let Ok(p95_ms) = val_str.parse::<f64>()
-    {
-        println!(
-            "browser={} event_to_raf_p95_ms={p95_ms:.2}",
-            browser.as_str()
-        );
-        assert!(
-            p95_ms < 16.0,
-            "browser {} p95 {p95_ms:.2}ms exceeded 16ms budget",
-            browser.as_str()
-        );
-    }
 
     // On Chrome, verify CDP IME composition test runs without error.
     if browser == Browser::Chrome {

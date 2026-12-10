@@ -91,6 +91,7 @@ struct HostState<A: App, P: Performs<A>> {
     boxes_ctx: Boxes,
     ui: HostUiState,
     last_vdom: Option<VNode>,
+    last_title: String,
     composing_part: Option<String>,
     overlay_open: bool,
     overlay_return_part: Option<String>,
@@ -199,8 +200,11 @@ where
     fn render_and_patch(&mut self) {
         let view = self.current_view();
         let screen = self.turns.view(&view);
-        if let Some(title) = &screen.title {
+        if let Some(title) = &screen.title
+            && self.last_title != *title
+        {
             self.document.set_title(title);
+            self.last_title = title.clone();
         }
         let screen_boxes = screen.boxes(&self.boxes_ctx);
         let next_overlay = screen_boxes.overlay.as_ref().map(|o| o.kind.clone());
@@ -420,6 +424,7 @@ where
         boxes_ctx: Boxes::default(),
         ui: HostUiState::default(),
         last_vdom: None,
+        last_title: String::new(),
         composing_part: None,
         overlay_open: false,
         overlay_return_part: None,
