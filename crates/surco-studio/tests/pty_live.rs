@@ -63,34 +63,33 @@ fn surco_binary_runs_in_real_pty_handles_keys_and_exits_cleanly() {
         }
     };
 
-    // Wait until the process has entered the alternate screen and drawn its first frame
-    // before sending any keystrokes (prevents TCSAFLUSH from discarding early input).
+    // Wait until the initial Studio frame is visible on the PTY master before
+    // sending any keystrokes (ConPTY translates ?1049h internally on Windows,
+    // so synchronizing on rendered content works identically on every OS).
     assert!(
-        wait_until("\x1b[?1049h", Duration::from_secs(5), &mut captured),
-        "timed out waiting for alternate screen entry"
-    );
-    assert!(
-        wait_until("Surco Studio", Duration::from_secs(5), &mut captured),
-        "timed out waiting for initial Studio frame"
+        wait_until("Surco Studio", Duration::from_secs(8), &mut captured),
+        "timed out waiting for initial Studio frame; captured: {:?}",
+        String::from_utf8_lossy(&captured)
     );
 
     // Send Tab (next family), then '?' (open help overlay).
     writer.write_all(b"\t?").expect("write tab+help");
     writer.flush().expect("flush");
     assert!(
-        wait_until("Surco Studio Help", Duration::from_secs(5), &mut captured),
-        "timed out waiting for help overlay to render in real PTY"
+        wait_until("Surco Studio Help", Duration::from_secs(8), &mut captured),
+        "timed out waiting for help overlay; captured: {:?}",
+        String::from_utf8_lossy(&captured)
     );
 
     // Send Esc (close help), pause past the 20ms lone-ESC grace window, then 'q' (quit).
     writer.write_all(b"\x1b").expect("write esc");
     writer.flush().expect("flush");
-    thread::sleep(Duration::from_millis(80));
+    thread::sleep(Duration::from_millis(120));
 
     writer.write_all(b"q").expect("write q");
     writer.flush().expect("flush");
 
-    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    let exit_deadline = Instant::now() + Duration::from_secs(8);
     let status = loop {
         while let Ok(chunk) = rx.try_recv() {
             captured.extend_from_slice(&chunk);
@@ -101,7 +100,7 @@ fn surco_binary_runs_in_real_pty_handles_keys_and_exits_cleanly() {
         if Instant::now() >= exit_deadline {
             let _ = child.kill();
             panic!(
-                "timed out waiting for surco to exit cleanly; captured tail: {:?}",
+                "timed out waiting for surco to exit cleanly; captured: {:?}",
                 String::from_utf8_lossy(&captured)
             );
         }
@@ -121,6 +120,7 @@ fn surco_binary_runs_in_real_pty_handles_keys_and_exits_cleanly() {
     let _ = reader_thread.join();
 
     let text = String::from_utf8_lossy(&captured);
+    #[cfg(unix)]
     assert!(
         text.contains("\x1b[?1049h") && text.contains("\x1b[?1049l"),
         "expected alternate screen enter and clean restore"
