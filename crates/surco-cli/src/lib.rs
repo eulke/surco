@@ -31,7 +31,7 @@ pub use live::LiveRegion;
 pub use policy::{
     ColorPolicy, ColorWhen, HYPERLINKS_VAR, LOOK_VAR, Links, LookChoice, ground_of, look_of,
 };
-pub use surco_tty::Paint;
+pub use surco_tty::{Event, Paint, strip_sgr};
 pub use terminal::Terminal;
 
 #[cfg(test)]

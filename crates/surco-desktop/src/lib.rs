@@ -13,7 +13,7 @@
 #![cfg_attr(test, allow(clippy::unreachable))]
 
 pub mod host;
-pub mod paint;
+mod paint;
 pub mod window;
 
 pub use host::{CanvasState, DesktopHost, run};

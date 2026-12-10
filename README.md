@@ -19,7 +19,7 @@ Tools & Verification:
   surco-test       (5-env golden matrix, 8 quality guards, property tests, headless/PTY & WebDriver drivers)
   surco-studio     (`surco` TUI, `surco web` loopback server, `surco desktop`, `surco export <dir>`)
   surco-studio-web (`cdylib` WebAssembly entry mounting StudioApp with zero unsafe and zero wasm-bindgen dep)
-  xtask            (`cargo xtask ci`, `quick`, `web`, `deps`, `pure-core`, `one-device`, `words`, `catalog`, `palette`, `bench`)
+  xtask            (`cargo xtask ci`, `quick`, `web`, `release`, `deps`, `pure-core`, `one-device`, `words`, `catalog`, `palette`, `bench`)
 ```
 
 ## Quick start: a piece and a document
@@ -91,8 +91,9 @@ cargo run --bin surco -- desktop       # launch native GPUI desktop Studio windo
 cargo run --bin surco -- export ./site # export standalone static HTML catalog (+ browser app if built)
 ```
 
-## Guides
+## Guides & releases
 
 - [docs/pieces.md](docs/pieces.md) — writing custom `Piece` and `LaysRegion` types and checking them with the guards.
 - [docs/applications.md](docs/applications.md) — `App`, `Turns`, effects, `Mailbox`, prompts, and headless/PTY testing.
 - [docs/hosts.md](docs/hosts.md) — how each host maps inputs, focus, overlays, scroll, links, and styling.
+- [CHANGELOG.md](CHANGELOG.md) — release history (breaking changes listed first per tag). Each release attaches the standalone Studio catalog export (`surco-studio-v<version>.tar.gz`, including the live WebAssembly browser Studio) to [GitHub Releases](https://github.com/eulke/surco/releases) and publishes it to GitHub Pages when enabled.

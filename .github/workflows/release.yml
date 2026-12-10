@@ -1,0 +1,148 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - Cargo.toml
+      - CHANGELOG.md
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      created: ${{ steps.release.outputs.created }}
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Tag release merge commit and create GitHub Release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION="$(awk '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && /^version[[:space:]]*=/{gsub(/.*"/,""); gsub(/".*/,""); print; exit}' Cargo.toml)"
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+          if ! grep -q "^## \[${VERSION}\]" CHANGELOG.md; then
+            echo "CHANGELOG.md does not contain a section for ${VERSION}; skipping release."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "Tag ${TAG} already exists; tags never move."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "${TAG}" -m "Release ${TAG}" "${GITHUB_SHA}"
+          git push origin "refs/tags/${TAG}"
+
+          NOTES_FILE="/tmp/release-notes-${VERSION}.md"
+          awk -v v="${VERSION}" '
+            $0 ~ "^## \\[" v "\\]" { show=1; next }
+            show && /^## \[/ { exit }
+            show { print }
+          ' CHANGELOG.md > "$NOTES_FILE"
+
+          if [ ! -s "$NOTES_FILE" ]; then
+            echo "Release ${TAG}" > "$NOTES_FILE"
+          fi
+
+          gh release create "${TAG}" \
+            --title "Surco ${TAG}" \
+            --notes-file "$NOTES_FILE" \
+            --target "${GITHUB_SHA}"
+
+          echo "created=true" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: [tag]
+    if: needs.tag.outputs.created == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  export:
+    needs: [tag, ci]
+    if: needs.tag.outputs.created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      pages_enabled: ${{ steps.pages-check.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.tag.outputs.tag }}
+          persist-credentials: false
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          target: wasm32-unknown-unknown
+          build-warnings: ""
+          rustflags: ""
+
+      - name: Build Studio browser app and static catalog export
+        run: |
+          cargo xtask web --check
+          cargo build --release --locked --bin surco
+          ./target/release/surco export ./site
+          test -f ./site/index.html
+          test -f ./site/app/index.html
+          tar -czf "/tmp/surco-studio-${{ needs.tag.outputs.tag }}.tar.gz" -C ./site .
+
+      - name: Attach Studio export archive to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ needs.tag.outputs.tag }}" \
+            "/tmp/surco-studio-${{ needs.tag.outputs.tag }}.tar.gz" \
+            --clobber
+
+      - name: Check whether GitHub Pages is enabled
+        id: pages-check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh api "repos/${{ github.repository }}/pages" >/dev/null 2>&1; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "GitHub Pages is not enabled on ${{ github.repository }}; Studio export archive attached to Release ${{ needs.tag.outputs.tag }}."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload GitHub Pages artifact
+        if: steps.pages-check.outputs.enabled == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./site
+
+  pages:
+    needs: [tag, export]
+    if: needs.tag.outputs.created == 'true' && needs.export.outputs.pages_enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy Studio catalog to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

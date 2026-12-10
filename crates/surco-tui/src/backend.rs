@@ -438,7 +438,7 @@ const fn from_ratatui_color(color: RColor) -> Option<Color> {
 /// Converts a [`surco_core::Screen`] + viewport size into the `Layer` ground
 /// theme helper used by tests and hosts.
 #[must_use]
-pub fn default_theme_for_paint(paint: Paint) -> Theme {
+pub(crate) fn default_theme_for_paint(paint: Paint) -> Theme {
     match paint {
         Paint::Color {
             layer: Layer::Truecolor(ground),
