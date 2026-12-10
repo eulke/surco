@@ -1,0 +1,5 @@
+Stack(axis=Vertical, gap=Md, align=Stretch, wrap=false)
+  SummaryStrip(part="p0/summary-strip", label="24 checks", denom=24, cohorts=3)
+    Table(head=true, facts=false, sr_only=true, cols=["checks", "of 24"], rows=3)
+  Chart(part="p1/chart", label="Frame latency (500 frames)", kind=HorizontalBars, unit="ms", denom=500, points=3)
+    Table(head=true, facts=false, sr_only=true, cols=["Frame latency", "ms"], rows=3)

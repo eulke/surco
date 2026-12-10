@@ -1,0 +1,6 @@
+  ✓ fmt     clean
+  ✓ clippy  zero warnings
+  ✗ test    1 assertion failed
+    so      verify golden output
+    fix     cargo test --workspace
+  ◌ deny    skipped offline

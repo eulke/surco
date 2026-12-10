@@ -1,0 +1,10 @@
+  ␛[1mSummary␛[0m
+
+  A short paragraph with ␛[1m`inline code`␛[0m and ␛[1memphasis␛[0m.
+
+  - first item
+  - second item
+
+  │ Quoted guidance stays clear.
+
+    let total = 42;

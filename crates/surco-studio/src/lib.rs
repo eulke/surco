@@ -1,7 +1,7 @@
-//! Surco Studio: interactive TUI workbench, pure `std::net::TcpListener`
-//! web Storybook, Live Composer, Golden Diff Viewer, and offline static exporter.
+//! Surco Studio library: interactive catalog [`StudioApp`] and static site
+//! exporter [`export_static`].
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![deny(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -10,14 +10,8 @@
 )]
 #![cfg_attr(test, allow(clippy::unreachable))]
 
-pub mod ansi_html;
-pub mod cli;
+pub mod app;
 pub mod export;
-pub mod goldens;
-pub mod model;
-pub mod presets;
-pub mod render;
-pub mod server;
-pub mod storybook;
-pub mod tui;
-pub mod web_assets;
+
+pub use app::StudioApp;
+pub use export::{ExportSummary, export_static, export_summary_doc};

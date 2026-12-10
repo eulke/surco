@@ -1,0 +1,20 @@
+Release settings
+version
+.------------------------------------------------------------------------------.
+| 0.2.0                                                                        |
+'------------------------------------------------------------------------------'
+tab to move between fields
+
+channel
+ * stable   beta
+
+Steps
+  ==============================================================================
+
+Pre-flight review
+
+Checks
+  + changelog updated  yes
+* > tag verified        * yes   no
+
+enter confirm

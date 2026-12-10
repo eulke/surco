@@ -1,70 +1,115 @@
-//! A Mermaid flowchart read into a graph: which way it reads, the boxes
-//! it names, the groups it gathers them in, and the links between them.
-//! A group, `subgraph <id>[<label>]` to its `end`, is a node links name by
-//! its id, holding each node first named inside it, a group among them.
-//! What this does not read — a group's own `direction`, a title it cannot
-//! tell an id in, any other kind of diagram, a line it cannot parse — is
-//! not guessed at: the source is shown as written instead.
+//! Flowchart graph model, Mermaid parser, and structural fault checks.
 
-use crate::glyphs::InAscii;
-pub use crate::glyphs::{Shape, Stroke};
+use std::collections::HashSet;
+
+use crate::glyphs::Mark;
+pub use crate::glyphs::{EdgeKind, Shape};
 use crate::text::one_line;
 
-/// A flowchart: the way it reads, its nodes in the order the source
-/// first names them, its groups in the order they open, and its links in
-/// the order it draws them.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+/// Semantic routing role of an [`Edge`] in a flowchart.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum EdgeRole {
+    #[default]
+    Forward,
+    LoopBack,
+    Branch,
+    SideLane,
+}
+
+/// Primary or secondary (standby) layout lane for a [`Group`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Lane {
+    #[default]
+    Primary,
+    Secondary,
+}
+
+/// Identifier of an element inside a flowchart or canvas (survives graph edits).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Chosen {
+    Node(String),
+    Edge(String),
+    Group(String),
+}
+
+/// Structural fault kind found by [`Flowchart::faults`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FaultKind {
+    EndIsNoNode,
+    IdTwice,
+    GroupToItsMember,
+}
+
+/// One structural fault detected in a [`Flowchart`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ChartFault {
+    pub chosen: Chosen,
+    pub kind: FaultKind,
+}
+
+/// A flowchart: its flow direction, optional band column cap, nodes, edges, and groups.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Flowchart {
     pub direction: Direction,
+    /// Optional maximum layers per horizontal band before wrapping to a new band.
+    pub max_columns: Option<usize>,
     pub nodes: Vec<Node>,
-    pub links: Vec<Link>,
+    pub edges: Vec<Edge>,
     pub groups: Vec<Group>,
 }
 
 impl Flowchart {
-    /// An empty flowchart reading in `direction`.
     #[must_use]
     pub fn new(direction: Direction) -> Self {
         Self {
             direction,
+            max_columns: None,
             nodes: Vec::new(),
-            links: Vec::new(),
+            edges: Vec::new(),
             groups: Vec::new(),
         }
     }
 
-    /// Appends `node` and returns its index in [`Flowchart::nodes`].
+    #[must_use]
+    pub fn with_max_columns(mut self, max_columns: usize) -> Self {
+        self.max_columns = Some(max_columns.max(1));
+        self
+    }
+
     pub fn add_node(&mut self, node: Node) -> usize {
         self.nodes.push(node);
         self.nodes.len() - 1
     }
 
-    /// This flowchart with `node` appended.
     #[must_use]
     pub fn with_node(mut self, node: Node) -> Self {
         self.add_node(node);
         self
     }
 
-    /// Appends `link`.
-    pub fn add_link(&mut self, link: Link) {
-        self.links.push(link);
+    pub fn add_edge(&mut self, mut edge: Edge) {
+        if edge.id.is_empty() {
+            let idx = self.edges.len();
+            edge.id = match (self.nodes.get(edge.from), self.nodes.get(edge.to)) {
+                (Some(from), Some(to)) => format!("{}->{}#{idx}", from.id, to.id),
+                _ => format!("e{}_{}#{idx}", edge.from, edge.to),
+            };
+        }
+        self.edges.push(edge);
     }
 
-    /// This flowchart with `link` appended.
     #[must_use]
-    pub fn with_link(mut self, link: Link) -> Self {
-        self.add_link(link);
+    pub fn with_edge(mut self, edge: Edge) -> Self {
+        self.add_edge(edge);
         self
     }
 
-    /// Links the node with id `from` to the node with id `to`, returning `false`
-    /// if either id is missing from [`Flowchart::nodes`].
-    pub fn link_ids(
+    /// Connects two nodes by id, returning `false` if either id is missing.
+    pub fn connect_ids(
         &mut self,
         from: &str,
         to: &str,
-        stroke: Stroke,
+        kind: EdgeKind,
         label: Option<String>,
     ) -> bool {
         let Some(from_idx) = self.nodes.iter().position(|n| n.id == from) else {
@@ -73,29 +118,101 @@ impl Flowchart {
         let Some(to_idx) = self.nodes.iter().position(|n| n.id == to) else {
             return false;
         };
-        self.links.push(Link {
+        let id = format!("{from}->{to}#{}", self.edges.len());
+        self.edges.push(Edge {
+            id,
             from: from_idx,
             to: to_idx,
             label,
-            stroke,
+            kind,
+            role: EdgeRole::Forward,
         });
         true
     }
 
-    /// Appends `group`.
-    pub fn add_group(&mut self, group: Group) {
+    pub fn add_group(&mut self, mut group: Group) {
+        if let Some(g_node) = self.nodes.get(group.node) {
+            if group.id.is_empty() {
+                group.id = g_node.id.clone();
+            }
+            if group.label.is_empty() {
+                group.label = g_node.label.clone();
+            }
+        } else if group.id.is_empty() {
+            group.id = format!("g{}", group.node);
+        }
         self.groups.push(group);
     }
 
-    /// This flowchart with `group` appended.
     #[must_use]
     pub fn with_group(mut self, group: Group) -> Self {
         self.add_group(group);
         self
     }
 
-    /// Formats this flowchart as Mermaid source that [`flowchart`] parses back
-    /// cleanly.
+    /// Checks this chart for structural faults: duplicate node IDs, dangling edge
+    /// endpoints, or edges directly connecting a group to one of its own members.
+    #[must_use]
+    pub fn faults(&self) -> Vec<ChartFault> {
+        let mut faults = Vec::new();
+        let mut seen_nodes = HashSet::new();
+        for node in &self.nodes {
+            if !seen_nodes.insert(node.id.as_str()) {
+                faults.push(ChartFault {
+                    chosen: Chosen::Node(node.id.clone()),
+                    kind: FaultKind::IdTwice,
+                });
+            }
+        }
+        let n = self.nodes.len();
+        for edge in &self.edges {
+            if edge.from >= n || edge.to >= n {
+                faults.push(ChartFault {
+                    chosen: Chosen::Edge(edge.id.clone()),
+                    kind: FaultKind::EndIsNoNode,
+                });
+            }
+        }
+        // Check direct or transitive membership for group-to-member edges.
+        let mut parent = vec![None; n];
+        for g in &self.groups {
+            if g.node < n {
+                for &m in &g.members {
+                    if m < n && m != g.node && parent[m].is_none() {
+                        parent[m] = Some(g.node);
+                    }
+                }
+            }
+        }
+        let holds = |ancestor: usize, mut node: usize| -> bool {
+            let mut steps = 0;
+            while let Some(p) = parent.get(node).copied().flatten() {
+                if p == ancestor {
+                    return true;
+                }
+                node = p;
+                steps += 1;
+                if steps > n {
+                    break;
+                }
+            }
+            false
+        };
+        for edge in &self.edges {
+            if edge.from < n
+                && edge.to < n
+                && (holds(edge.from, edge.to) || holds(edge.to, edge.from))
+            {
+                faults.push(ChartFault {
+                    chosen: Chosen::Edge(edge.id.clone()),
+                    kind: FaultKind::GroupToItsMember,
+                });
+            }
+        }
+        faults
+    }
+
+    /// Formats this flowchart as Mermaid source that [`flowchart`] parses back cleanly.
     #[must_use]
     pub fn to_mermaid(&self) -> String {
         let dir = match self.direction {
@@ -130,15 +247,15 @@ impl Flowchart {
                 push_mermaid_node(&mut out, node);
             }
         }
-        for link in &self.links {
-            let (Some(from), Some(to)) = (self.nodes.get(link.from), self.nodes.get(link.to))
+        for edge in &self.edges {
+            let (Some(from), Some(to)) = (self.nodes.get(edge.from), self.nodes.get(edge.to))
             else {
                 continue;
             };
             out.push_str("\n  ");
             out.push_str(&from.id);
             out.push(' ');
-            push_mermaid_link(&mut out, link.stroke, link.label.as_deref());
+            push_mermaid_edge(&mut out, edge.kind, edge.label.as_deref());
             out.push(' ');
             out.push_str(&to.id);
         }
@@ -221,15 +338,21 @@ fn push_mermaid_node(out: &mut String, node: &Node) {
     out.push_str(&node.id);
     out.push_str(open);
     out.push_str(&escape_mermaid_text(&node.label));
+    if let Some(note) = &node.note
+        && !note.trim().is_empty()
+    {
+        out.push_str("<br/>");
+        out.push_str(&escape_mermaid_text(note));
+    }
     out.push_str(close);
 }
 
-fn push_mermaid_link(out: &mut String, stroke: Stroke, label: Option<&str>) {
-    let arrow = match stroke {
-        Stroke::Arrow => "-->",
-        Stroke::Open => "---",
-        Stroke::Dotted => "-.->",
-        Stroke::Thick => "==>",
+fn push_mermaid_edge(out: &mut String, kind: EdgeKind, label: Option<&str>) {
+    let arrow = match kind {
+        EdgeKind::Arrow => "-->",
+        EdgeKind::Open => "---",
+        EdgeKind::Dotted => "-.->",
+        EdgeKind::Thick => "==>",
     };
     out.push_str(arrow);
     if let Some(text) = label {
@@ -239,138 +362,157 @@ fn push_mermaid_link(out: &mut String, stroke: Stroke, label: Option<&str>) {
     }
 }
 
-impl InAscii for Flowchart {
-    fn in_ascii(&self) -> Self {
-        Flowchart {
-            direction: self.direction,
-            nodes: self.nodes.in_ascii(),
-            links: self.links.in_ascii(),
-            groups: self.groups.in_ascii(),
-        }
-    }
-}
-
-/// A group of nodes, `subgraph` to `end`: the node it stands as, which a
-/// link names by the group's id, and the nodes first named inside it, by
-/// their places in the chart, a group's own node among them. Not a node's
-/// [`Shape`]: a group holds boxes, and is drawn around them.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+/// A group of nodes (`subgraph` to `end`) with stable id, label, and layout lane.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Group {
+    pub id: String,
+    pub label: String,
     pub node: usize,
     pub members: Vec<usize>,
+    pub lane: Lane,
 }
 
 impl Group {
-    /// A group standing at `node` and holding `members`.
     #[must_use]
     pub fn new(node: usize, members: Vec<usize>) -> Self {
-        Self { node, members }
-    }
-}
-
-impl InAscii for Group {
-    fn in_ascii(&self) -> Self {
-        Group {
-            node: self.node,
-            members: self.members.clone(),
+        Self {
+            id: String::new(),
+            label: String::new(),
+            node,
+            members,
+            lane: Lane::Primary,
         }
+    }
+
+    #[must_use]
+    pub fn named(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        node: usize,
+        members: Vec<usize>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            label: label.into(),
+            node,
+            members,
+            lane: Lane::Primary,
+        }
+    }
+
+    #[must_use]
+    pub fn with_lane(mut self, lane: Lane) -> Self {
+        self.lane = lane;
+        self
     }
 }
 
 /// The way a flowchart reads.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Direction {
-    /// Top to bottom: `TD`, `TB`.
     Down,
-    /// Bottom to top: `BT`.
     Up,
-    /// Left to right: `LR`.
     Right,
-    /// Right to left: `RL`.
     Left,
 }
 
 impl Direction {
-    /// Whether the flow runs across the page rather than down it.
     #[must_use]
-    pub fn across(self) -> bool {
+    pub const fn across(self) -> bool {
         matches!(self, Direction::Right | Direction::Left)
     }
-}
 
-impl InAscii for Direction {
-    fn in_ascii(&self) -> Self {
-        *self
+    #[must_use]
+    pub const fn reversed(self) -> bool {
+        matches!(self, Direction::Up | Direction::Left)
     }
 }
 
 /// One box of the chart.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Node {
     pub id: String,
-    /// What the box says: its label, or its id when it has none.
     pub label: String,
     pub shape: Shape,
+    /// Optional status mark rendered beside the node label.
+    pub mark: Option<Mark>,
+    /// Optional secondary line rendered under the node label inside its box.
+    pub note: Option<String>,
 }
 
 impl Node {
-    /// A box node with `id` and `label` and [`Shape::Box`].
     #[must_use]
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
             shape: Shape::Box,
+            mark: None,
+            note: None,
         }
     }
 
-    /// This node with `shape`.
     #[must_use]
     pub fn with_shape(mut self, shape: Shape) -> Self {
         self.shape = shape;
         self
     }
-}
 
-impl InAscii for Node {
-    fn in_ascii(&self) -> Self {
-        Node {
-            id: self.id.in_ascii(),
-            label: self.label.in_ascii(),
-            shape: self.shape,
-        }
-    }
-}
-
-/// A link from one node to another, by their places in the chart.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct Link {
-    pub from: usize,
-    pub to: usize,
-    pub label: Option<String>,
-    pub stroke: Stroke,
-}
-
-impl Link {
-    /// An unlabelled [`Stroke::Arrow`] link from `from` to `to`.
     #[must_use]
-    pub fn new(from: usize, to: usize) -> Self {
-        Self {
-            from,
-            to,
-            label: None,
-            stroke: Stroke::Arrow,
-        }
-    }
-
-    /// This link with `stroke`.
-    #[must_use]
-    pub fn with_stroke(mut self, stroke: Stroke) -> Self {
-        self.stroke = stroke;
+    pub fn with_mark(mut self, mark: Mark) -> Self {
+        self.mark = Some(mark);
         self
     }
 
-    /// This link with `label`.
+    #[must_use]
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+}
+
+/// A directed or undirected edge between two nodes in a [`Flowchart`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Edge {
+    pub id: String,
+    pub from: usize,
+    pub to: usize,
+    pub label: Option<String>,
+    pub kind: EdgeKind,
+    pub role: EdgeRole,
+}
+
+impl Edge {
+    #[must_use]
+    pub fn new(from: usize, to: usize) -> Self {
+        Self {
+            id: String::new(),
+            from,
+            to,
+            label: None,
+            kind: EdgeKind::Arrow,
+            role: EdgeRole::Forward,
+        }
+    }
+
+    #[must_use]
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = id.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_kind(mut self, kind: EdgeKind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    #[must_use]
+    pub fn with_role(mut self, role: EdgeRole) -> Self {
+        self.role = role;
+        self
+    }
+
     #[must_use]
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
@@ -378,18 +520,7 @@ impl Link {
     }
 }
 
-impl InAscii for Link {
-    fn in_ascii(&self) -> Self {
-        Link {
-            from: self.from,
-            to: self.to,
-            label: self.label.in_ascii(),
-            stroke: self.stroke,
-        }
-    }
-}
-
-/// The flowchart `source` writes, or `None` when it is anything else.
+/// Parses Mermaid flowchart syntax into a [`Flowchart`], or `None` if unsupported.
 #[must_use]
 pub fn flowchart(source: &str) -> Option<Flowchart> {
     let mut statements = source
@@ -399,13 +530,7 @@ pub fn flowchart(source: &str) -> Option<Flowchart> {
         .map(str::trim)
         .filter(|statement| !statement.is_empty());
     let direction = direction(statements.next()?)?;
-    let mut chart = Flowchart {
-        direction,
-        nodes: Vec::new(),
-        links: Vec::new(),
-        groups: Vec::new(),
-    };
-    // The groups open where a statement stands, the innermost last.
+    let mut chart = Flowchart::new(direction);
     let mut open: Vec<usize> = Vec::new();
     for statement in statements {
         let word = statement.split_whitespace().next().unwrap_or_default();
@@ -430,31 +555,29 @@ pub fn flowchart(source: &str) -> Option<Flowchart> {
     if !open.is_empty() {
         return None;
     }
-    // A group nothing was named in holds nothing: it is the box it names.
     chart.groups.retain(|group| !group.members.is_empty());
     (!chart.nodes.is_empty()).then_some(chart)
 }
 
-/// The group `header`, what follows `subgraph`, opens: its id and, when it
-/// has one, its label, as a node, which a link may have named already; by its
-/// place among the groups. `None` for a header that is no node, or names a
-/// group opened already.
 fn opened(chart: &mut Flowchart, header: &str) -> Option<usize> {
     let mut rest = header;
-    let node = node(chart, &mut rest)?;
-    let reopened = chart.groups.iter().any(|group| group.node == node);
+    let node_idx = node(chart, &mut rest)?;
+    let reopened = chart.groups.iter().any(|group| group.node == node_idx);
     if reopened || !rest.trim().is_empty() {
         return None;
     }
+    let id = chart.nodes[node_idx].id.clone();
+    let label = chart.nodes[node_idx].label.clone();
     chart.groups.push(Group {
-        node,
+        id,
+        label,
+        node: node_idx,
         members: Vec::new(),
+        lane: Lane::Primary,
     });
     Some(chart.groups.len() - 1)
 }
 
-/// The nodes named from `named` on, each held by the group `within` where
-/// one is open.
 fn gathered(chart: &mut Flowchart, within: Option<usize>, named: usize) {
     if let Some(group) = within {
         let new = named..chart.nodes.len();
@@ -462,8 +585,6 @@ fn gathered(chart: &mut Flowchart, within: Option<usize>, named: usize) {
     }
 }
 
-/// The statements of `line`: what its `;` separate, where a `;` is not
-/// the end of an entity (`#quot;`) or inside a quoted label.
 fn statements(line: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut start = 0;
@@ -482,7 +603,6 @@ fn statements(line: &str) -> Vec<&str> {
     found
 }
 
-/// Whether `before` ends in the `#name` of an entity a `;` closes.
 fn ends_an_entity(before: &str) -> bool {
     before.rfind('#').is_some_and(|hash| {
         let name = &before[hash + 1..];
@@ -490,7 +610,6 @@ fn ends_an_entity(before: &str) -> bool {
     })
 }
 
-/// The way the header `graph TD` or `flowchart LR` says the chart reads.
 fn direction(header: &str) -> Option<Direction> {
     let mut words = header.split_whitespace();
     if !matches!(words.next()?, "graph" | "flowchart") {
@@ -505,7 +624,6 @@ fn direction(header: &str) -> Option<Direction> {
     }
 }
 
-/// One statement: groups of nodes joined by links, `A & B --> C --> D`.
 fn chain(chart: &mut Flowchart, statement: &str) -> Option<()> {
     let mut rest = statement;
     let mut before = group(chart, &mut rest)?;
@@ -514,15 +632,21 @@ fn chain(chart: &mut Flowchart, statement: &str) -> Option<()> {
         if rest.is_empty() {
             return Some(());
         }
-        let (stroke, label) = link(&mut rest)?;
+        let (kind, label) = parse_edge(&mut rest)?;
         let after = group(chart, &mut rest)?;
-        for from in &before {
-            for to in &after {
-                chart.links.push(Link {
-                    from: *from,
-                    to: *to,
+        for &from in &before {
+            for &to in &after {
+                let from_id = &chart.nodes[from].id;
+                let to_id = &chart.nodes[to].id;
+                let idx = chart.edges.len();
+                let id = format!("{from_id}->{to_id}#{idx}");
+                chart.edges.push(Edge {
+                    id,
+                    from,
+                    to,
                     label: label.clone(),
-                    stroke,
+                    kind,
+                    role: EdgeRole::Forward,
                 });
             }
         }
@@ -530,7 +654,6 @@ fn chain(chart: &mut Flowchart, statement: &str) -> Option<()> {
     }
 }
 
-/// Nodes joined by `&`, each by its place in the chart.
 fn group(chart: &mut Flowchart, rest: &mut &str) -> Option<Vec<usize>> {
     let mut nodes = vec![node(chart, rest)?];
     loop {
@@ -543,12 +666,8 @@ fn group(chart: &mut Flowchart, rest: &mut &str) -> Option<Vec<usize>> {
     }
 }
 
-/// One node — its id and, when it has one, its shape and label — by its
-/// place in the chart; a node named again keeps the label it was given.
 fn node(chart: &mut Flowchart, rest: &mut &str) -> Option<usize> {
     let text = rest.trim_start();
-    // An id is letters, digits, `_` and `-` — a `-` that opens a link
-    // ends it.
     let id_end = text
         .char_indices()
         .find(|(at, c)| {
@@ -580,11 +699,7 @@ fn node(chart: &mut Flowchart, rest: &mut &str) -> Option<usize> {
     let at = match chart.nodes.iter().position(|node| node.id == id) {
         Some(at) => at,
         None => {
-            chart.nodes.push(Node {
-                id: id.to_string(),
-                label: id.to_string(),
-                shape: Shape::Box,
-            });
+            chart.nodes.push(Node::new(id, id));
             chart.nodes.len() - 1
         }
     };
@@ -595,8 +710,6 @@ fn node(chart: &mut Flowchart, rest: &mut &str) -> Option<usize> {
     Some(at)
 }
 
-/// The brackets a node's label sits in, longest first, and the shape each
-/// draws.
 const SHAPES: &[(&str, &str, Shape)] = &[
     ("([", "])", Shape::Round),
     ("((", "))", Shape::Round),
@@ -609,8 +722,6 @@ const SHAPES: &[(&str, &str, Shape)] = &[
     (">", "]", Shape::Box),
 ];
 
-/// A label up to `close` — quoted, or as written — with its entities
-/// read, and what follows `close`.
 fn labelled_until<'a>(text: &'a str, close: &str) -> Option<(String, &'a str)> {
     let text = text.trim_start();
     if let Some(quoted) = text.strip_prefix('"') {
@@ -622,25 +733,20 @@ fn labelled_until<'a>(text: &'a str, close: &str) -> Option<(String, &'a str)> {
     Some((said(&text[..end]), &text[end + close.len()..]))
 }
 
-/// A link, and its label when it has one: `-->`, `---`, `-.->`, `==>`,
-/// labelled `-->|label|` or `-- label -->`.
-fn link(rest: &mut &str) -> Option<(Stroke, Option<String>)> {
+fn parse_edge(rest: &mut &str) -> Option<(EdgeKind, Option<String>)> {
     let text = rest.trim_start();
-    // A label written inside the link: `-- yes -->`, `-. maybe .->`,
-    // `== sure ==>`.
     for (open, closes) in INSIDE {
         if let Some(inner) = text.strip_prefix(open)
             && inner.starts_with(' ')
         {
-            for (close, stroke) in *closes {
+            for (close, kind) in *closes {
                 if let Some(end) = inner.find(close) {
                     *rest = &inner[end + close.len()..];
-                    return Some((*stroke, Some(said(inner[..end].trim()))));
+                    return Some((*kind, Some(said(inner[..end].trim()))));
                 }
             }
         }
     }
-    // The link as one token: its line, however long, and its arrowhead.
     let body = text
         .find(|c: char| !matches!(c, '-' | '=' | '.'))
         .unwrap_or(text.len());
@@ -649,14 +755,14 @@ fn link(rest: &mut &str) -> Option<(Stroke, Option<String>)> {
         return None;
     }
     let line = &text[..body];
-    let stroke = if line.contains('.') {
-        Stroke::Dotted
+    let kind = if line.contains('.') {
+        EdgeKind::Dotted
     } else if line.contains('=') {
-        Stroke::Thick
+        EdgeKind::Thick
     } else if points {
-        Stroke::Arrow
+        EdgeKind::Arrow
     } else {
-        Stroke::Open
+        EdgeKind::Open
     };
     let mut after = &text[body + usize::from(points)..];
     let label = match after.trim_start().strip_prefix('|') {
@@ -668,18 +774,15 @@ fn link(rest: &mut &str) -> Option<(Stroke, Option<String>)> {
         None => None,
     };
     *rest = after;
-    Some((stroke, label))
+    Some((kind, label))
 }
 
-/// The links a label is written inside, by how each opens and closes.
-const INSIDE: &[(&str, &[(&str, Stroke)])] = &[
-    ("--", &[("-->", Stroke::Arrow), ("---", Stroke::Open)]),
-    ("-.", &[(".->", Stroke::Dotted), (".-", Stroke::Dotted)]),
-    ("==", &[("==>", Stroke::Thick), ("===", Stroke::Thick)]),
+const INSIDE: &[(&str, &[(&str, EdgeKind)])] = &[
+    ("--", &[("-->", EdgeKind::Arrow), ("---", EdgeKind::Open)]),
+    ("-.", &[(".->", EdgeKind::Dotted), (".-", EdgeKind::Dotted)]),
+    ("==", &[("==>", EdgeKind::Thick), ("===", EdgeKind::Thick)]),
 ];
 
-/// A label as a reader reads it: its entities read, a line break as a
-/// space, and its spaces collapsed.
 fn said(label: &str) -> String {
     let mut text = String::with_capacity(label.len());
     let mut rest = label;

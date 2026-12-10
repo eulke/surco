@@ -1,18 +1,14 @@
 //! Process environment detection for terminal capabilities, color policy,
 //! glyph sets, motion, and column widths.
-//!
-//! By default, [`TerminalEnv::detect`] reads Surco's `SURCO_*` override
-//! variables ([`EnvNames::SURCO`]). Consumers with their own variable prefix
-//! can construct a custom [`EnvNames`] and call [`TerminalEnv::detect_with`]
-//! (or [`TerminalEnv::from_lookup`] in pure tests without mutating process
-//! state).
 
 use std::io::IsTerminal;
 
 use surco_core::glyphs::GlyphEnv;
-use surco_core::{Glyphs, Ground, Look, Motion, Width};
+use surco_core::{Cells, Glyphs, Letters, Motion, Width};
+use surco_tokens::Ground;
+use surco_tty::Paint;
 
-use crate::paint::{
+use crate::policy::{
     ColorPolicy, ColorWhen, HYPERLINKS_VAR, LOOK_VAR, Links, LookChoice, ground_of, look_of,
 };
 
@@ -148,7 +144,9 @@ impl TerminalEnv {
             term: term_raw.clone(),
         };
         let glyphs = Glyphs::select(&glyph_env);
-        let motion = Motion::of(set_var(names.motion).as_deref());
+        let motion = set_var(names.motion)
+            .and_then(|v| v.parse::<Motion>().ok())
+            .unwrap_or_default();
 
         Self {
             stdout_tty,
@@ -232,27 +230,38 @@ impl TerminalEnv {
         self.stderr_tty
     }
 
-    /// Builds a [`Look`] for a stream with `terminal` TTY status, optional
-    /// `measured` terminal column count, and `--color` choice `when`.
+    /// Computes the [`Paint`] policy for a stream.
     #[must_use]
-    pub fn look(&self, terminal: bool, measured: Option<usize>, when: ColorWhen) -> Look {
-        Look {
+    pub fn paint(&self, terminal: bool, when: ColorWhen) -> Paint {
+        self.color_policy(when).paint(terminal)
+    }
+
+    /// Builds a [`Cells`] context for a stream with optional measured column count.
+    #[must_use]
+    pub fn cells(&self, measured: Option<usize>) -> Cells {
+        Cells {
             glyphs: self.glyphs,
-            paint: self.color_policy(when).paint(terminal),
             width: Width::of(measured, self.columns),
             motion: self.motion,
+            letters: match self.glyphs {
+                Glyphs::Ascii => Letters::Ascii,
+                Glyphs::Unicode => Letters::AsWritten,
+            },
         }
     }
 
-    /// Builds a [`Look`] for a row redrawn in place on a terminal `edge` cells
-    /// wide ([`Width::row`]).
+    /// Builds a [`Cells`] context for an in-place row on a terminal `edge`
+    /// cells wide.
     #[must_use]
-    pub fn row_look(&self, terminal: bool, edge: usize, when: ColorWhen) -> Look {
-        Look {
+    pub fn row_cells(&self, edge: usize) -> Cells {
+        Cells {
             glyphs: self.glyphs,
-            paint: self.color_policy(when).paint(terminal),
             width: Width::row(edge, self.columns),
             motion: self.motion,
+            letters: match self.glyphs {
+                Glyphs::Ascii => Letters::Ascii,
+                Glyphs::Unicode => Letters::AsWritten,
+            },
         }
     }
 }

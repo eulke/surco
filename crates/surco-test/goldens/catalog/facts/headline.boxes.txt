@@ -1,0 +1,6 @@
+Group(role=heading, label="release")
+  Stack(axis=Horizontal, gap=Sm, align=Center, wrap=true)
+    Status(Done, "release")
+    Pill("all checks passed", tone=Done)
+    Text(role=Caption, wrap=false, "9 crates")
+    Text(role=Code, wrap=false, "42s")

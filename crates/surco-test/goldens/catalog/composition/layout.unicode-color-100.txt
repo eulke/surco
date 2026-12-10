@@ -1,0 +1,14 @@
+  Primary region content.                            Secondary companion details.
+
+␛[2m── ␛[0m␛[2mSplit and Grid␛[0m␛[2m ──────────────────────────────────────────────────────────────────────────────────␛[0m
+
+  Primary region content.                                 ␛[2m │ ␛[0m  Secondary companion details.
+
+␛[2m╭─ ␛[0m␛[1mFirst␛[0m␛[2m ───────────────────────────────────────╮␛[0m  ␛[2m╭─ ␛[0m␛[1mSecond␛[0m␛[2m ──────────────────────────────────────╮␛[0m
+␛[2m│ ␛[0m  Card A                                     ␛[2m │␛[0m  ␛[2m│ ␛[0m  Card B                                     ␛[2m │␛[0m
+␛[2m╰───────────────────────────────────────────────╯␛[0m  ␛[2m╰───────────────────────────────────────────────╯␛[0m
+
+  ␛[1mcrates␛[0m
+␛[2m  ├─ ␛[0msurco-tokens
+␛[2m  ├─ ␛[0msurco-core
+␛[2m  └─ ␛[0msurco-tty

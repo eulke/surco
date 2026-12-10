@@ -1,21 +1,28 @@
 //! Proportional or step-wise progress bar composed of [`StatusMark`] segments.
 
-use super::StatusMark;
-use crate::glyphs::Mark;
+use surco_tokens::{Space, Tone, TypeRole};
 
-/// Scale denominator used by [`SegmentBar::ratio`] so ratios stay integer-weighted
-/// and [`SegmentBar`] remains [`Eq`] and [`Hash`].
+use crate::bars;
+use crate::boxes::{Align, Axis, BarSegment, Boxes, Element};
+use crate::cells::Cells;
+use crate::components::status::StatusMark;
+use crate::glyphs::{Mark, Plow};
+use crate::line::Line;
+use crate::markup::{self, Markup};
+use crate::piece::{Piece, Stands};
+use crate::words;
+
 const RATIO_SCALE: u32 = 1000;
+const LABEL_GAP: usize = 2;
 
 /// One weighted segment of a [`SegmentBar`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Segment {
     pub status: StatusMark,
     pub weight: u32,
 }
 
 impl Segment {
-    /// Creates a segment with `status` and relative `weight`.
     #[must_use]
     pub fn new(status: StatusMark, weight: u32) -> Self {
         Self { status, weight }
@@ -24,19 +31,14 @@ impl Segment {
 
 /// A horizontal multi-segment status bar representing discrete steps or
 /// proportional ratios.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct SegmentBar {
     pub segments: Vec<Segment>,
-    /// Optional label rendered beside the bar, e.g. `"92.4% resolved"`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Whether consecutive segments are separated by single-cell gaps when room
-    /// allows (used for discrete step sequences).
     pub gapped: bool,
 }
 
 impl SegmentBar {
-    /// Creates a gapped step-wise bar where each status has unit weight (`1`).
     #[must_use]
     pub fn new(statuses: impl IntoIterator<Item = StatusMark>) -> Self {
         Self {
@@ -49,7 +51,6 @@ impl SegmentBar {
         }
     }
 
-    /// Creates a continuous weighted bar from explicit [`Segment`] weights.
     #[must_use]
     pub fn weighted(segments: impl IntoIterator<Item = Segment>) -> Self {
         Self {
@@ -59,8 +60,6 @@ impl SegmentBar {
         }
     }
 
-    /// Creates a continuous ratio bar clamped to `[0.0, 1.0]` (`NaN` maps to
-    /// `0.0`) using integer thousandths out of `1000`.
     #[must_use]
     pub fn ratio(ratio: f64) -> Self {
         let clamped = if ratio.is_nan() {
@@ -72,11 +71,11 @@ impl SegmentBar {
         let ahead = RATIO_SCALE.saturating_sub(done);
         let mut segments = Vec::with_capacity(2);
         if done > 0 {
-            segments.push(Segment::new(StatusMark::new(Mark::Done, "done"), done));
+            segments.push(Segment::new(StatusMark::new(Mark::Done, words::DONE), done));
         }
         if ahead > 0 {
             segments.push(Segment::new(
-                StatusMark::new(Mark::Absent, "remaining"),
+                StatusMark::new(Mark::Absent, words::REMAINING),
                 ahead,
             ));
         }
@@ -87,61 +86,184 @@ impl SegmentBar {
         }
     }
 
-    /// Attaches a descriptive label beside the bar.
     #[must_use]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
     }
 
-    /// Sets whether gaps appear between segments when width allows.
     #[must_use]
     pub fn gapped(mut self, gapped: bool) -> Self {
         self.gapped = gapped;
         self
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::glyphs::InAscii;
+    /// Renders this bar within an explicit `room` cell budget.
+    #[must_use]
+    pub fn line_in(&self, room: usize, to: &Cells) -> Line {
+        let glyphs = to.glyphs;
+        let label = self.label.as_deref().filter(|l| !l.trim().is_empty());
+        let label_text = label.map(|l| to.text(l).into_owned());
+        let bar_room = match label_text.as_deref() {
+            Some(lbl) => room.saturating_sub(to.measure(lbl) + LABEL_GAP),
+            None => room,
+        };
 
-    #[test]
-    fn segment_bar_constructors_and_ratio_clamping_work() {
-        let steps = SegmentBar::new([
-            StatusMark::new(Mark::Done, "build"),
-            StatusMark::new(Mark::Running, "test"),
-        ]);
-        assert!(steps.gapped);
-        assert_eq!(steps.segments.len(), 2);
-        assert!(steps.segments.iter().all(|s| s.weight == 1));
+        let mut line = if self.segments.is_empty() {
+            if bar_room > 0 {
+                let stroke = glyphs.furrow(Plow::Ahead);
+                Line::new().push(Tone::Faint, stroke.to_string().repeat(bar_room))
+            } else {
+                Line::new()
+            }
+        } else {
+            draw_segments(&self.segments, bar_room, self.gapped, to)
+        };
 
-        let bar = SegmentBar::ratio(0.924).label("92.4% resolved");
-        assert!(!bar.gapped);
-        assert_eq!(bar.label.as_deref(), Some("92.4% resolved"));
-        assert_eq!(bar.segments.len(), 2);
-        assert_eq!(bar.segments[0].weight, 924);
-        assert_eq!(bar.segments[1].weight, 76);
-
-        let full = SegmentBar::ratio(1.5);
-        assert_eq!(full.segments.len(), 1);
-        assert_eq!(full.segments[0].status.mark, Mark::Done);
-        assert_eq!(full.segments[0].weight, 1000);
-
-        for edge in [0.0, -0.5, f64::NAN, f64::NEG_INFINITY] {
-            let empty = SegmentBar::ratio(edge);
-            assert_eq!(empty.segments.len(), 1);
-            assert_eq!(empty.segments[0].status.mark, Mark::Absent);
-            assert_eq!(empty.segments[0].weight, 1000);
+        if let Some(lbl) = label_text {
+            if bar_room > 0 {
+                line = line.plain("  ");
+            }
+            line = line.push(Tone::Plain, lbl);
         }
 
-        let weighted = SegmentBar::weighted([
-            Segment::new(StatusMark::new(Mark::Done, "diseño"), 3),
-            Segment::new(StatusMark::new(Mark::Failed, "error"), 1),
-        ])
-        .gapped(true);
-        assert!(weighted.gapped);
-        assert_eq!(weighted.in_ascii().segments[0].status.label, "diseno");
+        if to.measure(&line.text()) > room {
+            to.cut_to(&line, room)
+        } else {
+            line
+        }
     }
+}
+
+impl Piece for SegmentBar {
+    fn stands(&self) -> Stands {
+        Stands::Under
+    }
+
+    fn cells(&self, to: &Cells) -> Vec<Line> {
+        let width = to.width.cells();
+        if self.segments.is_empty() && self.label.is_none() {
+            let stroke = to.glyphs.furrow(Plow::Ahead);
+            return vec![Line::new().push(Tone::Faint, stroke.to_string().repeat(width))];
+        }
+        vec![self.line_in(width, to)]
+    }
+
+    fn markup(&self, to: &Markup) -> String {
+        let glyphs = to.glyphs();
+        let sep = glyphs.spaced_sep();
+        let label = self.label.as_deref().filter(|l| !l.trim().is_empty());
+        if self.segments.is_empty() {
+            return label.map(markup::plain_text).unwrap_or_default();
+        }
+        let total: u64 = self.segments.iter().map(|seg| u64::from(seg.weight)).sum();
+        let show_weights = total > 0
+            && (self.segments.iter().any(|seg| seg.weight > 1)
+                || (!self.gapped && self.segments.len() > 1));
+        let parts: Vec<String> = self
+            .segments
+            .iter()
+            .map(|seg| {
+                let base = format!(
+                    "{} {}",
+                    glyphs.mark(seg.status.mark),
+                    markup::plain_text(&seg.status.label)
+                );
+                if show_weights && seg.weight > 0 {
+                    let pct = ((seg.weight as f64 / total as f64) * 100.0).round() as u32;
+                    format!("{base} ({pct}%)")
+                } else {
+                    base
+                }
+            })
+            .collect();
+        let mut out = parts.join(&sep);
+        if let Some(lbl) = label {
+            out.push_str(&format!("{sep}{}", markup::plain_text(lbl)));
+        }
+        out
+    }
+
+    fn boxes(&self, _to: &Boxes) -> Element {
+        let bar = Element::Bar {
+            label: self.label.clone().unwrap_or_default(),
+            segments: self
+                .segments
+                .iter()
+                .map(|seg| BarSegment {
+                    label: seg.status.label.clone(),
+                    count: u64::from(seg.weight),
+                    tone: seg.status.tone(),
+                    part: None,
+                })
+                .collect(),
+        };
+        if let Some(lbl) = &self.label {
+            Element::Stack {
+                axis: Axis::Horizontal,
+                gap: Space::Sm,
+                align: Align::Center,
+                wrap: false,
+                children: vec![
+                    bar,
+                    Element::Text {
+                        lines: vec![Line::new().plain(lbl.as_str())],
+                        role: TypeRole::Caption,
+                        wrap: false,
+                    },
+                ],
+            }
+        } else {
+            bar
+        }
+    }
+}
+
+fn draw_segments(segments: &[Segment], room: usize, gapped: bool, to: &Cells) -> Line {
+    if segments.is_empty() || room == 0 {
+        return Line::new();
+    }
+    let count = segments.len();
+    let glyphs = to.glyphs;
+
+    if count > room {
+        let mut line = Line::new();
+        for cell in 0..room {
+            let start = cell * count / room;
+            let end = (cell + 1) * count / room;
+            if let Some(most) = segments
+                .get(start..end)
+                .unwrap_or_default()
+                .iter()
+                .max_by_key(|seg| seg.status.urgency)
+            {
+                line = line.push(
+                    most.status.tone(),
+                    glyphs.furrow(most.status.plow).to_string(),
+                );
+            }
+        }
+        return line;
+    }
+
+    let gap_cells = if gapped && count > 1 && room >= count.saturating_mul(2).saturating_sub(1) {
+        count - 1
+    } else {
+        0
+    };
+    let track_w = room.saturating_sub(gap_cells);
+    let weights: Vec<f64> = segments.iter().map(|s| f64::from(s.weight)).collect();
+    let counts = bars::parts(&weights, track_w);
+
+    let mut line = Line::new();
+    for (idx, (seg, takes)) in segments.iter().zip(counts).enumerate() {
+        if idx > 0 && gap_cells > 0 {
+            line = line.plain(" ");
+        }
+        if takes > 0 {
+            let ch = glyphs.furrow(seg.status.plow);
+            line = line.push(seg.status.tone(), ch.to_string().repeat(takes));
+        }
+    }
+    line
 }

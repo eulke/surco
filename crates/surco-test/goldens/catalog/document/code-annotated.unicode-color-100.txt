@@ -1,0 +1,8 @@
+  ␛[1msrc/greet.rs␛[0m
+    modified
+    ␛[2m10 10  ␛[0m␛[2m│ ␛[0mfn greet(name: &str) -> String {
+    ␛[2m11 11 +␛[0m␛[1m┃ ␛[0m    let msg = format!("hello, {name}");
+    ␛[2m       │ ␛[0m  ␛[2mEnsure `name` is trimmed before formatting.␛[0m
+    ␛[2m   12 +␛[0m␛[2m│ ␛[0m    msg
+    ␛[2m       ␛[0m␛[2m│ ␛[0m}
+    ␛[2m4 lines␛[0m

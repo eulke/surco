@@ -1,0 +1,8 @@
+␛[1m↑↓␛[0m␛[2m move␛[0m␛[2m · ␛[0m␛[1menter␛[0m␛[2m open␛[0m␛[2m · ␛[0m␛[1mesc␛[0m␛[2m back␛[0m␛[2m · ␛[0m␛[1mq␛[0m␛[2m quit␛[0m
+
+␛[2mNavigation␛[0m
+
+␛[1m↑↓     ␛[0mmove
+␛[1menter  ␛[0mopen
+␛[1mesc    ␛[0mback
+␛[1mq      ␛[0mquit

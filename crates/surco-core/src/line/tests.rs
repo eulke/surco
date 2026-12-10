@@ -1,5 +1,4 @@
 use super::*;
-use crate::glyphs::ALL_MARKS;
 
 #[test]
 fn a_line_wrapped_breaks_between_words_and_keeps_their_tones() {
@@ -252,8 +251,12 @@ fn a_path_links_to_its_file_with_what_an_address_cannot_hold_escaped() {
     let line = Line::new().path("ñ a b#c%d.rs", target);
     let span = &line.spans()[0];
     assert_eq!(span.text, "ñ a b#c%d.rs");
+    let url = span.link.as_ref().map(|l| match l.target() {
+        crate::link::Target::File(p) => crate::link::Link::file_url(p),
+        _ => String::new(),
+    });
     assert_eq!(
-        span.link.as_deref(),
+        url.as_deref(),
         Some("file:///w/%C3%B1%20a%20b%23c%25d%07.rs")
     );
 }
@@ -363,26 +366,24 @@ fn hidden_rows_banner_and_read_along_and_empty_pushes_work() {
 
 #[test]
 fn line_in_ascii_and_mark_tones_preserve_semantics() {
+    use crate::glyphs::Mark;
     let line = Line::new()
         .filled(Fill::Tint)
         .push(Tone::Done, "✓ diseño — más");
-    let ascii = line.in_ascii();
+    let ascii = line.folded_ascii();
     assert_eq!(ascii.text(), "+ diseno -- mas");
     assert_eq!(ascii.fill(), Some(Fill::Tint));
     assert_eq!(ascii.spans()[0].tone, Tone::Done);
 
-    for mark in ALL_MARKS {
-        assert_eq!(tone_of(mark), mark.tone());
-    }
-    assert_eq!(tone_of(Mark::Done), Tone::Done);
-    assert_eq!(tone_of(Mark::Failed), Tone::Failed);
-    assert_eq!(tone_of(Mark::Running), Tone::Running);
-    assert_eq!(tone_of(Mark::NeedsYou), Tone::NeedsYou);
-    assert_eq!(tone_of(Mark::Caution), Tone::Caution);
-    assert_eq!(tone_of(Mark::Reroute), Tone::Caution);
-    assert_eq!(tone_of(Mark::Stopped), Tone::Muted);
-    assert_eq!(tone_of(Mark::Skipped), Tone::Muted);
-    assert_eq!(tone_of(Mark::Absent), Tone::Muted);
+    assert_eq!(Mark::Done.tone(), Tone::Done);
+    assert_eq!(Mark::Failed.tone(), Tone::Failed);
+    assert_eq!(Mark::Running.tone(), Tone::Running);
+    assert_eq!(Mark::NeedsYou.tone(), Tone::NeedsYou);
+    assert_eq!(Mark::Caution.tone(), Tone::Caution);
+    assert_eq!(Mark::Reroute.tone(), Tone::Caution);
+    assert_eq!(Mark::Stopped.tone(), Tone::Muted);
+    assert_eq!(Mark::Skipped.tone(), Tone::Muted);
+    assert_eq!(Mark::Absent.tone(), Tone::Muted);
 }
 
 #[test]

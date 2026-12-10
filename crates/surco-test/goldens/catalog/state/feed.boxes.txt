@@ -1,0 +1,4 @@
+Stream(part="p0/feed", label="", sight=End, rows=3)
+  Text(role=Code, wrap=true, "build  compiling surco-tokens")
+  Text(role=Code, wrap=true, "build  compiling surco-core")
+  Text(role=Code, wrap=true, "test  248 unit tests passed")

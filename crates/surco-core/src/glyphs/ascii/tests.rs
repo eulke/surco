@@ -92,17 +92,9 @@ fn ascii_stays_as_it_is_and_is_not_copied() {
 }
 
 #[test]
-fn a_key_takes_its_form_where_that_is_one_character() {
-    assert_eq!('a'.in_ascii(), 'a');
-    assert_eq!('ñ'.in_ascii(), 'n');
-    assert_eq!('…'.in_ascii(), '?');
-    assert_eq!('漢'.in_ascii(), '?');
-}
-
-#[test]
 fn fixed_arrays_fold_each_element_to_ascii() {
     let rows = ["diseño — top".to_string(), "█▄▀ — bottom".to_string()];
-    let folded = rows.in_ascii();
+    let folded: Vec<String> = rows.iter().map(|s| in_ascii(s).into_owned()).collect();
     assert_eq!(
         folded,
         ["diseno -- top".to_string(), "#-? -- bottom".to_string()]

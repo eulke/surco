@@ -1,16 +1,16 @@
 use crate::diagram::*;
 
 /// Each link of `chart` as `from -> to`, with its label and stroke.
-fn links(chart: &Flowchart) -> Vec<(String, String, Option<String>, Stroke)> {
+fn links(chart: &Flowchart) -> Vec<(String, String, Option<String>, EdgeKind)> {
     chart
-        .links
+        .edges
         .iter()
         .map(|link| {
             (
                 chart.nodes[link.from].id.clone(),
                 chart.nodes[link.to].id.clone(),
                 link.label.clone(),
-                link.stroke,
+                link.kind,
             )
         })
         .collect()
@@ -20,13 +20,13 @@ fn link(
     from: &str,
     to: &str,
     label: Option<&str>,
-    stroke: Stroke,
-) -> (String, String, Option<String>, Stroke) {
+    kind: EdgeKind,
+) -> (String, String, Option<String>, EdgeKind) {
     (
         from.to_string(),
         to.to_string(),
         label.map(str::to_string),
-        stroke,
+        kind,
     )
 }
 
@@ -37,21 +37,13 @@ fn a_chart_reads_its_direction_its_boxes_and_their_labels() {
     assert_eq!(
         chart.nodes,
         [
-            Node {
-                id: "Name".into(),
-                label: "A name".into(),
-                shape: Shape::Box
-            },
-            Node {
-                id: "Greeting".into(),
-                label: "The greeting".into(),
-                shape: Shape::Round
-            },
+            Node::new("Name", "A name"),
+            Node::new("Greeting", "The greeting").with_shape(Shape::Round),
         ]
     );
     assert_eq!(
         links(&chart),
-        [link("Name", "Greeting", None, Stroke::Arrow)]
+        [link("Name", "Greeting", None, EdgeKind::Arrow)]
     );
 }
 
@@ -64,15 +56,15 @@ fn every_link_is_read_with_its_stroke_and_its_label() {
     assert_eq!(
         links(&chart),
         [
-            link("a", "b", None, Stroke::Arrow),
-            link("a", "c", None, Stroke::Open),
-            link("a", "d", None, Stroke::Dotted),
-            link("a", "e", None, Stroke::Thick),
-            link("a", "f", Some("yes"), Stroke::Arrow),
-            link("a", "g", Some("no"), Stroke::Arrow),
-            link("a", "h", Some("maybe"), Stroke::Dotted),
-            link("a", "i", Some("sure"), Stroke::Thick),
-            link("a", "j", None, Stroke::Arrow),
+            link("a", "b", None, EdgeKind::Arrow),
+            link("a", "c", None, EdgeKind::Open),
+            link("a", "d", None, EdgeKind::Dotted),
+            link("a", "e", None, EdgeKind::Thick),
+            link("a", "f", Some("yes"), EdgeKind::Arrow),
+            link("a", "g", Some("no"), EdgeKind::Arrow),
+            link("a", "h", Some("maybe"), EdgeKind::Dotted),
+            link("a", "i", Some("sure"), EdgeKind::Thick),
+            link("a", "j", None, EdgeKind::Arrow),
         ]
     );
 }
@@ -83,9 +75,9 @@ fn a_chain_and_its_groups_link_every_pair_they_join() {
     assert_eq!(
         links(&chart),
         [
-            link("plan", "gate", None, Stroke::Arrow),
-            link("spec", "gate", None, Stroke::Arrow),
-            link("gate", "build", None, Stroke::Arrow),
+            link("plan", "gate", None, EdgeKind::Arrow),
+            link("spec", "gate", None, EdgeKind::Arrow),
+            link("gate", "build", None, EdgeKind::Arrow),
         ]
     );
 }
@@ -99,14 +91,17 @@ fn a_question_a_quoted_label_and_its_entities_are_read_as_written() {
     assert_eq!(chart.nodes[0].label, "Is it \"ok\"? Say so");
     assert_eq!(chart.nodes[0].shape, Shape::Decision);
     assert_eq!(chart.nodes[1].id, "R");
-    assert_eq!(links(&chart), [link("Q", "R", Some("yes"), Stroke::Arrow)]);
+    assert_eq!(
+        links(&chart),
+        [link("Q", "R", Some("yes"), EdgeKind::Arrow)]
+    );
 }
 
 #[test]
 fn an_entity_outside_quotes_ends_no_statement() {
     let chart = flowchart("graph LR; A[Say #quot;hi#quot;] --> B; B --> C").unwrap();
     assert_eq!(chart.nodes[0].label, "Say \"hi\"");
-    assert_eq!(chart.links.len(), 2);
+    assert_eq!(chart.edges.len(), 2);
 }
 
 #[test]
@@ -157,9 +152,9 @@ fn a_group_holds_the_nodes_named_inside_it_and_links_name_it() {
     assert_eq!(
         links(&chart),
         [
-            link("build", "checks", None, Stroke::Arrow),
-            link("checks", "ship", None, Stroke::Arrow),
-            link("lint", "fix", None, Stroke::Dotted),
+            link("build", "checks", None, EdgeKind::Arrow),
+            link("checks", "ship", None, EdgeKind::Arrow),
+            link("lint", "fix", None, EdgeKind::Dotted),
         ]
     );
 }
@@ -180,8 +175,8 @@ fn a_link_inside_a_group_and_a_group_inside_another_are_read() {
     assert_eq!(
         links(&chart),
         [
-            link("a", "b", None, Stroke::Arrow),
-            link("b", "c", None, Stroke::Arrow),
+            link("a", "b", None, EdgeKind::Arrow),
+            link("b", "c", None, EdgeKind::Arrow),
         ]
     );
 }
@@ -200,7 +195,7 @@ fn a_group_takes_the_id_a_link_named_before_it() {
     assert_eq!(members(&chart, group), ["lint"]);
     assert_eq!(
         links(&chart),
-        [link("build", "checks", None, Stroke::Arrow)]
+        [link("build", "checks", None, EdgeKind::Arrow)]
     );
 }
 
@@ -218,14 +213,14 @@ fn programmatic_builders_and_to_mermaid_roundtrip() {
         .with_node(Node::new("src", "src/ \"main\" #1").with_shape(Shape::Round))
         .with_node(Node::new("core", "core.rs").with_shape(Shape::Box))
         .with_node(Node::new("gate", "Ready?").with_shape(Shape::Decision))
-        .with_link(
-            Link::new(0, 1)
-                .with_stroke(Stroke::Dotted)
+        .with_edge(
+            Edge::new(0, 1)
+                .with_kind(EdgeKind::Dotted)
                 .with_label("type-only edge"),
         );
 
-    assert!(chart.link_ids("core", "gate", Stroke::Thick, Some("ok | go".into())));
-    assert!(!chart.link_ids("missing", "gate", Stroke::Open, None));
+    assert!(chart.connect_ids("core", "gate", EdgeKind::Thick, Some("ok | go".into())));
+    assert!(!chart.connect_ids("missing", "gate", EdgeKind::Open, None));
 
     let mermaid = chart.to_mermaid();
     let reparsed = flowchart(&mermaid).expect("to_mermaid output should parse");
@@ -244,13 +239,13 @@ fn programmatic_groups_roundtrip_via_to_mermaid() {
     let m1 = chart.add_node(Node::new("lint", "Lint"));
     let m2 = chart.add_node(Node::new("test", "Test"));
     chart.add_group(Group::new(g, vec![m1, m2]));
-    chart.add_link(Link::new(a, g));
-    chart.add_link(Link::new(m1, m2).with_stroke(Stroke::Open));
+    chart.add_edge(Edge::new(a, g));
+    chart.add_edge(Edge::new(m1, m2).with_kind(EdgeKind::Open));
 
     let mermaid = chart.to_mermaid();
     let reparsed = flowchart(&mermaid).expect("grouped chart roundtrips");
     assert_eq!(reparsed.groups.len(), 1);
-    assert_eq!(reparsed.links.len(), 2);
+    assert_eq!(reparsed.edges.len(), 2);
     assert_eq!(reparsed.nodes.len(), 4);
 }
 
@@ -271,18 +266,23 @@ fn to_mermaid_roundtrips_special_characters_across_all_strokes() {
         "100%% & done",
         "",
     ];
-    for stroke in [Stroke::Arrow, Stroke::Open, Stroke::Dotted, Stroke::Thick] {
+    for kind in [
+        EdgeKind::Arrow,
+        EdgeKind::Open,
+        EdgeKind::Dotted,
+        EdgeKind::Thick,
+    ] {
         for label in labels {
             let chart = Flowchart::new(Direction::Right)
                 .with_node(Node::new("a", "A; | \"1\" <x> %% #59;"))
                 .with_node(Node::new("b", "B"))
-                .with_link(Link::new(0, 1).with_stroke(stroke).with_label(label));
+                .with_edge(Edge::new(0, 1).with_kind(kind).with_label(label));
             let mermaid = chart.to_mermaid();
             let reparsed = flowchart(&mermaid)
-                .unwrap_or_else(|| panic!("failed to parse ({stroke:?}, {label:?}):\n{mermaid}"));
+                .unwrap_or_else(|| panic!("failed to parse ({kind:?}, {label:?}):\n{mermaid}"));
             assert_eq!(
                 reparsed, chart,
-                "roundtrip mismatch for ({stroke:?}, {label:?}):\n{mermaid}"
+                "roundtrip mismatch for ({kind:?}, {label:?}):\n{mermaid}"
             );
         }
     }

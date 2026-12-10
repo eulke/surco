@@ -1,0 +1,1 @@
+Drawing(52.5x24.4, boxes=6, edges=5)

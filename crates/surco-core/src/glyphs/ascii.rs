@@ -22,12 +22,10 @@
 //! what was recorded.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use super::{ALL_MARKS, Glyphs, Mark, Plow, Shape, Stroke};
-use crate::line::{Fill, Syntax, Tone};
+use super::{ALL_MARKS, EdgeKind, Glyphs, Plow, Shape};
 
 /// What a character with no form of its own is drawn as: one cell, whatever it took.
 const NO_FORM: char = '?';
@@ -101,7 +99,12 @@ fn glyph_forms() -> Vec<(char, String)> {
             .map(|shape| both(&|glyphs| glyphs.corners(shape).iter().collect())),
     );
     let ways = [false, true];
-    let strokes = [Stroke::Arrow, Stroke::Open, Stroke::Dotted, Stroke::Thick];
+    let strokes = [
+        EdgeKind::Arrow,
+        EdgeKind::Open,
+        EdgeKind::Dotted,
+        EdgeKind::Thick,
+    ];
     for up in ways {
         for down in ways {
             for left in ways {
@@ -209,104 +212,6 @@ const LETTERS: &[(&str, &str)] = &[
     ("ŹŻŽ", "Z"),
     ("źżž", "z"),
 ];
-
-/// A value whose every text has an ASCII form: the same value with each text in it as
-/// [`in_ascii`] writes it, and every other part as it was. Not [`Glyphs::Ascii`], the set
-/// Surco's own marks are drawn with.
-pub trait InAscii {
-    #[must_use]
-    fn in_ascii(&self) -> Self;
-}
-
-impl InAscii for String {
-    fn in_ascii(&self) -> Self {
-        in_ascii(self).into_owned()
-    }
-}
-
-/// A word Surco names in its own source stays as written: it is written in ASCII, which no
-/// fold can give a text that lives as long as the program, so a word outside ASCII fails every
-/// test build that draws it in the ASCII glyphs, where a release build draws it as written.
-impl InAscii for &'static str {
-    fn in_ascii(&self) -> Self {
-        debug_assert!(
-            self.is_ascii(),
-            "a word named in Surco's source is written in ASCII: {self}"
-        );
-        self
-    }
-}
-
-/// A key: its form where that is one character, and `?` where it is none or several.
-impl InAscii for char {
-    fn in_ascii(&self) -> Self {
-        let form = in_ascii(self.encode_utf8(&mut [0; 4])).into_owned();
-        let mut characters = form.chars();
-        match (characters.next(), characters.next()) {
-            (Some(one), None) => one,
-            _ => NO_FORM,
-        }
-    }
-}
-
-/// A path as a screen shows it.
-impl InAscii for PathBuf {
-    fn in_ascii(&self) -> Self {
-        PathBuf::from(in_ascii(&self.to_string_lossy()).into_owned())
-    }
-}
-
-macro_rules! as_it_was {
-    ($($kind:ty),* $(,)?) => {
-        $(impl InAscii for $kind {
-            fn in_ascii(&self) -> Self {
-                *self
-            }
-        })*
-    };
-}
-
-as_it_was!(
-    usize, u32, u64, f64, bool, Mark, Plow, Shape, Stroke, Tone, Syntax, Fill,
-);
-
-impl<T: InAscii> InAscii for Option<T> {
-    fn in_ascii(&self) -> Self {
-        self.as_ref().map(T::in_ascii)
-    }
-}
-
-impl<T: InAscii> InAscii for Vec<T> {
-    fn in_ascii(&self) -> Self {
-        self.iter().map(T::in_ascii).collect()
-    }
-}
-
-impl<T: InAscii> InAscii for Box<T> {
-    fn in_ascii(&self) -> Self {
-        Box::new(self.as_ref().in_ascii())
-    }
-}
-
-impl<A: InAscii, B: InAscii> InAscii for (A, B) {
-    fn in_ascii(&self) -> Self {
-        (self.0.in_ascii(), self.1.in_ascii())
-    }
-}
-
-impl<T: InAscii, const N: usize> InAscii for [T; N] {
-    fn in_ascii(&self) -> Self {
-        std::array::from_fn(|i| self[i].in_ascii())
-    }
-}
-
-impl<K: InAscii + Ord, V: InAscii> InAscii for BTreeMap<K, V> {
-    fn in_ascii(&self) -> Self {
-        self.iter()
-            .map(|(key, value)| (key.in_ascii(), value.in_ascii()))
-            .collect()
-    }
-}
 
 #[cfg(test)]
 mod tests;

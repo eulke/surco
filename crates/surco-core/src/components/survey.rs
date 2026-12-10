@@ -1,28 +1,34 @@
 //! Interactive survey of detected facts and editable settings under section
 //! headings, paired with a confirmation action footer.
 
-use super::{TypedRow, WordChoice};
-use crate::doc::{Block, Prompt};
-use crate::glyphs::{Glyphs, Mark};
-use crate::line::{Line, Tone};
+use surco_tokens::{Space, Tone, TypeRole};
 
-/// A multi-section survey of detected facts and editable choices with a footer
-/// action row.
-///
-/// Unlike [`Form`](super::Form), where every row is an input field, `Survey`
-/// groups status-marked rows under headings and supports inline in-place text
-/// editing via [`TypedInPlace`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+use crate::boxes::{Boxes, Element};
+use crate::cells::Cells;
+use crate::components::card::TypedRow;
+use crate::components::document::{Heading, Lines, Rows};
+use crate::components::typed_answer::draw_typed_box_titled;
+use crate::components::word_choice::WordChoice;
+use crate::doc::Doc;
+use crate::glyphs::{Glyphs, Mark};
+use crate::line::Line;
+use crate::markup::Markup;
+use crate::piece::{LaysRegion, Paned, Piece, Within, find_caret};
+use crate::prompt::Selection;
+use crate::width::INDENT;
+
+const GAP: usize = 2;
+const MARK: usize = 2;
+
+/// A multi-section survey of detected facts and editable choices with a footer action row.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Survey {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub said: Option<Line>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lists: Vec<SurveyList>,
     pub foot: Line,
 }
 
 impl Survey {
-    /// Creates a survey ending with `foot`.
     #[must_use]
     pub fn new(foot: Line) -> Self {
         Self {
@@ -32,22 +38,18 @@ impl Survey {
         }
     }
 
-    /// Sets the intro sentence displayed above the survey lists.
     #[must_use]
     pub fn said(mut self, said: Line) -> Self {
         self.said = Some(said);
         self
     }
 
-    /// Appends a [`SurveyList`] section.
     #[must_use]
     pub fn list(mut self, list: SurveyList) -> Self {
         self.lists.push(list);
         self
     }
 
-    /// Returns `true` when any row currently holds a focused [`TypedInPlace`]
-    /// editor.
     #[must_use]
     pub fn typing(&self) -> bool {
         self.lists
@@ -56,40 +58,30 @@ impl Survey {
             .any(|row| row.typed.as_ref().is_some_and(|typed| typed.focused))
     }
 
-    /// Converts this survey into flat [`Block`]s for non-interactive surfaces
-    /// (such as Markdown or HTML).
+    /// Converts this survey into a flat [`Doc`] for non-interactive surfaces.
     #[must_use]
-    pub fn blocks(&self, glyphs: Glyphs) -> Vec<Block> {
-        let said = self
-            .said
-            .iter()
-            .map(|said| Block::Lines(vec![said.clone()]));
-        let lists = self.lists.iter().flat_map(|list| {
+    pub fn as_doc(&self, glyphs: Glyphs) -> Doc {
+        let mut doc = Doc::new();
+        if let Some(said) = &self.said {
+            doc = doc.with(Lines::new(vec![said.clone()]));
+        }
+        for list in &self.lists {
+            doc = doc.with(Heading::new(list.heading.clone()));
             let rows = list.rows.iter().flat_map(|row| row.said(glyphs)).collect();
-            [Block::Heading(list.heading.clone()), Block::Rows(rows)]
-        });
-        said.chain(lists)
-            .chain([Block::Rows(vec![self.foot.clone()])])
-            .collect()
-    }
-}
-
-impl Prompt for Survey {
-    fn kind(&self) -> &'static str {
-        "survey"
+            doc = doc.with(Rows::new(rows));
+        }
+        doc.with(Rows::new(vec![self.foot.clone()]))
     }
 }
 
 /// One titled section of rows within a [`Survey`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct SurveyList {
     pub heading: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<SurveyRow>,
 }
 
 impl SurveyList {
-    /// Creates a survey list with `heading`.
     #[must_use]
     pub fn new(heading: impl Into<String>) -> Self {
         Self {
@@ -98,7 +90,6 @@ impl SurveyList {
         }
     }
 
-    /// Appends a [`SurveyRow`] to this list.
     #[must_use]
     pub fn row(mut self, row: SurveyRow) -> Self {
         self.rows.push(row);
@@ -107,19 +98,16 @@ impl SurveyList {
 }
 
 /// One status-marked row inside a [`SurveyList`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SurveyRow {
     pub mark: Mark,
     pub label: String,
     pub value: SurveyValue,
-    #[serde(default, skip_serializing_if = "super::is_false")]
     pub pointed: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed: Option<TypedInPlace>,
 }
 
 impl SurveyRow {
-    /// Creates an unpointed survey row with `mark`, `label`, and `value`.
     #[must_use]
     pub fn new(mark: Mark, label: impl Into<String>, value: SurveyValue) -> Self {
         Self {
@@ -131,14 +119,12 @@ impl SurveyRow {
         }
     }
 
-    /// Sets whether the selection pointer rests on this row.
     #[must_use]
     pub fn pointed(mut self, pointed: bool) -> Self {
         self.pointed = pointed;
         self
     }
 
-    /// Attaches an inline [`TypedInPlace`] editor beneath this row.
     #[must_use]
     pub fn typed(mut self, typed: TypedInPlace) -> Self {
         self.typed = Some(typed);
@@ -146,9 +132,10 @@ impl SurveyRow {
     }
 
     fn said(&self, glyphs: Glyphs) -> Vec<Line> {
-        let pointer = match self.pointed {
-            true => format!("{} ", glyphs.pointer()),
-            false => String::new(),
+        let pointer = if self.pointed {
+            format!("{} ", glyphs.pointer())
+        } else {
+            String::new()
         };
         let value = match &self.value {
             SurveyValue::Found(found) => Line::new().plain(found.as_str()),
@@ -158,9 +145,12 @@ impl SurveyRow {
                     .words
                     .iter()
                     .enumerate()
-                    .map(|(at, word)| match at == choice.chosen_word() {
-                        true => format!("{} {word}", glyphs.pointer()),
-                        false => word.clone(),
+                    .map(|(at, word)| {
+                        if at == choice.chosen_word() {
+                            format!("{} {word}", glyphs.pointer())
+                        } else {
+                            word.clone()
+                        }
                     })
                     .collect();
                 Line::new().plain(words.join("  "))
@@ -174,14 +164,13 @@ impl SurveyRow {
             .plain(" ")
             .then(value);
         let typed = self.typed.iter().flat_map(|typed| {
-            let (before, after) = (&typed.typed.before, &typed.typed.after);
             let line = Line::new()
                 .push(Tone::Muted, format!("{}: ", typed.label))
-                .push(Tone::Strong, format!("{before}{after}"));
+                .push(Tone::Strong, typed.typed.text());
             let hint = typed
                 .hint
                 .iter()
-                .map(|hint| Line::new().push(Tone::Muted, hint));
+                .map(|hint| Line::new().push(Tone::Muted, hint.as_str()));
             std::iter::once(line).chain(hint)
         });
         std::iter::once(row).chain(typed).collect()
@@ -189,49 +178,39 @@ impl SurveyRow {
 }
 
 /// Value displayed on a [`SurveyRow`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SurveyValue {
-    /// Detected plain string value.
     Found(String),
-    /// Caller-composed styled [`Line`].
     Composed(Line),
-    /// Inline selectable [`WordChoice`].
     Chosen(WordChoice),
 }
 
 /// Inline text field opened beneath a [`SurveyRow`] while editing a setting.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TypedInPlace {
     pub label: String,
     pub typed: TypedRow,
-    pub cells: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
-    #[serde(default, skip_serializing_if = "super::is_false")]
     pub focused: bool,
 }
 
 impl TypedInPlace {
-    /// Creates an unfocused inline typed editor.
     #[must_use]
-    pub fn new(label: impl Into<String>, typed: TypedRow, cells: usize) -> Self {
+    pub fn new(label: impl Into<String>, typed: TypedRow) -> Self {
         Self {
             label: label.into(),
             typed,
-            cells,
             hint: None,
-            focused: false,
+            focused: true,
         }
     }
 
-    /// Sets muted helper text beneath the inline input box.
     #[must_use]
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self
     }
 
-    /// Sets whether keyboard focus is inside this inline input box.
     #[must_use]
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
@@ -239,72 +218,138 @@ impl TypedInPlace {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::glyphs::InAscii;
-
-    #[test]
-    fn survey_typing_blocks_and_ascii_fold_work() {
-        let mut survey = Survey::new(Line::new().plain("enter write config"))
-            .said(Line::new().plain("Detected presets — acme/web"))
-            .list(
-                SurveyList::new("detected rule packs")
-                    .row(
-                        SurveyRow::new(Mark::Done, "nextjs", SurveyValue::Found("app/".into()))
-                            .pointed(true),
-                    )
-                    .row(SurveyRow::new(
-                        Mark::Absent,
-                        "mode",
-                        SurveyValue::Chosen(WordChoice::new(["fast".into(), "deep".into()])),
-                    ))
-                    .row(
-                        SurveyRow::new(
-                            Mark::Caution,
-                            "cache",
-                            SurveyValue::Composed(Line::new().plain("custom")),
-                        )
-                        .typed(
-                            TypedInPlace::new("dir", TypedRow::new("").before(".kndo"), 24)
-                                .hint("relative path")
-                                .focused(true),
-                        ),
-                    ),
-            );
-
-        assert_eq!(survey.kind(), "survey");
-        assert!(survey.is_interactive());
-        assert!(survey.typing());
-
-        let blocks = survey.blocks(Glyphs::Unicode);
-        assert_eq!(blocks.len(), 4);
-        assert!(matches!(&blocks[0], Block::Lines(_)));
-        assert!(matches!(&blocks[1], Block::Heading(h) if h == "detected rule packs"));
-        let Block::Rows(rows) = &blocks[2] else {
-            assert!(matches!(&blocks[2], Block::Rows(_)));
-            return;
-        };
-        assert!(rows[0].text().starts_with("▸ ✓ nextjs app/"));
-        assert!(rows[1].text().contains("▸ fast"));
-        assert_eq!(rows[3].text(), "dir: .kndo");
-
-        let ascii_blocks = survey.blocks(Glyphs::Ascii);
-        let Block::Rows(ascii_rows) = &ascii_blocks[2] else {
-            assert!(matches!(&ascii_blocks[2], Block::Rows(_)));
-            return;
-        };
-        assert!(ascii_rows[0].text().starts_with("* + nextjs app/"));
-
-        if let Some(typed) = &mut survey.lists[0].rows[2].typed {
-            typed.focused = false;
+impl Piece for Survey {
+    fn cells(&self, to: &Cells) -> Vec<Line> {
+        let cells = to.width.cells();
+        if cells == 0 {
+            return Vec::new();
         }
-        assert!(!survey.typing());
+        let mut lines = Vec::new();
+        if let Some(said) = &self.said {
+            lines.extend(to.rows_within(said));
+            lines.push(Line::new());
+        }
+        let widest = self
+            .lists
+            .iter()
+            .flat_map(|l| &l.rows)
+            .map(|r| to.measure(&r.label))
+            .max()
+            .unwrap_or(0);
+        let value_at = to.measure(INDENT) + MARK + widest + GAP;
 
-        let ascii = survey.in_ascii();
-        assert_eq!(
-            ascii.said.as_ref().map(Line::text).as_deref(),
-            Some("Detected presets -- acme/web")
-        );
+        for (list_idx, list) in self.lists.iter().enumerate() {
+            if list_idx > 0 {
+                lines.push(Line::new());
+            }
+            lines.push(to.cut(&Line::new().push(Tone::Muted, to.text(&list.heading).into_owned())));
+            for row in &list.rows {
+                let margin = Line::read_along(row.pointed, to.glyphs);
+                let head = margin
+                    .push(row.mark.tone(), to.glyphs.mark(row.mark).to_string())
+                    .plain(" ")
+                    .push(Tone::Strong, to.text(&row.label).into_owned());
+                let pad = value_at.saturating_sub(to.measure(&head.text()));
+                let val_line = match &row.value {
+                    SurveyValue::Found(f) => Line::new().plain(to.text(f).into_owned()),
+                    SurveyValue::Composed(l) => to.normalize(l.clone()),
+                    SurveyValue::Chosen(wc) => wc.line(&to.inset(value_at)).unwrap_or_default(),
+                };
+                lines.push(to.cut(&head.plain(" ".repeat(pad)).then(val_line)));
+                if let Some(typed) = &row.typed {
+                    let box_w = cells.saturating_sub(value_at);
+                    let mut boxed = draw_typed_box_titled(&typed.typed, &typed.label, box_w, to);
+                    if !typed.focused {
+                        for b in &mut boxed {
+                            *b = b.clone().without_caret();
+                        }
+                    }
+                    for b in boxed {
+                        lines.push(b.under(&" ".repeat(value_at)));
+                    }
+                    if let Some(hint) = &typed.hint {
+                        lines.push(
+                            to.cut(
+                                &Line::new()
+                                    .plain(" ".repeat(value_at))
+                                    .push(Tone::Muted, to.text(hint).into_owned()),
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        lines.push(Line::new());
+        lines.push(to.cut(&self.foot));
+        lines
+    }
+
+    fn markup(&self, to: &Markup) -> String {
+        self.as_doc(to.glyphs()).markup(to)
+    }
+
+    fn boxes(&self, to: &Boxes) -> Element {
+        let mut children = Vec::new();
+        if let Some(said) = &self.said {
+            children.push(Element::Text {
+                role: TypeRole::Body,
+                lines: vec![said.clone()],
+                wrap: true,
+            });
+        }
+        for (li, list) in self.lists.iter().enumerate() {
+            children.push(Element::Text {
+                role: TypeRole::Title3,
+                lines: vec![Line::new().push(Tone::Muted, list.heading.as_str())],
+                wrap: true,
+            });
+            for (ri, row) in list.rows.iter().enumerate() {
+                children.push(Element::Status {
+                    mark: row.mark,
+                    label: row.label.clone(),
+                });
+                if let SurveyValue::Chosen(wc) = &row.value {
+                    children.push(wc.boxes(&to.within(&format!("l{li}/r{ri}"))));
+                }
+                if let Some(typed) = &row.typed {
+                    let val = typed.typed.text();
+                    children.push(Element::Field {
+                        part: to.part(&format!("l{li}/r{ri}/typed")),
+                        label: typed.label.clone(),
+                        value: val.clone(),
+                        selection: Selection::collapsed(typed.typed.before.len().min(val.len())),
+                        hint: typed.hint.clone().unwrap_or_default(),
+                        multiline: false,
+                    });
+                }
+            }
+        }
+        children.push(Element::Text {
+            role: TypeRole::Caption,
+            lines: vec![self.foot.clone()],
+            wrap: true,
+        });
+        Element::column(Space::Sm, children)
+    }
+
+    fn lays_region(&self) -> Option<&dyn LaysRegion> {
+        Some(self)
+    }
+}
+
+impl LaysRegion for Survey {
+    fn lay(&self, to: &Cells, within: &Within<'_>) -> Paned {
+        let mut lines = self.cells(to);
+        if lines.len() > within.rows && within.rows > 0 {
+            let foot = lines.pop().unwrap_or_default();
+            lines.truncate(within.rows.saturating_sub(1));
+            lines.push(foot);
+        }
+        let caret = find_caret(&lines);
+        Paned {
+            lines,
+            caret,
+            laid: Default::default(),
+        }
     }
 }

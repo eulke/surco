@@ -10,57 +10,35 @@ use std::ops::Range;
 
 pub use surco_tokens::{Fill, Syntax, Tone};
 
-use crate::glyphs::{Glyphs, InAscii, Mark};
+use crate::glyphs::{Glyphs, in_ascii};
+use crate::link::Link;
 use crate::width::{cell_width, truncate};
-
-/// The semantic [`Tone`] a [`Mark`] is painted in.
-#[must_use]
-pub const fn tone_of(mark: Mark) -> Tone {
-    mark.tone()
-}
+use crate::words;
 
 /// Where the rows a list hides stand from the rows in sight: over them, or under them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Hidden {
     Above,
     Under,
 }
 
-/// A run of text in one tone, and — for a path a reader opens — what it
-/// links to where a terminal opens links.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+/// A run of text in one tone, and an optional validated [`Link`] and [`Fill`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Span {
     pub text: String,
     pub tone: Tone,
-    pub link: Option<String>,
+    pub link: Option<Link>,
     /// The background behind this span; a fill of its own wins over the line's.
     pub fill: Option<Fill>,
 }
 
-impl InAscii for Span {
-    fn in_ascii(&self) -> Self {
-        let Span {
-            text,
-            tone,
-            link,
-            fill,
-        } = self;
-        Span {
-            text: text.in_ascii(),
-            tone: *tone,
-            link: link.clone(),
-            fill: *fill,
-        }
-    }
-}
-
-/// One line, as the spans it is built from, and the fill behind all of it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+/// One line, as the spans it is built from, its background fill, and an optional
+/// caret column (in display cells) where a terminal places its cursor.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Line {
-    /// The spans the line is made of, in order.
     spans: Vec<Span>,
-    /// The fill behind the whole line; a span's own fill wins over it.
     fill: Option<Fill>,
+    caret: Option<usize>,
 }
 
 impl Line {
@@ -95,8 +73,7 @@ impl Line {
         self
     }
 
-    /// The line with `shown` appended as a path, linking to the file at
-    /// `target` on a terminal that opens links.
+    /// The line with `shown` appended as a path, linking to the file at `target`.
     #[must_use]
     pub fn path(mut self, shown: impl Into<String>, target: &std::path::Path) -> Self {
         let text = shown.into();
@@ -104,39 +81,47 @@ impl Line {
             self.spans.push(Span {
                 text,
                 tone: Tone::Plain,
-                link: Some(file_url(target)),
+                link: Some(Link::file(target)),
                 fill: None,
             });
         }
         self
     }
 
-    /// The line with `text` appended in `tone`, linking to `target` where a
-    /// surface opens links.
+    /// The line with `text` appended in `tone`, carrying a validated [`Link`].
     #[must_use]
-    pub fn link(mut self, tone: Tone, target: impl Into<String>, text: impl Into<String>) -> Self {
+    pub fn link(mut self, tone: Tone, target: Link, text: impl Into<String>) -> Self {
         let text = text.into();
         if !text.is_empty() {
-            let target = target.into();
             self.spans.push(Span {
                 text,
                 tone,
-                link: (!target.is_empty()).then_some(target),
+                link: Some(target),
                 fill: None,
             });
         }
         self
     }
 
-    /// The row that says how many rows a list hides on one `side` of those in sight, as a
-    /// reader skims past it: the ellipsis, the count and where they stand, muted; none where
-    /// it hides none. Every list that hides rows says them so, a feed, a list of choices and
-    /// a round's questions alike. Not a card's count of the options it leaves out.
+    /// Marks the display-cell column on this line where a person types.
+    #[must_use]
+    pub const fn with_caret(mut self, cell: usize) -> Self {
+        self.caret = Some(cell);
+        self
+    }
+
+    /// Returns the display-cell column of the caret on this line, if any.
+    #[must_use]
+    pub const fn caret(&self) -> Option<usize> {
+        self.caret
+    }
+
+    /// The row that says how many rows a list hides on one `side` of those in sight.
     #[must_use]
     pub fn hidden(count: usize, side: Hidden, glyphs: Glyphs) -> Option<Line> {
         let side = match side {
-            Hidden::Above => "above",
-            Hidden::Under => "under",
+            Hidden::Above => words::ABOVE,
+            Hidden::Under => words::UNDER,
         };
         (count > 0)
             .then(|| Line::new().push(Tone::Muted, format!("{} {count} {side}", glyphs.ellipsis())))
@@ -146,6 +131,28 @@ impl Line {
     #[must_use]
     pub fn plain(self, text: impl Into<String>) -> Self {
         self.push(Tone::Plain, text)
+    }
+
+    /// Appends `text` painted in `tone` and carrying a typed [`Link`].
+    #[must_use]
+    pub fn push_linked(mut self, tone: Tone, text: impl Into<String>, link: Link) -> Self {
+        let text = text.into();
+        if !text.is_empty() {
+            self.spans.push(Span {
+                tone,
+                fill: None,
+                text,
+                link: Some(link),
+            });
+        }
+        self
+    }
+
+    /// Removes any hardware caret marker from this line.
+    #[must_use]
+    pub const fn without_caret(mut self) -> Self {
+        self.caret = None;
+        self
     }
 
     /// The line with `fill` behind all of it, under any span with a fill of its own.
@@ -174,19 +181,23 @@ impl Line {
         self
     }
 
-    /// Copy of this line with every span re-toned to `tone`, keeping links and fills.
+    /// Folds every span's text in this line to plain ASCII while preserving
+    /// tones, links, fills, and caret.
     #[must_use]
-    pub(crate) fn retoned(&self, tone: Tone) -> Self {
+    pub(crate) fn folded_ascii(&self) -> Self {
         Self {
             spans: self
                 .spans
                 .iter()
                 .map(|span| Span {
-                    tone,
-                    ..span.clone()
+                    text: in_ascii(&span.text).into_owned(),
+                    tone: span.tone,
+                    link: span.link.clone(),
+                    fill: span.fill,
                 })
                 .collect(),
             fill: self.fill,
+            caret: self.caret,
         }
     }
 
@@ -399,6 +410,7 @@ impl Line {
         Line {
             spans: Vec::new(),
             fill: self.fill,
+            caret: None,
         }
     }
 
@@ -427,31 +439,14 @@ impl Line {
     }
 }
 
-/// The line with each span's text in ASCII, and its fill as it was.
-impl InAscii for Line {
-    fn in_ascii(&self) -> Self {
-        let Line { spans, fill } = self;
-        Line {
-            spans: spans.in_ascii(),
-            fill: *fill,
-        }
-    }
-}
-
-/// Where the row of `text` that starts at byte `start` ends inside `room`
-/// cells, its trailing spaces left out, and where the next row starts, past
-/// the spaces between them. It ends at its last space past byte `after`
-/// when it has one, the space right past the edge among them, since the
-/// row before it fills the room, as [`wrap_unbroken`](crate::width::wrap_unbroken)
-/// fits a word that ends there; and else at the edge, one grapheme cluster at
-/// least, so every row moves on without splitting a cluster.
 fn row_end(text: &str, start: usize, room: usize, after: usize) -> (usize, usize) {
+    use unicode_segmentation::UnicodeSegmentation;
     let rest = &text[start..];
     let mut end = text.len();
     if cell_width(rest) > room {
         let (mut used, mut edge, mut space) = (0, start, None);
         let mut at = 0;
-        let clusters = crate::width::clusters(rest);
+        let clusters: Vec<&str> = rest.graphemes(true).collect();
         for cluster in &clusters {
             if *cluster == " " && start + at > after {
                 space = Some(start + at);
@@ -469,24 +464,6 @@ fn row_end(text: &str, start: usize, room: usize, after: usize) -> (usize, usize
     let kept = start + text[start..end].trim_end().len();
     let next = text.len() - text[end..].trim_start().len();
     (kept, next)
-}
-
-/// The link to the file at `target`: a `file://` address with every byte of
-/// the path but a letter, a digit, `-._~` and `/` written as `%` and its two
-/// hex digits. A space or a `#` in a name would otherwise end the address
-/// early, and a control character in it would end the link that carries it.
-#[must_use]
-pub fn file_url(target: &std::path::Path) -> String {
-    let mut uri = String::from("file://");
-    for &byte in target.as_os_str().as_encoded_bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
-                uri.push(char::from(byte));
-            }
-            _ => uri.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    uri
 }
 
 mod pointed;

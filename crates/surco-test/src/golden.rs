@@ -1,22 +1,19 @@
-//! Golden snapshot testing across Surco's 5-environment terminal matrix,
-//! Markdown, and HTML surfaces.
-//!
-//! Each golden file holds the exact output rendered for one case in one
-//! [`Environment`] (or Markdown/HTML surface), with every ASCII ESC byte
-//! rendered visibly as [`ESCAPE`] (`␛`) so color
-//! changes read as text diffs.
-//!
-//! Setting `SURCO_BLESS=1` (or a custom environment variable bound via
-//! [`GoldenSuite::with_bless_env`] / [`assert_golden_with_env`]) writes
-//! rendered outputs instead of failing on mismatch.
+//! Golden snapshot assertions across Surco's 5 terminal environments,
+//! Markdown (forge and chat), boxes outline, static HTML, regions, prompts, and
+//! full-screen application frames.
 
-use std::fmt;
 use std::path::{Path, PathBuf};
 
+use surco_catalog::{RunningStoryApp, RunningStoryPerformer, Story, StoryKind};
+use surco_cli::Terminal;
+use surco_core::components::screen::BESIDE_FROM;
 use surco_core::glyphs::ESCAPE;
-use surco_core::{Doc, Glyphs, Ground, Layer, Look, Motion, Paint, Surface, Width};
-use surco_markdown::Markdown;
-use surco_web::Html;
+use surco_core::{
+    Boxes, Cells, Doc, Glyphs, Letters, Mailbox, Motion, Posture, Press, Sight, Tick, Timestamp,
+    Turns, View, Width, Within,
+};
+use surco_tokens::{Ground, Layer, Theme};
+use surco_tty::{Paint, strip_sgr};
 
 /// Default environment variable enabling golden blessing when set to `"1"`.
 pub const DEFAULT_BLESS_ENV: &str = "SURCO_BLESS";
@@ -24,23 +21,21 @@ pub const DEFAULT_BLESS_ENV: &str = "SURCO_BLESS";
 /// Terminal profile for rendering a golden snapshot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Environment {
-    /// Golden filename suffix: `<case>.<name>.txt`.
     pub name: &'static str,
-    /// Whether the terminal renders Unicode glyphs (`true`) or ASCII (`false`).
     pub unicode: bool,
-    /// Color / hyperlink paint policy.
     pub paint: Paint,
-    /// Terminal width in display cells.
     pub width: usize,
 }
 
-/// Core 3-environment terminal matrix: wide Unicode with 16 colors, plain
-/// 80-column ASCII, and narrow 60-column plain Unicode.
+/// Core 3-environment terminal matrix.
 pub const ENVIRONMENTS: [Environment; 3] = [
     Environment {
         name: "unicode-color-100",
         unicode: true,
-        paint: Paint::ANSI16,
+        paint: Paint::Color {
+            layer: Layer::Ansi16,
+            links: false,
+        },
         width: 100,
     },
     Environment {
@@ -57,8 +52,7 @@ pub const ENVIRONMENTS: [Environment; 3] = [
     },
 ];
 
-/// 24-bit truecolor terminal environments on dark (`#15131a`) and light
-/// (`#fbfaf6`) grounds.
+/// 24-bit truecolor terminal environments on dark and light grounds.
 pub const RICH: [Environment; 2] = [
     Environment {
         name: "truecolor-dark-100",
@@ -80,7 +74,7 @@ pub const RICH: [Environment; 2] = [
     },
 ];
 
-/// Full 5-environment terminal matrix combining [`ENVIRONMENTS`] and [`RICH`].
+/// Full 5-environment terminal matrix.
 pub const ALL_ENVIRONMENTS: [Environment; 5] = [
     ENVIRONMENTS[0],
     ENVIRONMENTS[1],
@@ -90,7 +84,6 @@ pub const ALL_ENVIRONMENTS: [Environment; 5] = [
 ];
 
 impl Environment {
-    /// Returns the [`Glyphs`] set used by this environment.
     #[must_use]
     pub const fn glyphs(&self) -> Glyphs {
         if self.unicode {
@@ -100,350 +93,253 @@ impl Environment {
         }
     }
 
-    /// Builds a [`Look`] matching this environment's glyphs, paint, and stream width.
     #[must_use]
-    pub fn look(&self) -> Look {
-        Look {
+    pub fn cells(&self) -> Cells {
+        Cells {
             glyphs: self.glyphs(),
-            paint: self.paint,
             width: Width::of(Some(self.width), None),
-            motion: Motion::Moves,
-        }
-    }
-
-    /// Builds an exact-width [`Look`] for pane or fixed-column rendering.
-    #[must_use]
-    pub fn exact_look(&self, cells: usize) -> Look {
-        Look {
-            width: Width::exact(cells),
-            ..self.look()
-        }
-    }
-
-    /// Returns the golden file path `<dir>/<case>.<name>.txt`.
-    #[must_use]
-    pub fn golden(&self, dir: &Path, case: &str) -> PathBuf {
-        dir.join(format!("{case}.{}.txt", self.name))
-    }
-}
-
-/// Error returned when a golden file cannot be read/written, is missing, or
-/// differs from the rendered output.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GoldenError {
-    /// Filesystem IO failure while reading or writing a golden snapshot.
-    Io { path: PathBuf, message: String },
-    /// No golden file exists yet at `path`.
-    Missing { path: PathBuf, bless_env: String },
-    /// Rendered output differs from the golden file starting at 1-based `line`.
-    Mismatch {
-        path: PathBuf,
-        line: usize,
-        context: String,
-        bless_env: String,
-    },
-}
-
-impl fmt::Display for GoldenError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io { path, message } => write!(f, "{}: {message}", path.display()),
-            Self::Missing { path, bless_env } => write!(
-                f,
-                "no golden at {}; `{bless_env}=1` writes it from this run",
-                path.display()
-            ),
-            Self::Mismatch {
-                path,
-                line,
-                context,
-                bless_env,
-            } => write!(
-                f,
-                "{} differs from what was rendered at line {line}:\n{context}\n\
-                 `{bless_env}=1` writes what was rendered, if the change is meant",
-                path.display()
-            ),
+            motion: Motion::Still,
+            letters: if self.unicode {
+                Letters::AsWritten
+            } else {
+                Letters::Ascii
+            },
         }
     }
 }
 
-impl std::error::Error for GoldenError {}
-
-/// Replaces every ASCII ESC byte (`\x1b`) with [`ESCAPE`] (`␛`) so ANSI
-/// sequences remain readable and diffable in golden files.
+/// Renders `doc` in `env` with every ASCII ESC byte converted to `␛` so ANSI
+/// color sequences read cleanly in git diffs.
 #[must_use]
-pub fn visible(text: &str) -> String {
-    text.replace('\x1b', &ESCAPE.to_string())
+pub fn render_cells_env(doc: &Doc, env: Environment) -> String {
+    let term = Terminal::new(env.cells(), env.paint);
+    escape_visible(&term.draw(doc))
 }
 
-/// Returns whether `env_var` is set to `"1"`.
+/// Renders `doc` in `env` using a custom `theme`.
 #[must_use]
-pub fn bless_enabled(env_var: &str) -> bool {
-    std::env::var(env_var).is_ok_and(|value| value == "1")
+pub fn render_cells_env_with_theme(doc: &Doc, env: Environment, theme: Theme) -> String {
+    let term = Terminal::new(env.cells(), env.paint).with_theme(theme);
+    escape_visible(&term.draw(doc))
 }
 
-/// Checks `actual` against the golden file at `path` using [`DEFAULT_BLESS_ENV`].
-///
-/// # Errors
-/// Returns [`GoldenError`] on missing file, mismatch, or filesystem error.
-pub fn check_golden(path: &Path, actual: &str) -> Result<(), GoldenError> {
-    check_golden_with_env(DEFAULT_BLESS_ENV, path, actual)
+/// Converts raw ASCII ESC bytes (`\x1b`) to visible `␛` markers.
+#[must_use]
+pub fn escape_visible(raw: &str) -> String {
+    raw.replace('\x1b', &ESCAPE.to_string())
 }
 
-/// Checks `actual` against the golden file at `path` using `bless_env`.
-///
-/// # Errors
-/// Returns [`GoldenError`] on missing file, mismatch, or filesystem error.
-pub fn check_golden_with_env(
-    bless_env: &str,
-    path: &Path,
-    actual: &str,
-) -> Result<(), GoldenError> {
-    check_with_bless(path, actual, bless_enabled(bless_env), bless_env)
-}
-
-/// Asserts `actual` matches the golden file at `path`, blessing when
-/// `SURCO_BLESS=1`.
-#[track_caller]
-#[allow(clippy::panic)]
-pub fn assert_golden(path: &Path, actual: &str) {
-    assert_golden_with_env(DEFAULT_BLESS_ENV, path, actual);
-}
-
-/// Asserts `actual` matches the golden file at `path`, blessing when
-/// `<bless_env>=1`.
-#[track_caller]
-#[allow(clippy::panic)]
-pub fn assert_golden_with_env(bless_env: &str, path: &Path, actual: &str) {
-    if let Err(err) = check_golden_with_env(bless_env, path, actual) {
-        panic!("{err}");
-    }
-}
-
-/// Configured golden directory and bless environment variable, reusable across
-/// Surco and downstream crates (such as Yunta's `YUNTA_BLESS`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Configured golden directory + bless environment variable (consumers bind
+/// their own variable such as `MYAPP_BLESS`).
+#[derive(Debug, Clone)]
 pub struct GoldenSuite {
     root: PathBuf,
-    bless_env: &'static str,
+    bless_env: String,
 }
 
 impl GoldenSuite {
-    /// Creates a suite rooted at `root` using [`DEFAULT_BLESS_ENV`] (`SURCO_BLESS`).
+    /// Creates a [`GoldenSuite`] rooted at `root` using [`DEFAULT_BLESS_ENV`].
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
         Self {
             root: root.into(),
-            bless_env: DEFAULT_BLESS_ENV,
+            bless_env: DEFAULT_BLESS_ENV.to_string(),
         }
     }
 
-    /// Overrides the environment variable inspected for blessing (e.g. `"YUNTA_BLESS"`).
+    /// Binds a custom environment variable for blessing goldens.
     #[must_use]
-    pub fn with_bless_env(mut self, env_var: &'static str) -> Self {
-        self.bless_env = env_var;
+    pub fn with_bless_env(mut self, var: impl Into<String>) -> Self {
+        self.bless_env = var.into();
         self
     }
 
-    /// Returns a child suite rooted at `<root>/<rel>`, preserving `bless_env`.
+    /// Returns `true` if the bless environment variable is set to `"1"`.
     #[must_use]
-    pub fn subdir(&self, rel: impl AsRef<Path>) -> Self {
-        Self {
-            root: self.root.join(rel),
-            bless_env: self.bless_env,
+    pub fn is_blessing(&self) -> bool {
+        std::env::var(&self.bless_env).is_ok_and(|v| v == "1")
+    }
+
+    /// Asserts that `actual` matches the golden file at `root/rel_path` (or
+    /// writes it when blessing is enabled).
+    pub fn assert(&self, rel_path: impl AsRef<Path>, actual: &str) -> Result<(), String> {
+        assert_golden_with_env(&self.root.join(rel_path), actual, &self.bless_env)
+    }
+
+    /// Verifies every golden output for a single [`Story`].
+    pub fn check_story(&self, story: &Story) -> Result<Vec<PathBuf>, String> {
+        let mut written = Vec::new();
+        let base = story.id;
+        match story.kind {
+            StoryKind::Document(build) => {
+                let doc = build();
+                for env in ALL_ENVIRONMENTS {
+                    let rel = PathBuf::from(format!("{base}.{}.txt", env.name));
+                    let actual = render_cells_env(&doc, env);
+                    self.assert(&rel, &actual)?;
+                    written.push(rel);
+                }
+                let md_rel = PathBuf::from(format!("{base}.md"));
+                self.assert(&md_rel, &surco_markdown::page(&doc))?;
+                written.push(md_rel);
+
+                let chat_rel = PathBuf::from(format!("{base}.chat.md"));
+                let chat_msgs = surco_markdown::chat(&doc, surco_markdown::Limits::SLACK);
+                let chat_text = chat_msgs
+                    .iter()
+                    .map(|m| m.markdown.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n---\n\n");
+                self.assert(&chat_rel, &chat_text)?;
+                written.push(chat_rel);
+
+                let boxes_rel = PathBuf::from(format!("{base}.boxes.txt"));
+                let outline = doc.boxes(&Boxes::default()).outline();
+                self.assert(&boxes_rel, &outline)?;
+                written.push(boxes_rel);
+
+                let html_rel = PathBuf::from(format!("{base}.html"));
+                let html = surco_web::Page::new(story.title).draw(&doc);
+                self.assert(&html_rel, &html)?;
+                written.push(html_rel);
+            }
+            StoryKind::Region { build, heights } => {
+                let doc = build();
+                let to = Cells::unicode(80);
+                for &h in heights {
+                    let rel = PathBuf::from(format!("{base}.h{h}.txt"));
+                    let actual = if let Some((idx, layer)) = doc.region_layer() {
+                        let (above, under) = doc.split_around(idx);
+                        let within = Within {
+                            above: &above,
+                            under: &under,
+                            shorter: &[],
+                            rows: h,
+                            sight: Sight::FollowingPointer,
+                            close: false,
+                        };
+                        let paned = layer.lay(&to, &within);
+                        paned
+                            .lines
+                            .iter()
+                            .map(|l| l.text())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    } else {
+                        doc.cells(&to)
+                            .into_iter()
+                            .take(h)
+                            .map(|l| l.text())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    self.assert(&rel, &actual)?;
+                    written.push(rel);
+                }
+            }
+            StoryKind::Prompt { build, script } => {
+                let mut prompt = build();
+                let mut answer = None;
+                for input in script() {
+                    if let Press::Answer(ans) = prompt.take(input) {
+                        answer = Some(ans);
+                        break;
+                    }
+                }
+                let final_doc = prompt.doc();
+                for env in ALL_ENVIRONMENTS {
+                    let rel = PathBuf::from(format!("{base}.{}.txt", env.name));
+                    let mut rendered = render_cells_env(&final_doc, env);
+                    if let Some(ans) = &answer {
+                        rendered.push_str(&format!("--- answer: {ans}\n"));
+                    }
+                    self.assert(&rel, &rendered)?;
+                    written.push(rel);
+                }
+            }
+            StoryKind::Application { build, script } => {
+                for &(cols, rows) in &[(100usize, 30usize), (60usize, 20usize)] {
+                    let (app, performer) = build();
+                    let mut turns = Turns::new(
+                        RunningStoryApp(app),
+                        RunningStoryPerformer(performer),
+                        Mailbox::default(),
+                    );
+                    let _ = turns.start(
+                        Posture::Terminal,
+                        Tick {
+                            elapsed: std::time::Duration::ZERO,
+                            now: Timestamp::from_millis(0),
+                        },
+                    );
+                    for input in script() {
+                        let _ = turns.turn(input);
+                        let _ = turns.drain_news();
+                    }
+                    let view = View {
+                        glyphs: Glyphs::Unicode,
+                        motion: Motion::Still,
+                        posture: Posture::Terminal,
+                        beside: cols >= BESIDE_FROM,
+                    };
+                    let screen = turns.view(&view);
+                    let sc = screen.cells(&Cells::unicode(cols), rows);
+                    let frame = sc
+                        .lines
+                        .iter()
+                        .map(|l| strip_sgr(&l.text()))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let rel = PathBuf::from(format!("{base}.{cols}x{rows}.txt"));
+                    self.assert(&rel, &frame)?;
+                    written.push(rel);
+                }
+            }
         }
-    }
-
-    /// Resolves `<root>/<rel>`.
-    #[must_use]
-    pub fn path(&self, rel: impl AsRef<Path>) -> PathBuf {
-        self.root.join(rel)
-    }
-
-    /// Checks `actual` against `<root>/<rel>`.
-    ///
-    /// # Errors
-    /// Returns [`GoldenError`] on missing file, mismatch, or IO failure.
-    pub fn check(&self, rel: impl AsRef<Path>, actual: &str) -> Result<(), GoldenError> {
-        check_golden_with_env(self.bless_env, &self.path(rel), actual)
-    }
-
-    /// Asserts `actual` matches `<root>/<rel>`, blessing when `<bless_env>=1`.
-    #[track_caller]
-    #[allow(clippy::panic)]
-    pub fn assert(&self, rel: impl AsRef<Path>, actual: &str) {
-        assert_golden_with_env(self.bless_env, &self.path(rel), actual);
-    }
-
-    /// Asserts `actual` matches `<root>/<case>.<env.name>.txt`.
-    #[track_caller]
-    #[allow(clippy::panic)]
-    pub fn assert_terminal(&self, env: &Environment, case: &str, actual: &str) {
-        assert_golden_with_env(self.bless_env, &env.golden(&self.root, case), actual);
-    }
-
-    /// Asserts Markdown (`<case>.md`), HTML body (`<case>.html`), and each
-    /// terminal environment in `envs` (`<case>.<env.name>.txt`) match their
-    /// goldens under `self.root`.
-    #[track_caller]
-    #[allow(clippy::panic)]
-    pub fn assert_doc_matrix(&self, case: &str, doc: &Doc, envs: &[Environment]) {
-        self.assert(format!("{case}.md"), &Markdown::new().draw(doc));
-        self.assert(format!("{case}.html"), &Html::new().body(doc));
-        for env in envs {
-            let drawn = surco_cli::Terminal::on(env.look()).draw(doc);
-            self.assert_terminal(env, case, &drawn);
-        }
+        Ok(written)
     }
 }
 
-fn check_with_bless(
-    path: &Path,
-    actual: &str,
-    bless: bool,
-    bless_env: &str,
-) -> Result<(), GoldenError> {
-    let actual = visible(actual);
+/// Compares `actual` against the file at `path`, writing `actual` when `bless_env=1`.
+pub fn assert_golden_with_env(path: &Path, actual: &str, bless_env: &str) -> Result<(), String> {
+    let bless = std::env::var(bless_env).is_ok_and(|v| v == "1");
     if bless {
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir).map_err(|err| GoldenError::Io {
-                path: dir.to_path_buf(),
-                message: err.to_string(),
-            })?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create dir {}: {e}", parent.display()))?;
         }
-        return std::fs::write(path, &actual).map_err(|err| GoldenError::Io {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        });
+        std::fs::write(path, actual).map_err(|e| format!("write {}: {e}", path.display()))?;
+        return Ok(());
     }
-    let expected = std::fs::read_to_string(path).map_err(|err| match err.kind() {
-        std::io::ErrorKind::NotFound => GoldenError::Missing {
-            path: path.to_path_buf(),
-            bless_env: bless_env.to_string(),
-        },
-        _ => GoldenError::Io {
-            path: path.to_path_buf(),
-            message: err.to_string(),
-        },
+    let expected = std::fs::read_to_string(path).map_err(|e| {
+        format!(
+            "missing golden {} ({e}); run with {bless_env}=1 to bless",
+            path.display()
+        )
     })?;
-    match first_difference(&expected, &actual) {
-        None => Ok(()),
-        Some(at) => Err(GoldenError::Mismatch {
-            path: path.to_path_buf(),
-            line: at + 1,
-            context: around(&expected, &actual, at),
-            bless_env: bless_env.to_string(),
-        }),
+    if expected != actual {
+        let diff_line = expected
+            .lines()
+            .zip(actual.lines())
+            .enumerate()
+            .find(|(_, (a, b))| a != b)
+            .map(|(i, (a, b))| {
+                format!(
+                    "first diff at line {}:\n  expected: {a:?}\n  actual:   {b:?}",
+                    i + 1
+                )
+            })
+            .unwrap_or_else(|| {
+                format!(
+                    "line count mismatch: expected {} vs actual {}",
+                    expected.lines().count(),
+                    actual.lines().count()
+                )
+            });
+        return Err(format!(
+            "golden mismatch at {} ({diff_line})",
+            path.display()
+        ));
     }
-}
-
-fn first_difference(expected: &str, actual: &str) -> Option<usize> {
-    if expected == actual {
-        return None;
-    }
-    let wanted: Vec<&str> = expected.split('\n').collect();
-    let got: Vec<&str> = actual.split('\n').collect();
-    (0..wanted.len().max(got.len())).find(|at| wanted.get(*at) != got.get(*at))
-}
-
-fn around(expected: &str, actual: &str, at: usize) -> String {
-    const CONTEXT: usize = 2;
-    let wanted: Vec<&str> = expected.split('\n').collect();
-    let got: Vec<&str> = actual.split('\n').collect();
-    let mut out: Vec<String> = (at.saturating_sub(CONTEXT)..at)
-        .filter_map(|line| wanted.get(line))
-        .map(|line| format!("    {line}"))
-        .collect();
-    out.push(format!("  - {}", wanted.get(at).unwrap_or(&"(no line)")));
-    out.push(format!("  + {}", got.get(at).unwrap_or(&"(no line)")));
-    out.join("\n")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn mismatch_reports_first_differing_line_and_context() {
-        let Ok(dir) = tempfile::tempdir() else {
-            panic!("tempdir");
-        };
-        let path = dir.path().join("closing.ascii-80.txt");
-        if let Err(err) = std::fs::write(&path, "run X: finished\n  progress  2/2\n  next  a\n") {
-            panic!("{err}");
-        }
-
-        let err = check_with_bless(
-            &path,
-            "run X: finished\n  progress  2/2\n  next  b\n",
-            false,
-            DEFAULT_BLESS_ENV,
-        );
-        let Err(GoldenError::Mismatch { line, context, .. }) = err else {
-            panic!("expected mismatch, got {err:?}");
-        };
-        assert_eq!(line, 3);
-        let rendered = GoldenError::Mismatch {
-            path: path.clone(),
-            line,
-            context: context.clone(),
-            bless_env: DEFAULT_BLESS_ENV.to_string(),
-        }
-        .to_string();
-        assert!(rendered.contains("at line 3"), "{rendered}");
-        assert!(rendered.contains("SURCO_BLESS=1"), "{rendered}");
-        assert!(context.contains("    run X: finished"), "{context}");
-        assert!(context.contains("  -   next  a"), "{context}");
-        assert!(context.contains("  +   next  b"), "{context}");
-    }
-
-    #[test]
-    fn bless_writes_visible_escapes_and_custom_env_is_reported() {
-        let Ok(dir) = tempfile::tempdir() else {
-            panic!("tempdir");
-        };
-        let path = ENVIRONMENTS[0].golden(&dir.path().join("closing"), "finished");
-        let rendered = "run X: \x1b[32m✓\x1b[0m finished\n";
-
-        assert_eq!(
-            check_with_bless(&path, rendered, true, "YUNTA_BLESS"),
-            Ok(())
-        );
-        let Ok(written) = std::fs::read_to_string(&path) else {
-            panic!("read blessed file");
-        };
-        assert_eq!(written, "run X: ␛[32m✓␛[0m finished\n");
-        assert_eq!(
-            check_with_bless(&path, rendered, false, "YUNTA_BLESS"),
-            Ok(())
-        );
-
-        let missing = check_with_bless(&dir.path().join("none.txt"), "x", false, "YUNTA_BLESS");
-        let Err(missing_err) = missing else {
-            panic!("expected missing error");
-        };
-        assert!(missing_err.to_string().contains("YUNTA_BLESS=1"));
-    }
-
-    #[test]
-    fn trailing_line_difference_is_detected() {
-        assert_eq!(first_difference("a\nb", "a\nb\nc"), Some(2));
-        assert_eq!(first_difference("a\nb", "a\nb"), None);
-    }
-
-    #[test]
-    fn suite_subdir_and_custom_bless_env_work() {
-        let Ok(dir) = tempfile::tempdir() else {
-            panic!("tempdir");
-        };
-        let suite = GoldenSuite::new(dir.path()).with_bless_env("CUSTOM_BLESS");
-        let sub = suite.subdir("panel");
-        let err = sub.check("case.txt", "hello");
-        let Err(missing) = err else {
-            panic!("expected missing error");
-        };
-        assert!(missing.to_string().contains("CUSTOM_BLESS=1"));
-        assert!(sub.path("case.txt").ends_with("panel/case.txt"));
-    }
+    Ok(())
 }

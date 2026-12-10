@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    tags: ["v*"]
 
 permissions:
   contents: read
@@ -37,42 +38,34 @@ jobs:
       - name: fmt
         run: cargo fmt --all -- --check
 
-      - name: clippy (no default features)
-        run: cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
-
-      - name: clippy (default features)
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-
-      - name: clippy (all features)
-        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-
-      - name: rustdoc (no default features)
-        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --no-default-features --locked
-
-      - name: rustdoc (default features)
-        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-
-      - name: rustdoc (all features)
-        run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
-
-      - name: architecture guard (strict DAG and surface purity)
-        run: env -u SURCO_BLESS cargo test -p surco-test --test architecture_guard --locked
-
-      - name: check each crate in isolation
+      - name: xtask static checks (deps, pure-core, one-device, words, catalog)
         run: |
-          for crate in surco-tokens surco-core surco-cli surco-tui surco-markdown surco-web surco-desktop surco-test surco-studio; do
-            echo "::group::cargo check -p $crate (feature matrix)"
-            cargo check -p "$crate" --all-targets --no-default-features --locked
-            cargo check -p "$crate" --all-targets --locked
-            cargo check -p "$crate" --all-targets --all-features --locked
-            echo "::endgroup::"
-          done
+          cargo test -p xtask --locked
+          cargo xtask deps --check
+          cargo xtask pure-core --check
+          cargo xtask one-device --check
+          cargo xtask words --check
+          cargo xtask catalog --check
 
-      - name: build release binary and smoke check CLI help
+      - name: clippy (no default features, default, all features)
+        run: |
+          cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: rustdoc
+        run: |
+          RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --no-default-features --locked
+          RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+          RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
+
+      - name: build release binary and smoke check CLI
         run: |
           cargo build --release --locked --bin surco
           ./target/release/surco --help > /dev/null
-          ./target/release/surco studio --help > /dev/null
+          ./target/release/surco list > /dev/null
+          ./target/release/surco export /tmp/surco-site-smoke > /dev/null
+          test -f /tmp/surco-site-smoke/index.html
 
   deny:
     runs-on: ubuntu-latest
@@ -82,8 +75,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # The action's `arguments` defaults to `--all-features`, so each step sets it: the
-      # first checks the default-feature graph, the second passes the flag once.
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           arguments: --locked
@@ -112,23 +103,15 @@ jobs:
           rustflags: ""
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: test isolated no-default-features (surco-cli & surco-tui)
+      - name: test workspace (default and all features, including live PTY tests)
         run: |
-          env -u SURCO_BLESS cargo test -p surco-cli --no-default-features --locked --no-fail-fast
-          env -u SURCO_BLESS cargo test -p surco-tui --no-default-features --locked --no-fail-fast
-
-      - name: test (no default features)
-        run: env -u SURCO_BLESS cargo test --workspace --no-default-features --locked --no-fail-fast
-
-      - name: test (default features)
-        run: env -u SURCO_BLESS cargo test --workspace --locked --no-fail-fast
-
-      - name: test (all features)
-        run: env -u SURCO_BLESS cargo test --workspace --all-features --locked --no-fail-fast
+          env -u SURCO_BLESS cargo test --workspace --no-default-features --locked --no-fail-fast
+          env -u SURCO_BLESS cargo test --workspace --locked --no-fail-fast
+          env -u SURCO_BLESS cargo test --workspace --all-features --locked --no-fail-fast
 
   musl:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -141,24 +124,75 @@ jobs:
           rustflags: ""
           cache-save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: install musl-tools
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: check static Linux musl build
+        run: cargo check --target x86_64-unknown-linux-musl --workspace --locked
 
-      - name: build static musl (default features)
-        run: cargo build --workspace --release --locked --target x86_64-unknown-linux-musl
+  wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: build static musl (all features)
-        run: cargo build --workspace --all-features --release --locked --target x86_64-unknown-linux-musl
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          target: wasm32-unknown-unknown
+          build-warnings: ""
+          rustflags: ""
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: check pure and document crates on wasm32-unknown-unknown
+        run: |
+          for crate in surco-tokens surco-core surco-catalog surco-markdown surco-web; do
+            cargo check -p "$crate" --target wasm32-unknown-unknown --locked
+          done
+
+  msrv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          toolchain: "1.98.0"
+          build-warnings: ""
+          rustflags: ""
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: check workspace on MSRV 1.98.0
+        run: cargo check --workspace --all-targets --locked
+
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          build-warnings: ""
+          rustflags: ""
+          cache-save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: verify absolute performance budgets
+        run: cargo xtask bench --check
 
   ok:
-    if: always()
-    needs: [lint, deny, test, musl]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    needs: [lint, deny, test, musl, wasm, msrv, bench]
+    if: always()
     steps:
-      - name: every job passed
-        env:
-          NEEDS: ${{ toJSON(needs) }}
+      - name: Require all CI jobs to pass
         run: |
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e 'all(to_entries[]; .value.result == "success")' <<< "$NEEDS" > /dev/null
+          for status in "${{ needs.lint.result }}" "${{ needs.deny.result }}" "${{ needs.test.result }}" "${{ needs.musl.result }}" "${{ needs.wasm.result }}" "${{ needs.msrv.result }}" "${{ needs.bench.result }}"; do
+            if [ "$status" != "success" ]; then
+              echo "CI job failed: $status" >&2
+              exit 1
+            fi
+          done

@@ -1,74 +1,42 @@
 # Working in surco
 
-`surco` is a deterministic, cross-surface Rust design system (`eulke/surco`) for terminal streams, inline interactive prompts, full-screen TUIs, Markdown, HTML/CSS/SVG, and native desktop contracts.
+`surco` is a deterministic, cross-surface Rust design system (`eulke/surco`).
 
 ## Where knowledge lives
 
-A fact has one home. Read it there, and update it there in the commit that changes behavior; write nothing the code, its tests, and its `//!` already say.
+A fact has one home. Update it in the commit that changes behavior; write nothing the code, its tests, and its `//!` already say.
 
-1. Closed sets (`Tone`, `Fill`, `Syntax`, `Ground`, `Layer`, `Ansi`, `MotionToken`, `Block`, `Element`, `Depth`): the Rust type that defines them — never duplicated in prose.
-2. Architectural invariants (strict 9-crate DAG, pure `surco-tokens` and `surco-core`, `surco-cli` feature-gated `interact` purity, `surco-desktop` zero-terminal purity, WCAG contrast floors, ASCII zero-fact-loss): enforced by automated tests (`surco-tokens` unit tests and `surco-test` / `architecture_guard`).
-3. How a module works or why it rejects an alternative: its `//!` doc comment. One item or subtlety: its `///` doc comment or an inline comment at that line.
-4. What users do and rely on: `README.md`.
-5. Contributor workflow and verification commands: `CONTRIBUTING.md`. Why something changed: the commit message.
+1. Closed token and IR sets (`Tone`, `Fill`, `Syntax`, `Ground`, `Layer`, `Space`, `RadiusStep`, `TypeRole`, `MotionToken`, `Element`, `Depth`, `Stroke`): the Rust type that defines them.
+2. Architecture, purity, single-device, wording, and catalog invariants: enforced automatically by `xtask` (`cargo xtask ci`).
+3. Module behavior and rejected alternatives: the module's `//!` doc comment; single-item subtleties: `///` or inline comment.
+4. User overview and host matrix: `README.md` and `docs/{pieces,applications,hosts}.md`.
 
-Delete stale prose rather than letting it drift; git keeps the history.
+## Dependency rules
 
-## 9-Crate Architecture & Invariants
-
-```text
-surco-tokens (0 external deps; optional serde)
-  └── surco-core (surco-tokens, pure IR, Elements, Blocks, Diagrams, Code; zero IO/ANSI/HTML/TUI deps)
-        ├── surco-cli (unified terminal/CLI surface: ANSI stream renderer + default feature `interact` for inline prompts)
-        │     └── surco-tui (depends on surco-cli with `default-features = false`; full-screen Ratatui App loop)
-        ├── surco-markdown (pure Markdown surface; 0 extra deps)
-        ├── surco-web (HTML + CSS custom-property token sheet + SVG diagrams; 0 terminal deps)
-        └── surco-desktop (reserved native/GPUI design contract over surco-tokens + surco-core; 0 terminal/TUI deps)
-
-Dev / Workbench:
-  surco-test (dev-only golden matrix, WCAG/ASCII guards, headless TestDriver)
-  surco-studio (`surco` binary: TUI workbench + stdlib TcpListener web Storybook/Live Composer/Golden Diff)
-```
-
-- **Strict DAG:** Dependencies flow strictly downward in the 9-crate DAG above. Sibling surfaces (`surco-cli`, `surco-markdown`, `surco-web`, `surco-desktop`) never depend on one another.
-- **`surco-tokens` purity:** Zero external runtime dependencies by default (only optional `serde`), zero ANSI escapes, zero HTML/CSS strings, and zero panicking paths.
-- **`surco-core` purity:** Zero IO, platform, ANSI escape, HTML, or TUI dependencies.
-- **`surco-cli` feature isolation:** Core ANSI rendering (`default-features = false`) has zero `crossterm` or `ratatui` dependencies. Inline interactive prompts live in `surco_cli::interact` behind the `interact` feature (enabled in `default = ["interact"]`). `surco-tui` depends on `surco-cli` with `default-features = false`.
-- **Zero panic/unsafe in production code:** `unsafe_code = "forbid"` and workspace clippy lints deny `unwrap_used`, `expect_used`, `panic`, and `unreachable` in non-test library code (`clippy.toml` permits `unwrap`/`expect`/`panic` in tests; crate roots allow `clippy::unreachable` under `#[cfg(test)]`).
-- **Cross-platform:** All crates compile cleanly on Linux (`x86_64-unknown-linux-musl` static builds included), macOS, and Windows (any Unix-only dependency such as `nix` is strictly `#[cfg(unix)]`).
+- `surco-tokens` has zero external dependencies.
+- Pure crates (`surco-tokens`, `surco-core`, `surco-catalog`) allow only `unicode-width`, `unicode-segmentation`, and `strsim`; zero IO, env, process, thread, `Instant`, `serde`, or `clap`.
+- Sibling hosts (`surco-cli`, `surco-tui`, `surco-markdown`, `surco-web`) never depend on one another.
+- Single-owner dependencies: `rustix`/`signal-hook`/`crossterm` live only in `surco-tty`; `ratatui` (`default-features = false`) lives only in `surco-tui`.
+- Only `surco-tty` emits raw ANSI control sequences or enters raw mode.
+- Workspace lints deny `unsafe_code`, `clippy::unwrap_used`, `clippy::expect_used`, `clippy::panic`, and `clippy::unreachable` in non-test code.
 
 ## Commands
 
-Run before opening or updating a pull request (matching `.github/workflows/ci.yml`):
+Run before opening or updating a pull request:
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --no-default-features --locked -- -D warnings
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --no-default-features --locked
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features --locked
-env -u SURCO_BLESS cargo test -p surco-test --test architecture_guard --locked
-env -u SURCO_BLESS cargo test -p surco-cli --no-default-features --locked
-env -u SURCO_BLESS cargo test -p surco-tui --no-default-features --locked
-env -u SURCO_BLESS cargo test --workspace --no-default-features --locked
-env -u SURCO_BLESS cargo test --workspace --locked
-env -u SURCO_BLESS cargo test --workspace --all-features --locked
-cargo deny --locked check
-cargo deny --locked --all-features check
-cargo build --release --locked --bin surco
-cargo check --target x86_64-unknown-linux-musl --locked
-for crate in surco-tokens surco-core surco-cli surco-tui surco-markdown surco-web surco-desktop surco-test surco-studio; do
-  cargo check -p "$crate" --all-targets --no-default-features --locked
-  cargo check -p "$crate" --all-targets --locked
-  cargo check -p "$crate" --all-targets --all-features --locked
-done
+cargo xtask ci
+cargo xtask bench --check
 ```
 
-## How to work
+For fast local iteration (never run blanket `cargo clean`):
 
-- Use English for all documentation, comments, UI text, and examples.
-- Use Conventional Commits (`feat(...)`, `fix(...)`, `docs(...)`, `ci(...)`, `refactor(...)`, `test(...)`, `chore(...)`).
-- Stage paths deliberately (`git add <paths>`) so unrelated edits are never swept into a commit.
-- Keep `publish = false` on workspace crates until a release is explicitly intended; never push crates manually.
+```sh
+cargo xtask quick
+```
+
+## Conventions
+
+- English only for all code, comments, UI text, and docs.
+- Conventional Commits (`feat(...)`, `fix(...)`, `refactor(...)`, `test(...)`, `docs(...)`, `ci(...)`, `chore(...)`).
+- Stage paths deliberately (`git add <paths>`). Keep `publish = false` on workspace crates.

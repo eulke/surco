@@ -1,0 +1,3 @@
+build  compiling surco-tokens
+build  compiling surco-core
+␛[38;2;45;134;73mtest   ␛[0m␛[38;2;45;134;73m248 unit tests passed␛[0m

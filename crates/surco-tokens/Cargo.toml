@@ -9,15 +9,8 @@ homepage.workspace = true
 documentation = "https://docs.rs/surco-tokens"
 keywords.workspace = true
 categories.workspace = true
-description = "Design tokens for Surco: WCAG-verified palettes, styles, spacing, radii, and motion."
+description = "Unitless design tokens for Surco: dark and light palettes, typography, spacing, radii, and motion."
 publish = false
 
 [lints]
 workspace = true
-
-[features]
-default = []
-serde = ["dep:serde"]
-
-[dependencies]
-serde = { workspace = true, features = ["derive"], optional = true }

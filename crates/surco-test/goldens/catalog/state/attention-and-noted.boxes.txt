@@ -1,0 +1,8 @@
+Stack(axis=Vertical, gap=Md, align=Stretch, wrap=false)
+  Group(role=alert, label="review decision waiting")
+    Stack(axis=Horizontal, gap=Sm, align=Center, wrap=true)
+      Status(NeedsYou, "needs you")
+      Text(role=Body, wrap=true, "review decision waiting")
+      Copy(part="p0/cmd", command="surco decide approve")
+  Group(role=status, label="")
+    Status(Done, "copied command to clipboard")

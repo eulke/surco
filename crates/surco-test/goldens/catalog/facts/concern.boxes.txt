@@ -1,0 +1,5 @@
+Group(role=status, label="lockfile differs from previous check")
+  Stack(axis=Vertical, gap=Xs, align=Stretch, wrap=false)
+    Status(Caution, "lockfile differs from previous check")
+    Text(role=Caption, wrap=true, "so reproducible builds may drift")
+    Text(role=Caption, wrap=true, "fix cargo update --locked")

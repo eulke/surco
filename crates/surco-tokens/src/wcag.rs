@@ -1,8 +1,8 @@
-//! WCAG 2.x relative luminance, contrast ratio, and theme floor validation.
+//! Relative luminance, contrast ratio, and theme floor validation.
 //!
 //! All functions in this module are pure and never panic; callers validate custom
-//! or built-in [`Theme`]s via [`assert_wcag_floors`], which returns
-//! `Result<(), WcagError>` listing every failing pair.
+//! or built-in [`Theme`]s via [`assert_wcag_floors`] or [`assert_wcag_aa_floors`],
+//! returning `Result<(), WcagError>` listing every failing pair.
 
 use core::fmt;
 
@@ -59,7 +59,7 @@ pub struct WcagError {
 
 impl fmt::Display for WcagError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "WCAG contrast floor check failed: ")?;
+        write!(f, "contrast floor check failed: ")?;
         for (idx, violation) in self.violations.iter().enumerate() {
             if idx > 0 {
                 write!(f, "; ")?;
@@ -124,19 +124,18 @@ fn check_min(
     }
 }
 
-/// Verifies all Surco WCAG 2.x contrast floors for `theme` without panicking.
-///
-/// Checked floors:
-/// - `Page::ink` on `Page::ground` >= `4.3`
-/// - Every colored tone in [`Tone::COLORED`] on `Page::ground` >= `4.3`
-/// - Every colored tone in [`Tone::COLORED`] on `Fill::{Tint, Selection, Code}` >= `3.8`
-/// - `Tone::Added` on `Fill::Added` >= `3.8` and `Tone::Removed` on `Fill::Removed` >= `3.8`
-/// - `FillColors::pill_ink` on all 9 colored tones >= `4.5`
-/// - `Syntax::Comment` on `Page::ground` >= `2.5` and on `Fill::Code` >= `2.5`
-/// - All other 7 [`Syntax`] variants on `Page::ground` >= `4.3` and on `Fill::Code` >= `3.8`
-/// - `Tone::Faint` on `Page::ground` >= `1.6`, and strictly less than every colored tone's contrast on `Page::ground`
-#[must_use = "WCAG validation result must be checked"]
-pub fn assert_wcag_floors(theme: &Theme) -> Result<(), WcagError> {
+#[derive(Clone, Copy)]
+struct Floors {
+    ground_text: f64,
+    fill_text: f64,
+    comment_ground: f64,
+    comment_code: f64,
+    faint_ground: f64,
+    focus_ground: f64,
+    pill_ink: f64,
+}
+
+fn check_with_floors(theme: &Theme, floors: Floors) -> Result<(), WcagError> {
     let mut violations = Vec::new();
     let ground = theme.ground;
     let page_ground = theme.page.ground;
@@ -148,17 +147,26 @@ pub fn assert_wcag_floors(theme: &Theme) -> Result<(), WcagError> {
         "Page::ground",
         theme.page.ink,
         page_ground,
-        4.3,
+        floors.ground_text,
+    );
+    check_min(
+        &mut violations,
+        ground,
+        "Page::focus",
+        "Page::ground",
+        theme.page.focus,
+        page_ground,
+        floors.focus_ground,
     );
 
     let faint_contrast = contrast(theme.tones.faint, page_ground);
-    if faint_contrast < 1.6 {
+    if faint_contrast < floors.faint_ground {
         violations.push(WcagViolation {
             ground,
             role: "Tone::Faint",
             against: "Page::ground",
             actual: faint_contrast,
-            floor: 1.6,
+            floor: floors.faint_ground,
         });
     }
 
@@ -166,13 +174,13 @@ pub fn assert_wcag_floors(theme: &Theme) -> Result<(), WcagError> {
         if let Some(fg) = theme.tone_rgb(colored) {
             let role = tone_name(colored);
             let on_ground = contrast(fg, page_ground);
-            if on_ground < 4.3 {
+            if on_ground < floors.ground_text {
                 violations.push(WcagViolation {
                     ground,
                     role,
                     against: "Page::ground",
                     actual: on_ground,
-                    floor: 4.3,
+                    floor: floors.ground_text,
                 });
             }
             if on_ground <= faint_contrast {
@@ -191,7 +199,15 @@ pub fn assert_wcag_floors(theme: &Theme) -> Result<(), WcagError> {
                 (Fill::Code, "Fill::Code"),
             ] {
                 if let Some(bg) = theme.fill_rgb(fill) {
-                    check_min(&mut violations, ground, role, fill_name, fg, bg, 3.8);
+                    check_min(
+                        &mut violations,
+                        ground,
+                        role,
+                        fill_name,
+                        fg,
+                        bg,
+                        floors.fill_text,
+                    );
                 }
             }
 
@@ -202,7 +218,7 @@ pub fn assert_wcag_floors(theme: &Theme) -> Result<(), WcagError> {
                 role,
                 theme.fills.pill_ink,
                 fg,
-                4.5,
+                floors.pill_ink,
             );
         }
     }
@@ -214,7 +230,7 @@ pub fn assert_wcag_floors(theme: &Theme) -> Result<(), WcagError> {
         "Fill::Added",
         theme.tones.added,
         theme.fills.added,
-        3.8,
+        floors.fill_text,
     );
     check_min(
         &mut violations,
@@ -223,15 +239,15 @@ pub fn assert_wcag_floors(theme: &Theme) -> Result<(), WcagError> {
         "Fill::Removed",
         theme.tones.removed,
         theme.fills.removed,
-        3.8,
+        floors.fill_text,
     );
 
     for syntax in Syntax::ALL {
         let fg = theme.syntax_rgb(syntax);
         let role = syntax_name(syntax);
         let (ground_floor, code_floor) = match syntax {
-            Syntax::Comment => (2.5, 2.5),
-            _ => (4.3, 3.8),
+            Syntax::Comment => (floors.comment_ground, floors.comment_code),
+            _ => (floors.ground_text, floors.fill_text),
         };
         check_min(
             &mut violations,
@@ -258,4 +274,41 @@ pub fn assert_wcag_floors(theme: &Theme) -> Result<(), WcagError> {
     } else {
         Err(WcagError { violations })
     }
+}
+
+/// Verifies the baseline contrast floors for `theme` without panicking.
+#[must_use = "contrast validation result must be checked"]
+pub fn assert_wcag_floors(theme: &Theme) -> Result<(), WcagError> {
+    check_with_floors(
+        theme,
+        Floors {
+            ground_text: 4.3,
+            fill_text: 3.8,
+            comment_ground: 2.5,
+            comment_code: 2.5,
+            faint_ground: 1.6,
+            focus_ground: 3.0,
+            pill_ink: 4.5,
+        },
+    )
+}
+
+/// Verifies strict WCAG 2.x AA contrast floors for `theme`:
+/// - `>= 4.5:1` for every text token (including `Tone::Muted`, `Tone::Done`,
+///   and `Syntax::Comment`) on `Page::ground` and on every fill it can sit on;
+/// - `>= 3.0:1` for graphical strokes (`Tone::Faint`, `Page::focus`).
+#[must_use = "WCAG AA validation result must be checked"]
+pub fn assert_wcag_aa_floors(theme: &Theme) -> Result<(), WcagError> {
+    check_with_floors(
+        theme,
+        Floors {
+            ground_text: 4.5,
+            fill_text: 4.5,
+            comment_ground: 4.5,
+            comment_code: 4.5,
+            faint_ground: 3.0,
+            focus_ground: 3.0,
+            pill_ink: 4.5,
+        },
+    )
 }

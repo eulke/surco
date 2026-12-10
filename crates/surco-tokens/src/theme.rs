@@ -1,15 +1,15 @@
 //! Extensible [`Theme`] palette definitions and layer style resolution.
 //!
 //! Built-in [`Theme::dark`] (`#15131a`) and [`Theme::light`] (`#fbfaf6`) themes
-//! satisfy every WCAG 2.x contrast floor verified by [`crate::assert_wcag_floors`].
+//! provide color, typography, spacing, radius, and motion tokens resolved by
+//! every host.
 
 use crate::color::{Ansi, Color, Ground, Layer, Rgb, Style};
-use crate::roles::{Fill, Page, Syntax, Tone};
-use crate::scale::{MotionScale, Radius, Spacing};
+use crate::roles::{ColoredFill, ColoredTone, Fill, Page, Syntax, Tone};
+use crate::scale::{MotionScale, Radius, Spacing, TypeScale};
 
 /// Resolved 24-bit colors for all non-code foreground tones.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ToneColors {
     pub strong: Rgb,
     pub muted: Rgb,
@@ -25,7 +25,6 @@ pub struct ToneColors {
 
 /// Resolved 24-bit colors for all [`Syntax`] tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SyntaxColors {
     pub keyword: Rgb,
     pub ty: Rgb,
@@ -39,7 +38,6 @@ pub struct SyntaxColors {
 
 /// Resolved 24-bit colors for all [`Fill`] backgrounds and badge pill ink.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FillColors {
     pub tint: Rgb,
     pub selection: Rgb,
@@ -49,15 +47,16 @@ pub struct FillColors {
     pub pill_ink: Rgb,
 }
 
-/// Complete, extensible Surco design theme combining palette, spacing, radii, and motion.
+/// Complete, extensible Surco design theme combining palette, typography,
+/// spacing, radii, and motion.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Theme {
     pub ground: Ground,
     pub page: Page,
     pub tones: ToneColors,
     pub syntax: SyntaxColors,
     pub fills: FillColors,
+    pub typography: TypeScale,
     pub spacing: Spacing,
     pub radius: Radius,
     pub motion: MotionScale,
@@ -71,6 +70,7 @@ const DARK_THEME: Theme = Theme {
         ink: Rgb(231, 227, 220),
         rule: Rgb(42, 39, 50),
         wash: Rgb(34, 31, 41),
+        focus: Rgb(220, 148, 234),
     },
     tones: ToneColors {
         strong: Rgb(255, 255, 255),
@@ -102,6 +102,7 @@ const DARK_THEME: Theme = Theme {
         removed: Rgb(70, 40, 43),
         pill_ink: Rgb(28, 18, 34),
     },
+    typography: TypeScale::DEFAULT,
     spacing: Spacing::DEFAULT,
     radius: Radius::DEFAULT,
     motion: MotionScale::DEFAULT,
@@ -115,6 +116,7 @@ const LIGHT_THEME: Theme = Theme {
         ink: Rgb(36, 33, 43),
         rule: Rgb(228, 224, 232),
         wash: Rgb(239, 237, 242),
+        focus: Rgb(158, 47, 155),
     },
     tones: ToneColors {
         strong: Rgb(14, 12, 18),
@@ -146,6 +148,7 @@ const LIGHT_THEME: Theme = Theme {
         removed: Rgb(246, 222, 219),
         pill_ink: Rgb(255, 255, 255),
     },
+    typography: TypeScale::DEFAULT,
     spacing: Spacing::DEFAULT,
     radius: Radius::DEFAULT,
     motion: MotionScale::DEFAULT,
@@ -181,23 +184,19 @@ impl Theme {
     }
 
     /// Returns a copy of this theme with `tone` overridden to `color`.
-    ///
-    /// [`Tone::Plain`] and [`Tone::Command`] inherit surface ink and are left unchanged.
     #[must_use]
-    pub const fn with_tone(mut self, tone: Tone, color: Rgb) -> Self {
+    pub const fn with_tone(mut self, tone: ColoredTone, color: Rgb) -> Self {
         match tone {
-            Tone::Plain | Tone::Command => {}
-            Tone::Strong => self.tones.strong = color,
-            Tone::Muted => self.tones.muted = color,
-            Tone::Faint => self.tones.faint = color,
-            Tone::Done => self.tones.done = color,
-            Tone::Failed => self.tones.failed = color,
-            Tone::Running => self.tones.running = color,
-            Tone::NeedsYou => self.tones.needs_you = color,
-            Tone::Caution => self.tones.caution = color,
-            Tone::Added => self.tones.added = color,
-            Tone::Removed => self.tones.removed = color,
-            Tone::Code(syntax) => return self.with_syntax(syntax, color),
+            ColoredTone::Strong => self.tones.strong = color,
+            ColoredTone::Muted => self.tones.muted = color,
+            ColoredTone::Faint => self.tones.faint = color,
+            ColoredTone::Done => self.tones.done = color,
+            ColoredTone::Failed => self.tones.failed = color,
+            ColoredTone::Running => self.tones.running = color,
+            ColoredTone::NeedsYou => self.tones.needs_you = color,
+            ColoredTone::Caution => self.tones.caution = color,
+            ColoredTone::Added => self.tones.added = color,
+            ColoredTone::Removed => self.tones.removed = color,
         }
         self
     }
@@ -219,17 +218,14 @@ impl Theme {
     }
 
     /// Returns a copy of this theme with `fill` overridden to `color`.
-    ///
-    /// [`Fill::Pill`] uses each span's tone color and has no standalone fill slot.
     #[must_use]
-    pub const fn with_fill(mut self, fill: Fill, color: Rgb) -> Self {
+    pub const fn with_fill(mut self, fill: ColoredFill, color: Rgb) -> Self {
         match fill {
-            Fill::Tint => self.fills.tint = color,
-            Fill::Selection => self.fills.selection = color,
-            Fill::Code => self.fills.code = color,
-            Fill::Added => self.fills.added = color,
-            Fill::Removed => self.fills.removed = color,
-            Fill::Pill => {}
+            ColoredFill::Tint => self.fills.tint = color,
+            ColoredFill::Selection => self.fills.selection = color,
+            ColoredFill::Code => self.fills.code = color,
+            ColoredFill::Added => self.fills.added = color,
+            ColoredFill::Removed => self.fills.removed = color,
         }
         self
     }
@@ -238,6 +234,13 @@ impl Theme {
     #[must_use]
     pub const fn with_pill_ink(mut self, color: Rgb) -> Self {
         self.fills.pill_ink = color;
+        self
+    }
+
+    /// Returns a copy of this theme with overridden [`TypeScale`] tokens.
+    #[must_use]
+    pub const fn with_typography(mut self, typography: TypeScale) -> Self {
+        self.typography = typography;
         self
     }
 
@@ -310,9 +313,6 @@ impl Theme {
     }
 
     /// Resolves a span [`Style`] in `layer` for `tone`, preferring `own` fill over `line` fill.
-    ///
-    /// For [`Layer::Ansi16`], returns `(bold, dim, ansi_color, bg: None)` without reading RGB
-    /// palette fields. For [`Layer::Truecolor`], resolves colors from `self`.
     #[must_use]
     pub fn style(&self, layer: Layer, tone: Tone, own: Option<Fill>, line: Option<Fill>) -> Style {
         let (bold, dim, color) = ansi_style(tone);
@@ -347,8 +347,6 @@ impl Theme {
     }
 
     /// Returns the background [`Color`] used to erase the remainder of a line carrying `line` fill.
-    ///
-    /// Returns `None` on [`Layer::Ansi16`] (which paints no fills) and for [`Fill::Pill`].
     #[must_use]
     pub fn erase(&self, layer: Layer, line: Option<Fill>) -> Option<Color> {
         match layer {
@@ -382,9 +380,9 @@ pub fn erase(layer: Layer, line: Option<Fill>) -> Option<Color> {
     }
 }
 
-/// Returns the five named [`Page`] surface colors for `ground` as [`Color`] values.
+/// Returns the six named [`Page`] surface colors for `ground` as [`Color`] values.
 #[must_use]
-pub fn page(ground: Ground) -> [(&'static str, Color); 5] {
+pub fn page(ground: Ground) -> [(&'static str, Color); 6] {
     Theme::for_ground(ground)
         .page
         .entries()

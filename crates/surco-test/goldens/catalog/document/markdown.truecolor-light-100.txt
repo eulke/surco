@@ -1,0 +1,10 @@
+  ␛[1;38;2;14;12;18mSummary␛[0m
+
+  A short paragraph with ␛[1m`inline code`␛[0m and ␛[1;38;2;14;12;18memphasis␛[0m.
+
+  - first item
+  - second item
+
+  │ Quoted guidance stays clear.
+
+␛[48;2;244;242;238m    ␛[0m␛[38;2;61;90;166;48;2;244;242;238mlet␛[0m␛[48;2;244;242;238m total = ␛[0m␛[38;2;163;87;42;48;2;244;242;238m42␛[0m␛[48;2;244;242;238m;␛[0m␛[48;2;244;242;238m␛[K␛[0m

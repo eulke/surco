@@ -1,0 +1,7 @@
+  ␛[1;38;2;14;12;18mPlan → (spec) Run␛[0m
+  ␛[1;38;2;14;12;18mRun → (artifact) Check␛[0m
+  ␛[1;38;2;14;12;18mRun → (logs) Check␛[0m
+  ␛[1;38;2;14;12;18mCheck → (retry) Run␛[0m
+  ␛[1;38;2;14;12;18mCheck → (report) Audit␛[0m
+  ␛[1;38;2;14;12;18mPipeline: Plan, Run, Check␛[0m
+  ␛[1;38;2;14;12;18mStandby: Audit␛[0m

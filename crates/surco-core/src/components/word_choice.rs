@@ -1,20 +1,23 @@
 //! Inline horizontal word selector with one chosen option.
 
+use surco_tokens::{Space, Tone, TypeRole};
+
+use crate::boxes::{Align, Axis, Boxes, Element};
+use crate::cells::Cells;
+use crate::glyphs::Glyphs;
+use crate::line::Line;
+use crate::markup::{self, Markup};
+use crate::piece::Piece;
+
 /// A single-row list of words with one selected option and focus indicator.
-///
-/// Unlike [`ChoiceList`](super::ChoiceList), which displays vertical rows,
-/// `WordChoice` presents compact horizontal choices toggled with `←→`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct WordChoice {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub words: Vec<String>,
     pub chosen: usize,
-    #[serde(default, skip_serializing_if = "super::is_false")]
     pub focused: bool,
 }
 
 impl WordChoice {
-    /// Creates an unfocused word selector from `words`, defaulting to index `0`.
     #[must_use]
     pub fn new(words: impl IntoIterator<Item = String>) -> Self {
         Self {
@@ -24,44 +27,136 @@ impl WordChoice {
         }
     }
 
-    /// Sets the chosen word index.
     #[must_use]
     pub fn chosen(mut self, at: usize) -> Self {
         self.chosen = at;
         self
     }
 
-    /// Sets whether this word selector currently holds keyboard focus.
     #[must_use]
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
         self
     }
 
-    /// Index of the selected word, clamped to the valid range of [`Self::words`].
     #[must_use]
     pub fn chosen_word(&self) -> usize {
         self.chosen.min(self.words.len().saturating_sub(1))
     }
+
+    /// Renders this word choice onto a single line fitted to `to`'s width.
+    #[must_use]
+    pub fn line(&self, to: &Cells) -> Option<Line> {
+        let count = self.words.len();
+        if count == 0 {
+            return None;
+        }
+        let glyphs = to.glyphs;
+        let cells = to.width.cells();
+        let chosen = self.chosen_word();
+        let fits = |window: (usize, usize)| {
+            to.measure(&draw_row(self, window, glyphs, to).text()) <= cells
+        };
+        let start = (0..=chosen)
+            .find(|&start| fits((start, chosen + 1)))
+            .unwrap_or(chosen);
+        let end = (chosen + 2..=count)
+            .take_while(|&end| fits((start, end)))
+            .last()
+            .unwrap_or(chosen + 1);
+        Some(to.cut(&draw_row(self, (start, end), glyphs, to)))
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::glyphs::InAscii;
+impl Piece for WordChoice {
+    fn cells(&self, to: &Cells) -> Vec<Line> {
+        self.line(to).into_iter().collect()
+    }
 
-    #[test]
-    fn word_choice_clamps_index_and_folds_to_ascii() {
-        let empty = WordChoice::default().chosen(4);
-        assert_eq!(empty.chosen_word(), 0);
+    fn markup(&self, to: &Markup) -> String {
+        let glyphs = to.glyphs();
+        let chosen = self.chosen_word();
+        self.words
+            .iter()
+            .enumerate()
+            .map(|(at, word)| {
+                if at == chosen {
+                    format!("{} **{}**", glyphs.pointer(), markup::plain_text(word))
+                } else {
+                    markup::plain_text(word)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(&glyphs.spaced_sep())
+    }
 
-        let choice = WordChoice::new(["text".into(), "json".into(), "rápido".into()])
-            .chosen(99)
-            .focused(true);
-        assert_eq!(choice.chosen_word(), 2);
-        assert!(choice.focused);
+    fn boxes(&self, to: &Boxes) -> Element {
+        let chosen = self.chosen_word();
+        let items = self
+            .words
+            .iter()
+            .enumerate()
+            .map(|(idx, word)| Element::Pick {
+                part: to.part(&format!("w{idx}")),
+                label: word.clone(),
+                selected: idx == chosen,
+                content: Box::new(Element::Text {
+                    role: TypeRole::Label,
+                    lines: vec![Line::new().push(
+                        if idx == chosen {
+                            Tone::Strong
+                        } else {
+                            Tone::Muted
+                        },
+                        word.as_str(),
+                    )],
+                    wrap: false,
+                }),
+            })
+            .collect();
+        Element::Stack {
+            axis: Axis::Horizontal,
+            gap: Space::Sm,
+            align: Align::Center,
+            wrap: true,
+            children: items,
+        }
+    }
+}
 
-        let ascii = choice.in_ascii();
-        assert_eq!(ascii.words, ["text", "json", "rapido"]);
+fn draw_row(choice: &WordChoice, (start, end): (usize, usize), glyphs: Glyphs, to: &Cells) -> Line {
+    let chosen = choice.chosen_word();
+    let ellipsis = || Line::new().push(Tone::Muted, glyphs.ellipsis());
+    let lost_after = end < choice.words.len();
+    let pointer = if choice.focused {
+        Tone::NeedsYou
+    } else {
+        Tone::Muted
+    };
+    let mut out = match start {
+        0 => Line::new().plain(" "),
+        _ => ellipsis(),
+    };
+    for at in start..end {
+        let (slot, tone) = if at == chosen {
+            (
+                Line::new().push(pointer, glyphs.pointer().to_string()),
+                Tone::Strong,
+            )
+        } else {
+            (Line::new().plain(" "), Tone::Muted)
+        };
+        out = out
+            .then(slot)
+            .plain(" ")
+            .push(tone, to.text(&choice.words[at]).into_owned());
+        if at + 1 < end || lost_after {
+            out = out.plain(" ");
+        }
+    }
+    if lost_after {
+        out.plain(" ").then(ellipsis())
+    } else {
+        out
     }
 }

@@ -193,9 +193,9 @@ fn forward(
     (route, lanes): (&crate::diagram::layer::Route, &Vec<usize>),
     glyphs: Glyphs,
 ) -> Option<()> {
-    let stroke = laid.stroke(route.link);
+    let stroke = laid.kind(route.link);
     let ends = laid.ends[route.link];
-    let first = laid.layered.layer_of(laid.chart.links[route.link].from);
+    let first = laid.layered.layer_of(laid.chart.edges[route.link].from);
     for (step, pair) in route.path.windows(2).enumerate() {
         let (from, to) = (first + step, first + step + 1);
         let place = |layer: usize, element: Element| {
@@ -243,9 +243,9 @@ fn back(
     (link, (leaving, arriving), lane): (usize, (usize, usize), usize),
     glyphs: Glyphs,
 ) -> Option<()> {
-    let stroke = laid.stroke(link);
+    let stroke = laid.kind(link);
     let ends = laid.ends[link];
-    let (from, to) = (laid.chart.links[link].from, laid.chart.links[link].to);
+    let (from, to) = (laid.chart.edges[link].from, laid.chart.edges[link].to);
     let (low, high) = (laid.layered.layer_of(from), laid.layered.layer_of(to));
     let (label_row, head_row) = frame.ends(laid, high);
     let (sx, start) = frame.leaving((laid, grid), (low, from), ends.from)?;

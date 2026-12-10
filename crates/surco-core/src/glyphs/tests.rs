@@ -3,7 +3,12 @@ use super::*;
 #[test]
 fn every_glyph_a_diagram_is_drawn_with_is_ascii_in_the_ascii_set() {
     let ways = [false, true];
-    let strokes = [Stroke::Arrow, Stroke::Open, Stroke::Dotted, Stroke::Thick];
+    let strokes = [
+        EdgeKind::Arrow,
+        EdgeKind::Open,
+        EdgeKind::Dotted,
+        EdgeKind::Thick,
+    ];
     let mut drawn = Vec::new();
     for up in ways {
         for down in ways {
@@ -219,19 +224,19 @@ fn wordmark_parameterizes_unicode_and_ascii_rows() {
 }
 
 #[test]
-fn policy_override_var_and_parse_choice_work_for_surco() {
+fn policy_override_var_and_from_str_work_for_surco() {
     assert_eq!(OVERRIDE_VAR, "SURCO_GLYPHS");
-    assert_eq!(parse_choice("unicode"), Some(Glyphs::Unicode));
-    assert_eq!(parse_choice(" UNICODE "), Some(Glyphs::Unicode));
-    assert_eq!(parse_choice("ascii"), Some(Glyphs::Ascii));
-    assert_eq!(parse_choice(" Ascii\n"), Some(Glyphs::Ascii));
-    assert_eq!(parse_choice("other"), None);
+    assert_eq!("unicode".parse::<Glyphs>(), Ok(Glyphs::Unicode));
+    assert_eq!(" UNICODE ".parse::<Glyphs>(), Ok(Glyphs::Unicode));
+    assert_eq!("ascii".parse::<Glyphs>(), Ok(Glyphs::Ascii));
+    assert_eq!(" Ascii\n".parse::<Glyphs>(), Ok(Glyphs::Ascii));
+    assert!("other".parse::<Glyphs>().is_err());
     assert_eq!(Glyphs::Unicode.to_string(), "unicode");
     assert_eq!(Glyphs::Ascii.to_string(), "ascii");
 }
 
 #[test]
-fn remaining_glyph_helpers_and_stroke_points_behave_as_expected() {
+fn remaining_glyph_helpers_and_edge_kind_points_behave_as_expected() {
     assert_eq!(Glyphs::Unicode.picked(), '◉');
     assert_eq!(Glyphs::Ascii.picked(), '+');
     assert_eq!(Glyphs::Unicode.spaced_sep(), " · ");
@@ -240,16 +245,14 @@ fn remaining_glyph_helpers_and_stroke_points_behave_as_expected() {
     assert_eq!(Glyphs::Ascii.points_at(), "-->");
     assert_eq!(Glyphs::Unicode.fault(), '^');
     assert_eq!(Glyphs::Ascii.fault(), '^');
-    assert!(Stroke::Arrow.points());
-    assert!(Stroke::Dotted.points());
-    assert!(Stroke::Thick.points());
-    assert!(!Stroke::Open.points());
-}
-
-#[cfg(feature = "clap")]
-#[test]
-fn glyphs_implements_clap_value_enum() {
-    use clap::ValueEnum;
-    assert_eq!(Glyphs::from_str("unicode", false), Ok(Glyphs::Unicode));
-    assert_eq!(Glyphs::from_str("ascii", false), Ok(Glyphs::Ascii));
+    assert_eq!(Glyphs::Unicode.head_up(), '▲');
+    assert_eq!(Glyphs::Ascii.head_up(), '^');
+    assert_eq!(Glyphs::Unicode.head_left(), '◀');
+    assert_eq!(Glyphs::Ascii.head_left(), '<');
+    assert_eq!(Glyphs::Unicode.marked_rule(), '┃');
+    assert_eq!(Glyphs::Ascii.marked_rule(), '#');
+    assert!(EdgeKind::Arrow.points());
+    assert!(EdgeKind::Dotted.points());
+    assert!(EdgeKind::Thick.points());
+    assert!(!EdgeKind::Open.points());
 }

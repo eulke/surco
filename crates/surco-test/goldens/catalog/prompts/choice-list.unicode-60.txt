@@ -1,0 +1,7 @@
+ ▸ type to filter
+
+  tokens   surco-tokens
+▸ core     surco-core
+  tty      surco-tty
+↑↓ choose · enter confirm · esc cancel
+--- answer: 1

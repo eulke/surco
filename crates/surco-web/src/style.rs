@@ -1,24 +1,34 @@
-//! Dynamic `--s-*` CSS custom-property token sheet derived from [`surco_tokens::Theme`].
+//! CSS custom-property token sheet and base stylesheet derived from
+//! [`surco_tokens::Theme`].
+//!
+//! Uses `rem` for typography and spacing so browser zoom and user font size
+//! scale every layout cleanly, paints a visible `:focus-visible` ring in the
+//! `focus` token color, honors `@media (forced-colors: active)`, and removes
+//! motion under `@media (prefers-reduced-motion: reduce)`.
 
 use std::fmt::Write;
 
 use surco_tokens::{Ground, Rgb, Theme};
 
-/// Renders the adaptive `--s-*` CSS custom-property token sheet for both
-/// light (`#fbfaf6`, default `:root`) and dark (`#15131a`, `@media (prefers-color-scheme:dark)`)
-/// built-in themes.
+/// Renders the complete stylesheet (CSS variables + component rules) for a
+/// single explicit [`Theme`].
 #[must_use]
-pub fn adaptive_token_stylesheet() -> String {
+pub fn stylesheet(theme: &Theme) -> String {
+    format!("{}\n{}", token_vars_block(theme), BASE_CSS)
+}
+
+/// Renders an adaptive stylesheet honoring `prefers-color-scheme` with Surco's
+/// built-in light and dark themes.
+#[must_use]
+pub fn adaptive_stylesheet() -> String {
     format!(
-        ":root{{color-scheme:light;{}}}\n@media (prefers-color-scheme:dark){{:root{{color-scheme:dark;{}}}}}",
+        ":root{{color-scheme:light;{}}}\n@media (prefers-color-scheme:dark){{:root{{color-scheme:dark;{}}}}}\n{BASE_CSS}",
         theme_vars(&Theme::light()),
         theme_vars(&Theme::dark()),
     )
 }
 
-/// Renders a `:root` CSS custom-property token sheet for `theme`.
-#[must_use]
-pub fn token_stylesheet(theme: &Theme) -> String {
+fn token_vars_block(theme: &Theme) -> String {
     let scheme = match theme.ground {
         Ground::Light => "light",
         Ground::Dark => "dark",
@@ -29,14 +39,15 @@ pub fn token_stylesheet(theme: &Theme) -> String {
 fn theme_vars(theme: &Theme) -> String {
     let mut out = String::new();
 
-    // Page surface tokens
+    // Page tokens
     push_rgb(&mut out, "ground", theme.page.ground);
     push_rgb(&mut out, "panel", theme.page.panel);
     push_rgb(&mut out, "ink", theme.page.ink);
     push_rgb(&mut out, "rule", theme.page.rule);
     push_rgb(&mut out, "wash", theme.page.wash);
+    push_rgb(&mut out, "focus", theme.page.focus);
 
-    // Semantic foreground tone tokens
+    // Semantic foreground tones
     push_rgb(&mut out, "strong", theme.tones.strong);
     push_rgb(&mut out, "muted", theme.tones.muted);
     push_rgb(&mut out, "faint", theme.tones.faint);
@@ -48,7 +59,7 @@ fn theme_vars(theme: &Theme) -> String {
     push_rgb(&mut out, "add-fg", theme.tones.added);
     push_rgb(&mut out, "rem-fg", theme.tones.removed);
 
-    // Background fill & pill ink tokens
+    // Background fills
     push_rgb(&mut out, "tint", theme.fills.tint);
     push_rgb(&mut out, "sel", theme.fills.selection);
     push_rgb(&mut out, "code", theme.fills.code);
@@ -56,7 +67,7 @@ fn theme_vars(theme: &Theme) -> String {
     push_rgb(&mut out, "rem-bg", theme.fills.removed);
     push_rgb(&mut out, "pill-ink", theme.fills.pill_ink);
 
-    // Syntax tokens (aligned with Surco mockups)
+    // Syntax colors
     push_rgb(&mut out, "kw", theme.syntax.keyword);
     push_rgb(&mut out, "ty", theme.syntax.ty);
     push_rgb(&mut out, "fn", theme.syntax.function);
@@ -66,23 +77,109 @@ fn theme_vars(theme: &Theme) -> String {
     push_rgb(&mut out, "at", theme.syntax.attribute);
     push_rgb(&mut out, "ma", theme.syntax.macro_name);
 
-    // Spacing tokens
-    push_px(&mut out, "space-xs", theme.spacing.xs_px);
-    push_px(&mut out, "space-sm", theme.spacing.sm_px);
-    push_px(&mut out, "space-md", theme.spacing.md_px);
-    push_px(&mut out, "space-lg", theme.spacing.lg_px);
-    push_px(&mut out, "space-xl", theme.spacing.xl_px);
-    push_px(&mut out, "space-xxl", theme.spacing.xxl_px);
+    // Unitless spacing & radius resolved against a 0.25rem host base unit (4px @ 16px root)
+    let space_base = 0.25f32;
+    push_rem(
+        &mut out,
+        "space-xs",
+        f32::from(theme.spacing.xs) * space_base,
+    );
+    push_rem(
+        &mut out,
+        "space-sm",
+        f32::from(theme.spacing.sm) * space_base,
+    );
+    push_rem(
+        &mut out,
+        "space-md",
+        f32::from(theme.spacing.md) * space_base,
+    );
+    push_rem(
+        &mut out,
+        "space-lg",
+        f32::from(theme.spacing.lg) * space_base,
+    );
+    push_rem(
+        &mut out,
+        "space-xl",
+        f32::from(theme.spacing.xl) * space_base,
+    );
+    push_rem(
+        &mut out,
+        "space-xxl",
+        f32::from(theme.spacing.xxl) * space_base,
+    );
 
-    // Radius tokens
-    push_px(&mut out, "radius-none", theme.radius.none_px);
-    push_px(&mut out, "radius-xs", theme.radius.xs_px);
-    push_px(&mut out, "radius-sm", theme.radius.sm_px);
-    push_px(&mut out, "radius-md", theme.radius.md_px);
-    push_px(&mut out, "radius-lg", theme.radius.lg_px);
-    push_px(&mut out, "radius-full", theme.radius.full_px);
+    let radius_base = space_base / 2.0;
+    push_rem(
+        &mut out,
+        "radius-none",
+        f32::from(theme.radius.none) * radius_base,
+    );
+    push_rem(
+        &mut out,
+        "radius-xs",
+        f32::from(theme.radius.xs) * radius_base,
+    );
+    push_rem(
+        &mut out,
+        "radius-sm",
+        f32::from(theme.radius.sm) * radius_base,
+    );
+    push_rem(
+        &mut out,
+        "radius-md",
+        f32::from(theme.radius.md) * radius_base,
+    );
+    push_rem(
+        &mut out,
+        "radius-lg",
+        f32::from(theme.radius.lg) * radius_base,
+    );
+    push_rem(
+        &mut out,
+        "radius-full",
+        f32::from(theme.radius.full.min(999)) * radius_base,
+    );
 
-    // Motion tokens
+    // Typography ratios in rem
+    push_rem(
+        &mut out,
+        "type-title1",
+        f32::from(theme.typography.title1.ratio_milli) / 1000.0,
+    );
+    push_rem(
+        &mut out,
+        "type-title2",
+        f32::from(theme.typography.title2.ratio_milli) / 1000.0,
+    );
+    push_rem(
+        &mut out,
+        "type-title3",
+        f32::from(theme.typography.title3.ratio_milli) / 1000.0,
+    );
+    push_rem(
+        &mut out,
+        "type-body",
+        f32::from(theme.typography.body.ratio_milli) / 1000.0,
+    );
+    push_rem(
+        &mut out,
+        "type-label",
+        f32::from(theme.typography.label.ratio_milli) / 1000.0,
+    );
+    push_rem(
+        &mut out,
+        "type-caption",
+        f32::from(theme.typography.caption.ratio_milli) / 1000.0,
+    );
+    push_rem(
+        &mut out,
+        "type-code",
+        f32::from(theme.typography.code.ratio_milli) / 1000.0,
+    );
+
+    // Motion durations
     push_ms(&mut out, "motion-instant", theme.motion.instant_ms);
     push_ms(&mut out, "motion-fast", theme.motion.fast_ms);
     push_ms(&mut out, "motion-normal", theme.motion.normal_ms);
@@ -95,10 +192,113 @@ fn push_rgb(out: &mut String, name: &str, rgb: Rgb) {
     let _ = write!(out, "--s-{name}:#{:02x}{:02x}{:02x};", rgb.0, rgb.1, rgb.2);
 }
 
-fn push_px(out: &mut String, name: &str, value: u16) {
-    let _ = write!(out, "--s-{name}:{value}px;");
+fn push_rem(out: &mut String, name: &str, value: f32) {
+    let _ = write!(out, "--s-{name}:{value:.3}rem;");
 }
 
 fn push_ms(out: &mut String, name: &str, value: u16) {
     let _ = write!(out, "--s-{name}:{value}ms;");
 }
+
+const BASE_CSS: &str = r#"*,*::before,*::after{box-sizing:border-box}
+html{font-size:100%;background:var(--s-ground);color:var(--s-ink);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;line-height:1.5}
+body{margin:0;padding:var(--s-space-lg);font-size:var(--s-type-body)}
+code,pre,.s-code,.s-art,.s-type-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:var(--s-type-code)}
+:focus-visible{outline:2px solid var(--s-focus);outline-offset:2px}
+a{color:var(--s-running);text-underline-offset:0.15em}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.s-page{display:grid;grid-template-columns:minmax(11rem,14rem) minmax(0,1fr) minmax(14rem,20rem);gap:var(--s-space-xl);max-width:86rem;margin:0 auto}
+.s-page.no-toc{grid-template-columns:minmax(0,1fr) minmax(14rem,20rem)}
+.s-page.no-aside{grid-template-columns:minmax(11rem,14rem) minmax(0,1fr)}
+.s-page.no-toc.no-aside{grid-template-columns:minmax(0,56rem);justify-content:center}
+@media (max-width:56rem){.s-page,.s-page.no-toc,.s-page.no-aside{grid-template-columns:minmax(0,1fr)}}
+.s-toc{position:sticky;top:var(--s-space-lg);align-self:start;font-size:var(--s-type-caption);display:flex;flex-direction:column;gap:var(--s-space-xs)}
+.s-toc h2{margin:0 0 var(--s-space-xs);font-size:var(--s-type-label);color:var(--s-muted);text-transform:uppercase;letter-spacing:0.04em}
+.s-toc a{color:var(--s-muted);text-decoration:none;padding:0.125rem 0}
+.s-toc a:hover{color:var(--s-strong)}
+.s-toc a.sub{padding-left:var(--s-space-md)}
+.s-stack{display:flex}
+.s-axis-v{flex-direction:column}
+.s-axis-h{flex-direction:row;align-items:center}
+.s-wrap{flex-wrap:wrap}
+.s-gap-xs{gap:var(--s-space-xs)}
+.s-gap-sm{gap:var(--s-space-sm)}
+.s-gap-md{gap:var(--s-space-md)}
+.s-gap-lg{gap:var(--s-space-lg)}
+.s-gap-xl{gap:var(--s-space-xl)}
+.s-gap-xxl{gap:var(--s-space-xxl)}
+.s-type-title1{font-size:var(--s-type-title1);font-weight:650;margin:0}
+.s-type-title2{font-size:var(--s-type-title2);font-weight:600;margin:0}
+.s-type-title3{font-size:var(--s-type-title3);font-weight:600;margin:0}
+.s-type-body{font-size:var(--s-type-body);margin:0}
+.s-type-label{font-size:var(--s-type-label);font-weight:600;margin:0}
+.s-type-caption{font-size:var(--s-type-caption);color:var(--s-muted);margin:0}
+.s-tone-plain{color:var(--s-ink)}
+.s-tone-strong{color:var(--s-strong);font-weight:600}
+.s-tone-muted{color:var(--s-muted)}
+.s-tone-faint{color:var(--s-faint)}
+.s-tone-done{color:var(--s-done)}
+.s-tone-failed{color:var(--s-failed)}
+.s-tone-running{color:var(--s-running)}
+.s-tone-needs{color:var(--s-needs)}
+.s-tone-caution{color:var(--s-caution)}
+.s-tone-added{color:var(--s-add-fg)}
+.s-tone-removed{color:var(--s-rem-fg)}
+.s-tone-command{color:var(--s-strong);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+.s-syn-keyword{color:var(--s-kw)}
+.s-syn-type{color:var(--s-ty)}
+.s-syn-function{color:var(--s-fn)}
+.s-syn-text{color:var(--s-str)}
+.s-syn-number{color:var(--s-num)}
+.s-syn-comment{color:var(--s-cmt)}
+.s-syn-attribute{color:var(--s-at)}
+.s-syn-macro{color:var(--s-ma)}
+.s-fill-tint{background:var(--s-tint)}
+.s-fill-selection{background:var(--s-sel)}
+.s-fill-code{background:var(--s-code)}
+.s-fill-added{background:var(--s-add-bg)}
+.s-fill-removed{background:var(--s-rem-bg)}
+.s-panel{background:var(--s-panel);border:1px solid var(--s-rule);border-radius:var(--s-radius-md);padding:var(--s-space-md)}
+.s-panel.s-frame-tinted{background:var(--s-tint)}
+.s-panel.s-frame-plain{background:transparent;border:none;padding:0}
+.s-rule{border:none;border-top:1px solid var(--s-rule);margin:var(--s-space-md) 0;width:100%}
+.s-table{width:100%;border-collapse:collapse;font-size:var(--s-type-body)}
+.s-table th,.s-table td{padding:var(--s-space-xs) var(--s-space-sm);border-bottom:1px solid var(--s-rule);text-align:left;vertical-align:top}
+.s-table th{color:var(--s-muted);font-weight:600;font-size:var(--s-type-caption)}
+.s-table .s-align-r{text-align:right;font-variant-numeric:tabular-nums}
+.s-facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:var(--s-space-xs) var(--s-space-md);margin:0}
+.s-facts dt{color:var(--s-muted);font-size:var(--s-type-caption)}
+.s-facts dd{margin:0}
+.s-split{display:grid;grid-template-columns:minmax(0,var(--s-split-ratio,50%)) minmax(0,1fr);gap:var(--s-space-md)}
+@media (max-width:48rem){.s-split{grid-template-columns:minmax(0,1fr)}}
+.s-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--s-grid-min,18ch)),1fr));gap:var(--s-space-md)}
+.s-fold{border:1px solid var(--s-rule);border-radius:var(--s-radius-sm);padding:var(--s-space-sm) var(--s-space-md);background:var(--s-panel)}
+.s-fold summary{cursor:pointer;font-weight:600}
+.s-btn{display:inline-flex;align-items:center;gap:var(--s-space-xs);padding:var(--s-space-xs) var(--s-space-sm);border:1px solid var(--s-rule);border-radius:var(--s-radius-sm);background:var(--s-panel);color:var(--s-ink);font:inherit;cursor:pointer}
+.s-btn kbd{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:var(--s-type-caption);color:var(--s-strong);padding:0 0.25rem;border:1px solid var(--s-rule);border-radius:var(--s-radius-xs)}
+.s-btn.s-primary{border-color:var(--s-needs);background:var(--s-tint)}
+.s-pick{padding:var(--s-space-xs) var(--s-space-sm);border-radius:var(--s-radius-xs)}
+.s-pick[aria-selected="true"]{background:var(--s-sel)}
+.s-field,.s-select,.s-toggle{display:flex;flex-direction:column;gap:var(--s-space-xs)}
+.s-toggle{flex-direction:row;align-items:center}
+.s-field input,.s-field textarea,.s-select select{font:inherit;color:var(--s-ink);background:var(--s-panel);border:1px solid var(--s-rule);border-radius:var(--s-radius-sm);padding:var(--s-space-xs) var(--s-space-sm)}
+.s-copy{display:flex;align-items:center;justify-content:space-between;gap:var(--s-space-sm);background:var(--s-code);border:1px solid var(--s-rule);border-radius:var(--s-radius-sm);padding:var(--s-space-xs) var(--s-space-sm)}
+.s-code{margin:0;border:1px solid var(--s-rule);border-radius:var(--s-radius-sm);background:var(--s-code);overflow:hidden}
+.s-code figcaption{padding:var(--s-space-xs) var(--s-space-sm);border-bottom:1px solid var(--s-rule);color:var(--s-muted);font-size:var(--s-type-caption)}
+.s-code-lines{list-style:none;margin:0;padding:var(--s-space-xs) 0;overflow-x:auto}
+.s-code-line{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:var(--s-space-sm);padding:0 var(--s-space-sm);white-space:pre}
+.s-code-line[data-marked="true"]{border-left:3px solid var(--s-needs)}
+.s-code-num{color:var(--s-muted);user-select:none;text-align:right;min-width:3ch}
+.s-code-under{grid-column:1 / -1;padding:var(--s-space-xs) var(--s-space-md);white-space:normal}
+.s-pill{display:inline-block;padding:0.1rem 0.45rem;border-radius:var(--s-radius-full);font-size:var(--s-type-caption);font-weight:600;border:1px solid var(--s-rule);background:var(--s-wash)}
+.s-status{display:inline-flex;align-items:center;gap:0.35rem}
+.s-bar,.s-strip-track{display:flex;height:0.65rem;border-radius:var(--s-radius-xs);overflow:hidden;background:var(--s-wash);gap:1px}
+.s-bar-seg{min-width:0.25rem;border:none;padding:0;cursor:pointer}
+.s-summary-strip,.s-chart{margin:0;display:flex;flex-direction:column;gap:var(--s-space-sm)}
+.s-svg{display:block;max-width:100%;height:auto}
+.s-art{margin:0;overflow-x:auto;line-height:1.15}
+.s-stream,.s-list,.s-scroll{display:flex;flex-direction:column;gap:var(--s-space-xs)}
+.s-tree{list-style:none;margin:0;padding-left:var(--s-space-md)}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.001ms !important;transition-duration:0.001ms !important;scroll-behavior:auto !important}}
+@media (forced-colors:active){:focus-visible{outline:2px solid Highlight}.s-panel,.s-btn,.s-fold,.s-code,.s-copy,.s-pill{border-color:CanvasText;background:Canvas;color:CanvasText}.s-pick[aria-selected="true"]{background:Highlight;color:HighlightText}}
+"#;

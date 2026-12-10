@@ -9,7 +9,7 @@ homepage.workspace = true
 documentation = "https://docs.rs/surco-studio"
 keywords.workspace = true
 categories.workspace = true
-description = "Interactive TUI workbench, web Storybook, Live Composer, and Golden Diff Viewer for Surco."
+description = "Interactive Surco catalog application and static site exporter."
 publish = false
 
 [[bin]]
@@ -18,18 +18,18 @@ path = "src/main.rs"
 
 [dependencies]
 surco-tokens.workspace = true
-surco-core = { workspace = true, features = ["clap"] }
+surco-core.workspace = true
+surco-catalog.workspace = true
 surco-cli = { workspace = true, features = ["clap"] }
 surco-tui.workspace = true
 surco-markdown.workspace = true
 surco-web.workspace = true
 clap = { workspace = true, features = ["color", "help", "usage", "error-context"] }
-serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 
 [dev-dependencies]
 surco-test.workspace = true
 tempfile.workspace = true
+portable-pty.workspace = true
 
 [lints]
 workspace = true

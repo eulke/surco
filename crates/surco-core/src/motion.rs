@@ -1,22 +1,15 @@
-//! Whether a live view moves, and what it shows when it does. Only what is
-//! evidence moves: a frame of a spin stands for an event that arrived, so a spin
-//! that stops says something, and no clock turns it.
+//! Whether a live view moves, and what it shows when it does.
+
+use core::fmt;
+use core::str::FromStr;
 
 use crate::glyphs::Glyphs;
 
-/// The environment variable that controls whether a live view moves: `on` or
-/// `off`, case and surrounding space ignored.
+/// The environment variable that controls whether a live view moves: `on` or `off`.
 pub const OVERRIDE_VAR: &str = "SURCO_MOTION";
 
-/// The word that keeps a view still, as a reader sets it in [`OVERRIDE_VAR`].
-const OFF: &str = "off";
-/// The word that enables motion in [`OVERRIDE_VAR`].
-const ON: &str = "on";
-
 /// Whether a live view moves.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Motion {
     /// A running mark turns as its events arrive.
     #[default]
@@ -26,54 +19,48 @@ pub enum Motion {
 }
 
 impl Motion {
-    /// The motion a reader asked for, from the value of [`OVERRIDE_VAR`]: `off`
-    /// keeps it still, and anything else, or nothing, moves.
-    #[must_use]
-    pub fn of(asked: Option<&str>) -> Self {
-        from_env_value(asked)
-    }
+    /// All canonical choices accepted by [`FromStr`].
+    pub const ALL: [(&'static str, Self); 2] = [("on", Self::Moves), ("off", Self::Still)];
+}
 
-    /// Parses an explicit motion setting (`"on"` or `"off"`, ignoring case and surrounding space).
-    #[must_use]
-    pub fn parse_choice(value: &str) -> Option<Self> {
-        parse_choice(value)
-    }
-
-    /// Resolves motion from an optional environment variable value: `"off"` keeps it still,
-    /// and anything else or `None` moves.
-    #[must_use]
-    pub fn from_env_value(asked: Option<&str>) -> Self {
-        from_env_value(asked)
+impl fmt::Display for Motion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Moves => f.write_str("on"),
+            Self::Still => f.write_str("off"),
+        }
     }
 }
 
-/// Parses an explicit motion choice (`"on"` or `"off"`, case and surrounding space ignored).
-#[must_use]
-pub fn parse_choice(value: &str) -> Option<Motion> {
-    let trimmed = value.trim();
-    if trimmed.eq_ignore_ascii_case(OFF) {
-        Some(Motion::Still)
-    } else if trimmed.eq_ignore_ascii_case(ON) {
-        Some(Motion::Moves)
-    } else {
-        None
+/// Error returned when parsing a [`Motion`] value fails.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseMotionError(pub String);
+
+impl fmt::Display for ParseMotionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unknown motion value `{}` (expected `on` or `off`)",
+            self.0
+        )
     }
 }
 
-/// Resolves motion from an optional [`OVERRIDE_VAR`] value: `off` keeps it still,
-/// and anything else or `None` moves.
-#[must_use]
-pub fn from_env_value(asked: Option<&str>) -> Motion {
-    match asked.map(str::trim) {
-        Some(value) if value.eq_ignore_ascii_case(OFF) => Motion::Still,
-        _ => Motion::Moves,
-    }
-}
+impl std::error::Error for ParseMotionError {}
 
-/// Resolves motion from an optional [`OVERRIDE_VAR`] value (alias of [`from_env_value`]).
-#[must_use]
-pub fn of(asked: Option<&str>) -> Motion {
-    from_env_value(asked)
+impl FromStr for Motion {
+    type Err = ParseMotionError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let trimmed = value.trim();
+        if trimmed.eq_ignore_ascii_case("off") {
+            Ok(Self::Still)
+        } else if trimmed.eq_ignore_ascii_case("on") {
+            Ok(Self::Moves)
+        } else {
+            Err(ParseMotionError(value.to_string()))
+        }
+    }
 }
 
 /// The frame `events` events bring a spin to.
@@ -89,26 +76,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_off_keeps_a_view_still() {
+    fn parses_on_and_off() {
         assert_eq!(OVERRIDE_VAR, "SURCO_MOTION");
         assert_eq!(Motion::default(), Motion::Moves);
-        assert_eq!(Motion::of(None), Motion::Moves);
-        assert_eq!(Motion::of(Some("on")), Motion::Moves);
-        assert_eq!(Motion::of(Some("")), Motion::Moves);
-        assert_eq!(Motion::of(Some("off")), Motion::Still);
-        assert_eq!(Motion::of(Some(" OFF ")), Motion::Still);
-        assert_eq!(of(Some("off")), Motion::Still);
-        assert_eq!(from_env_value(Some("on")), Motion::Moves);
-    }
-
-    #[test]
-    fn parse_choice_recognizes_on_and_off_only() {
-        assert_eq!(parse_choice("on"), Some(Motion::Moves));
-        assert_eq!(parse_choice(" ON "), Some(Motion::Moves));
-        assert_eq!(parse_choice("off"), Some(Motion::Still));
-        assert_eq!(parse_choice(" Off "), Some(Motion::Still));
-        assert_eq!(parse_choice("maybe"), None);
-        assert_eq!(Motion::parse_choice("off"), Some(Motion::Still));
+        assert_eq!("on".parse::<Motion>(), Ok(Motion::Moves));
+        assert_eq!(" ON ".parse::<Motion>(), Ok(Motion::Moves));
+        assert_eq!("off".parse::<Motion>(), Ok(Motion::Still));
+        assert_eq!(" Off ".parse::<Motion>(), Ok(Motion::Still));
+        assert!("maybe".parse::<Motion>().is_err());
     }
 
     #[test]

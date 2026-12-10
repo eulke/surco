@@ -1,0 +1,3 @@
+Stack(axis=Horizontal, gap=Sm, align=Center, wrap=false)
+  Bar("4 checks", segments=4)
+  Text(role=Caption, wrap=false, "4 checks")

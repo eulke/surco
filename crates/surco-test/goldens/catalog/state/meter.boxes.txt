@@ -1,0 +1,5 @@
+Stack(axis=Horizontal, gap=Sm, align=Center, wrap=true)
+  Text(role=Caption, wrap=false, "6/9 checks")
+  Spark("6/9 checks", points=6, tone=Running)
+  Text(role=Caption, wrap=false, "12s run")
+  Text(role=Caption, wrap=false, "3s wait")

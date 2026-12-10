@@ -1,0 +1,5 @@
+  ┌────────┐       ␛[1m┌─────────┐␛[0m   ┌──────┐
+  │ ✓ Plan │── ok ▶␛[1m│ ● Build │␛[0m──▶│ Ship │
+  └────────┘       ␛[1m└─────────┘␛[0m   └──────┘
+  ␛[36mconnecting build →␛[0m
+  ␛[31m✗ fault (ship): ␛[0mmissing release sign-off
