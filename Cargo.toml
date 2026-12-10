@@ -58,7 +58,7 @@ clap = { version = "4", default-features = false, features = ["derive", "std"] }
 rustix = { version = "1", default-features = false, features = ["std", "event", "fs", "pipe", "process", "stdio", "termios"] }
 signal-hook = "0.3"
 crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "events", "windows"] }
-ratatui = { version = "0.30", default-features = false, features = ["layout-cache"] }
+ratatui = { version = "0.30", default-features = false, features = ["std"] }
 portable-pty = "0.9"
 tempfile = "3"
 vt100 = "0.18"

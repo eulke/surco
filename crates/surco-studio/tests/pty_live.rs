@@ -47,37 +47,77 @@ fn surco_binary_runs_in_real_pty_handles_keys_and_exits_cleanly() {
     });
 
     let mut captured = Vec::new();
-    let drain_for = |dur: Duration, acc: &mut Vec<u8>| {
-        let deadline = Instant::now() + dur;
-        while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+    let wait_until = |needle: &str, timeout: Duration, acc: &mut Vec<u8>| -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if String::from_utf8_lossy(acc).contains(needle) {
+                return true;
+            }
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
             match rx.recv_timeout(rem) {
                 Ok(chunk) => acc.extend_from_slice(&chunk),
-                Err(_) => break,
+                Err(_) => return String::from_utf8_lossy(acc).contains(needle),
             }
         }
     };
 
-    // Wait for initial frame before any input.
-    drain_for(Duration::from_millis(250), &mut captured);
+    // Wait until the process has entered the alternate screen and drawn its first frame
+    // before sending any keystrokes (prevents TCSAFLUSH from discarding early input).
+    assert!(
+        wait_until("\x1b[?1049h", Duration::from_secs(5), &mut captured),
+        "timed out waiting for alternate screen entry"
+    );
+    assert!(
+        wait_until("Surco Studio", Duration::from_secs(5), &mut captured),
+        "timed out waiting for initial Studio frame"
+    );
 
-    // Send Tab (next family), '?' (open help), Esc (close help), 'q' (quit).
+    // Send Tab (next family), then '?' (open help overlay).
     writer.write_all(b"\t?").expect("write tab+help");
     writer.flush().expect("flush");
-    drain_for(Duration::from_millis(150), &mut captured);
+    assert!(
+        wait_until("Surco Studio Help", Duration::from_secs(5), &mut captured),
+        "timed out waiting for help overlay to render in real PTY"
+    );
 
+    // Send Esc (close help), pause past the 20ms lone-ESC grace window, then 'q' (quit).
     writer.write_all(b"\x1b").expect("write esc");
     writer.flush().expect("flush");
-    drain_for(Duration::from_millis(150), &mut captured);
+    thread::sleep(Duration::from_millis(80));
 
     writer.write_all(b"q").expect("write q");
     writer.flush().expect("flush");
 
-    let status = child.wait().expect("wait child");
+    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    let status = loop {
+        while let Ok(chunk) = rx.try_recv() {
+            captured.extend_from_slice(&chunk);
+        }
+        if let Some(status) = child.try_wait().expect("poll child") {
+            break status;
+        }
+        if Instant::now() >= exit_deadline {
+            let _ = child.kill();
+            panic!(
+                "timed out waiting for surco to exit cleanly; captured tail: {:?}",
+                String::from_utf8_lossy(&captured)
+            );
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
     assert!(status.success(), "surco exited non-zero: {status:?}");
 
     drop(writer);
     drop(pair.master);
-    drain_for(Duration::from_millis(200), &mut captured);
+    let drain_deadline = Instant::now() + Duration::from_millis(300);
+    while let Some(rem) = drain_deadline.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(rem) {
+            Ok(chunk) => captured.extend_from_slice(&chunk),
+            Err(_) => break,
+        }
+    }
     let _ = reader_thread.join();
 
     let text = String::from_utf8_lossy(&captured);
