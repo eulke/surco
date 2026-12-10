@@ -87,7 +87,8 @@ jobs:
 
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
-          arguments: --manifest-path crates/surco-desktop/Cargo.toml --config crates/surco-desktop/deny.toml --locked
+          manifest-path: crates/surco-desktop/Cargo.toml
+          arguments: --locked
           command: check
 
   test:

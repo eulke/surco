@@ -63,7 +63,7 @@ pub fn build_bundle(config: &WebBuild) -> Result<WebBuildReport, String> {
         .map_err(|e| format!("write surco.css: {e}"))?;
 
     let boot_js = format!(
-        "import init from './pkg/{stem}.js';\ninit().catch(err => {{ const r = document.getElementById('surco-root'); if (r) r.textContent = String(err); }});\n",
+        "import init from './pkg/{stem}.js';\ninit({{ module_or_path: new URL('./pkg/{stem}_bg.wasm', import.meta.url) }}).catch(err => {{ const r = document.getElementById('surco-root'); if (r) r.textContent = String(err); }});\n",
         stem = config.module_stem
     );
     fs::write(config.out_dir.join("boot.js"), boot_js)

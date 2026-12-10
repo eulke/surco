@@ -31,12 +31,15 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
     driver.goto(&server.url()).expect("navigate to studio");
 
     // Wait for WASM mount and Posture::Web chrome bar to render.
-    driver
-        .wait_for(
-            "document.querySelector('[data-part=\"chrome-bar\"]') !== null",
-            Duration::from_secs(15),
-        )
-        .expect("studio chrome rendered");
+    if let Err(err) = driver.wait_for(
+        "document.querySelector('[data-part=\"chrome-bar\"]') !== null",
+        Duration::from_secs(15),
+    ) {
+        let diag = driver
+            .eval("return document.body ? document.body.innerText.slice(0, 500) : '<no body>';")
+            .unwrap_or_default();
+        panic!("studio chrome rendered: {err} (body={diag})");
+    }
 
     // Walk families with Tab and ArrowDown, open Drawer ('i') and close with Escape,
     // open Popover ('o') and close with Escape, trigger Ask::Notify ('n'),
