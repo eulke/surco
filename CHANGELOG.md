@@ -2,6 +2,30 @@
 
 All notable changes to Surco are documented in this file. Tags never move; before `1.0.0`, breaking changes are listed first in each release section.
 
+## [0.2.0] - 2026-12-10
+
+### Breaking Changes
+- **Open `Piece` and `LaysRegion` traits (`surco-core`)**: Replaced the closed `Block` enum with open `Piece` (`cells`, `markup`, `boxes`) and `LaysRegion` traits composed in `Doc` and `Screen`, and removed the `clap` feature from `surco-core`.
+- **Unified `App` / `Turns` contract (`surco-core`, `surco-tui`)**: Moved `App` (`update(&mut self, Input<News>) -> Step<Effect>`, `view(&self, &View) -> Screen`), `Turns`, `Mailbox`, `View.beside`, `Posture`, and typed `Stroke` into `surco-core`; `surco_tui::run` now takes `(app, performer, Config)`.
+- **Single-device terminal I/O (`surco-tty`, `surco-cli`)**: Replaced `CrosstermHost` and ad-hoc ANSI emitters with `surco-tty` and inline `surco_cli::hold` / `hold_scripted` prompt hosts.
+- **Document & HTML renderers (`surco-markdown`, `surco-web`)**: Replaced `Markdown` / `Html` wrapper types with `surco_markdown::{page, page_screen, description, chat}` and `surco_web::{Page, render_element, render_screen, mount}`.
+- **WCAG AA palette tuning (`surco-tokens`)**: Adjusted dark and light token ramps to meet WCAG AA contrast floors across both grounds.
+
+### Added
+- feat(hosts): browser WASM host, GPUI desktop host, and WebDriver driver
+- feat(tokens): meet WCAG AA contrast floors across dark and light palettes
+- feat(workspace): open piece model, unified surco-tty, catalog, and guards
+
+### Fixed
+- fix(web): cache document title updates and drive real WebDriver activation in live browser test
+- fix(ci): warm up Safari frame benchmark and run Linux Xvfb desktop still under dbus-run-session
+- fix(web): pass explicit WASM module URL in boot.js and fix desktop cargo-deny manifest-path
+- fix(tui): use ratatui std feature without critical-section and harden PTY test
+
+### Changed
+- test(studio): answer ConPTY ESC[6n cursor-position query in live PTY test
+- test(studio): synchronize live PTY test on rendered content for Windows ConPTY
+
 ## [0.1.1] - 2026-12-05
 
 ### Fixed
