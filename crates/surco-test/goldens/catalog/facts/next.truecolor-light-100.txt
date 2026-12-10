@@ -1,5 +1,5 @@
-␛[38;2;123;117;111mnext␛[0m
-  ␛[1;38;2;14;12;18mcargo test --workspace␛[0m   ␛[38;2;123;117;111mrun full workspace test suite␛[0m
+␛[38;2;112;106;101mnext␛[0m
+  ␛[1;38;2;14;12;18mcargo test --workspace␛[0m   ␛[38;2;112;106;101mrun full workspace test suite␛[0m
 
-␛[38;2;123;117;111mcargo fmt --all -- --check␛[0m
-␛[38;2;123;117;111mcargo clippy --workspace --all-targets -- -D warnings␛[0m
+␛[38;2;112;106;101mcargo fmt --all -- --check␛[0m
+␛[38;2;112;106;101mcargo clippy --workspace --all-targets -- -D warnings␛[0m

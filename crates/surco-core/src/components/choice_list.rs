@@ -258,7 +258,7 @@ pub(crate) fn filter_row(filter: Option<&str>, to: &Cells, room: usize) -> Line 
     let opening = filter_opening(to.glyphs);
     let line = match filter {
         Some(typed) => opening.push(Tone::Strong, to.text(typed).into_owned()),
-        None => opening.push(Tone::Faint, words::FILTER_HINT),
+        None => opening.push(Tone::Muted, words::FILTER_HINT),
     };
     to.cut_to(&line, room)
 }

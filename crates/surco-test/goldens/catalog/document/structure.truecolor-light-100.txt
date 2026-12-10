@@ -1,15 +1,15 @@
 ␛[1;38;2;14;12;18mRelease Guide␛[0m: 0.2.0
 
-␛[38;2;123;117;111mOverview␛[0m
+␛[38;2;112;106;101mOverview␛[0m
   Every piece renders across terminal cells, Markdown, and semantic boxes.
 
-  ␛[38;2;123;117;111mKeep each piece deterministic and pure.␛[0m
+  ␛[38;2;112;106;101mKeep each piece deterministic and pure.␛[0m
 
-  ␛[38;2;45;134;73m✓␛[0m All checks verified
+  ␛[38;2;41;122;67m✓␛[0m All checks verified
 
   ␛[1;38;2;14;12;18mDetails␛[0m
   line one
-  ␛[38;2;123;117;111mline two␛[0m
+  ␛[38;2;112;106;101mline two␛[0m
   row alpha
   row beta
 

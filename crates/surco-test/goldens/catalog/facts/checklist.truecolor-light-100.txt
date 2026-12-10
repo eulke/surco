@@ -1,6 +1,6 @@
-  ␛[38;2;45;134;73m✓␛[0m ␛[1;38;2;14;12;18mfmt␛[0m     clean
-  ␛[38;2;45;134;73m✓␛[0m ␛[1;38;2;14;12;18mclippy␛[0m  zero warnings
-  ␛[38;2;194;65;47m✗␛[0m ␛[1;38;2;14;12;18mtest␛[0m    1 assertion failed
-    ␛[38;2;123;117;111mso␛[0m      verify golden output
-    ␛[38;2;123;117;111mfix␛[0m     cargo test --workspace
-  ␛[38;2;123;117;111m◌␛[0m ␛[1;38;2;14;12;18mdeny␛[0m    skipped offline
+  ␛[38;2;41;122;67m✓␛[0m ␛[1;38;2;14;12;18mfmt␛[0m     clean
+  ␛[38;2;41;122;67m✓␛[0m ␛[1;38;2;14;12;18mclippy␛[0m  zero warnings
+  ␛[38;2;190;64;46m✗␛[0m ␛[1;38;2;14;12;18mtest␛[0m    1 assertion failed
+    ␛[38;2;112;106;101mso␛[0m      verify golden output
+    ␛[38;2;112;106;101mfix␛[0m     cargo test --workspace
+  ␛[38;2;112;106;101m◌␛[0m ␛[1;38;2;14;12;18mdeny␛[0m    skipped offline

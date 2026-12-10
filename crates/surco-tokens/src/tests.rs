@@ -14,8 +14,8 @@ fn dark_palette_matches_baseline_rgb_values() {
     assert_eq!(dark.tone_rgb(Tone::Plain), None);
     assert_eq!(dark.tone_rgb(Tone::Command), None);
     assert_eq!(dark.tone_rgb(Tone::Strong), Some(Rgb(255, 255, 255)));
-    assert_eq!(dark.tone_rgb(Tone::Muted), Some(Rgb(142, 136, 127)));
-    assert_eq!(dark.tone_rgb(Tone::Faint), Some(Rgb(75, 70, 80)));
+    assert_eq!(dark.tone_rgb(Tone::Muted), Some(Rgb(148, 143, 134)));
+    assert_eq!(dark.tone_rgb(Tone::Faint), Some(Rgb(101, 96, 105)));
     assert_eq!(dark.tone_rgb(Tone::Done), Some(Rgb(143, 206, 155)));
     assert_eq!(dark.tone_rgb(Tone::Failed), Some(Rgb(238, 139, 121)));
     assert_eq!(dark.tone_rgb(Tone::Running), Some(Rgb(121, 198, 220)));
@@ -29,7 +29,7 @@ fn dark_palette_matches_baseline_rgb_values() {
     assert_eq!(dark.syntax_rgb(Syntax::Function), Rgb(159, 212, 202));
     assert_eq!(dark.syntax_rgb(Syntax::Text), Rgb(201, 183, 148));
     assert_eq!(dark.syntax_rgb(Syntax::Number), Rgb(220, 163, 127));
-    assert_eq!(dark.syntax_rgb(Syntax::Comment), Rgb(111, 106, 115));
+    assert_eq!(dark.syntax_rgb(Syntax::Comment), Rgb(132, 128, 135));
     assert_eq!(dark.syntax_rgb(Syntax::Attribute), Rgb(163, 167, 179));
     assert_eq!(dark.syntax_rgb(Syntax::Macro), Rgb(185, 198, 219));
 
@@ -56,22 +56,22 @@ fn light_palette_matches_baseline_rgb_values() {
     assert_eq!(light.tone_rgb(Tone::Plain), None);
     assert_eq!(light.tone_rgb(Tone::Command), None);
     assert_eq!(light.tone_rgb(Tone::Strong), Some(Rgb(14, 12, 18)));
-    assert_eq!(light.tone_rgb(Tone::Muted), Some(Rgb(123, 117, 111)));
-    assert_eq!(light.tone_rgb(Tone::Faint), Some(Rgb(200, 194, 187)));
-    assert_eq!(light.tone_rgb(Tone::Done), Some(Rgb(45, 134, 73)));
-    assert_eq!(light.tone_rgb(Tone::Failed), Some(Rgb(194, 65, 47)));
-    assert_eq!(light.tone_rgb(Tone::Running), Some(Rgb(29, 124, 151)));
+    assert_eq!(light.tone_rgb(Tone::Muted), Some(Rgb(112, 106, 101)));
+    assert_eq!(light.tone_rgb(Tone::Faint), Some(Rgb(149, 145, 139)));
+    assert_eq!(light.tone_rgb(Tone::Done), Some(Rgb(41, 122, 67)));
+    assert_eq!(light.tone_rgb(Tone::Failed), Some(Rgb(190, 64, 46)));
+    assert_eq!(light.tone_rgb(Tone::Running), Some(Rgb(27, 116, 142)));
     assert_eq!(light.tone_rgb(Tone::NeedsYou), Some(Rgb(158, 47, 155)));
-    assert_eq!(light.tone_rgb(Tone::Caution), Some(Rgb(148, 101, 0)));
-    assert_eq!(light.tone_rgb(Tone::Added), Some(Rgb(45, 134, 73)));
-    assert_eq!(light.tone_rgb(Tone::Removed), Some(Rgb(194, 65, 47)));
+    assert_eq!(light.tone_rgb(Tone::Caution), Some(Rgb(144, 99, 0)));
+    assert_eq!(light.tone_rgb(Tone::Added), Some(Rgb(41, 121, 66)));
+    assert_eq!(light.tone_rgb(Tone::Removed), Some(Rgb(180, 60, 44)));
 
     assert_eq!(light.syntax_rgb(Syntax::Keyword), Rgb(61, 90, 166));
     assert_eq!(light.syntax_rgb(Syntax::Type), Rgb(138, 89, 17));
     assert_eq!(light.syntax_rgb(Syntax::Function), Rgb(29, 120, 106));
     assert_eq!(light.syntax_rgb(Syntax::Text), Rgb(118, 102, 58));
     assert_eq!(light.syntax_rgb(Syntax::Number), Rgb(163, 87, 42));
-    assert_eq!(light.syntax_rgb(Syntax::Comment), Rgb(155, 150, 143));
+    assert_eq!(light.syntax_rgb(Syntax::Comment), Rgb(114, 110, 105));
     assert_eq!(light.syntax_rgb(Syntax::Attribute), Rgb(61, 90, 166));
     assert_eq!(light.syntax_rgb(Syntax::Macro), Rgb(29, 120, 106));
 
@@ -289,7 +289,7 @@ fn style_erase_page_and_ansi_resolution() {
         Style {
             bold: false,
             dim: false,
-            fg: Some(Color::Rgb(45, 134, 73)),
+            fg: Some(Color::Rgb(41, 122, 67)),
             bg: Some(Color::Rgb(246, 233, 243)),
         }
     );

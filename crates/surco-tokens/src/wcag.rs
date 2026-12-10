@@ -276,21 +276,10 @@ fn check_with_floors(theme: &Theme, floors: Floors) -> Result<(), WcagError> {
     }
 }
 
-/// Verifies the baseline contrast floors for `theme` without panicking.
+/// Verifies WCAG 2.x AA contrast floors for `theme` without panicking.
 #[must_use = "contrast validation result must be checked"]
 pub fn assert_wcag_floors(theme: &Theme) -> Result<(), WcagError> {
-    check_with_floors(
-        theme,
-        Floors {
-            ground_text: 4.3,
-            fill_text: 3.8,
-            comment_ground: 2.5,
-            comment_code: 2.5,
-            faint_ground: 1.6,
-            focus_ground: 3.0,
-            pill_ink: 4.5,
-        },
-    )
+    assert_wcag_aa_floors(theme)
 }
 
 /// Verifies strict WCAG 2.x AA contrast floors for `theme`:

@@ -1,4 +1,4 @@
-␛[38;2;142;136;127m  Crate         Role                                 Tests␛[0m
+␛[38;2;148;143;134m  Crate         Role                                 Tests␛[0m
   surco-tokens  Design tokens and WCAG floors           13
   surco-core    Pieces, layout, prompts, diagrams      248
   surco-tty     Unified terminal device and painter     10

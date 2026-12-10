@@ -92,7 +92,7 @@ pub(crate) fn draw_typed_box(
     let cursor = SIDE + to.measure(&before);
     let words = match (placeholder, typed.is_empty()) {
         (Some(placeholder), true) => to.cut_to(
-            &Line::new().push(Tone::Faint, to.text(placeholder).into_owned()),
+            &Line::new().push(Tone::Muted, to.text(placeholder).into_owned()),
             inside,
         ),
         _ => Line::new().push(Tone::Strong, format!("{before}{after}")),
