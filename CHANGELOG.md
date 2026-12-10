@@ -2,6 +2,14 @@
 
 All notable changes to Surco are documented in this file. Tags never move; before `1.0.0`, breaking changes are listed first in each release section.
 
+## [0.2.1] - 2026-12-10
+
+### Fixed
+- fix(docs): remove wasm-only intra-doc link in surco-studio-web
+
+### Changed
+- chore(toolchain): unify workspace and CI on Rust 1.100.1 (MSRV 1.100)
+
 ## [0.2.0] - 2026-12-10
 
 ### Breaking Changes
