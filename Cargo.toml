@@ -11,6 +11,7 @@ members = [
     "crates/surco-catalog",
     "crates/surco-test",
     "crates/surco-studio",
+    "crates/surco-studio-web",
     "xtask",
 ]
 default-members = [
@@ -26,6 +27,7 @@ default-members = [
     "crates/surco-studio",
     "xtask",
 ]
+exclude = ["crates/surco-desktop"]
 
 [workspace.package]
 version = "0.2.0"
@@ -59,6 +61,12 @@ rustix = { version = "1", default-features = false, features = ["std", "event", 
 signal-hook = "0.3"
 crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "events", "windows"] }
 ratatui = { version = "0.30", default-features = false, features = ["std"] }
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "0.4"
+wasm-bindgen-cli-support = "=0.2.130"
+js-sys = "0.3"
+web-sys = "0.3"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 portable-pty = "0.9"
 tempfile = "3"
 vt100 = "0.18"
@@ -77,6 +85,11 @@ lto = "fat"
 codegen-units = 1
 strip = true
 panic = "abort"
+
+[profile.small]
+inherits = "release"
+opt-level = "z"
+strip = "debuginfo"
 
 [profile.dev]
 debug = "line-tables-only"

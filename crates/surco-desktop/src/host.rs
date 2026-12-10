@@ -1,0 +1,1981 @@
+//! GPUI desktop host entity driving any [`surco_core::App`] over [`Turns`].
+//!
+//! Translates Surco's unitless [`Element`] box tree into GPUI elements with
+//! AccessKit roles and labels, manages `PartId`-keyed persistent state (scroll,
+//! folds, split divider ratios, canvas pan/zoom/port-drag, field IME composing
+//! range, overlay focus restoration), tracks in-app navigation history
+//! (`Cmd+[` / `Cmd+]`), and records the last 1,000 frame durations.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use accesskit::Role as AkRole;
+use gpui::{
+    AnyElement, App as GpuiApp, BorderStyle, Bounds, ClipboardItem, ContentMask, Context,
+    ElementInputHandler, EntityInputHandler, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, ScrollEvent,
+    SharedString, TextRun, UTF16Selection, Window as GpuiWindow, WindowBounds, WindowOptions,
+    canvas, div, point, prelude::*, px, quad, size, uniform_list,
+};
+use surco_core::boxes::{
+    Axis, Boxes, Element, GroupRole, PanelFrame, PlacedBox, PlacedDrawing, TreeBranch,
+};
+use surco_core::canvas::CanvasInput;
+use surco_core::components::{OverlayBoxes, OverlayKind};
+use surco_core::glyphs::Glyphs;
+use surco_core::line::Line;
+use surco_core::prompt::Selection;
+use surco_core::{
+    App, Ask, Chosen, Closing, Dropped, Input, Mailbox, Motion, NotifyAction, PartId, Performs,
+    Posture, Route, Tick, Timestamp, Turns, View,
+};
+use surco_tokens::{Space, Theme, Tone, TypeRole};
+
+use crate::paint::{
+    BODY_PX, fill_color, hsla, map_keystroke, role_px, space_px, tone_color, utf8_to_utf16,
+    utf16_to_utf8,
+};
+use crate::window::{FrameStats, TrayAction, Window};
+
+const FRAME_RING_CAP: usize = 1000;
+const CANVAS_SCALE: f32 = 9.0;
+const MAX_VIRTUAL_ROWS: usize = 120;
+
+/// Canvas viewport + live local port-drag state kept under a `PartId`.
+#[derive(Debug, Clone)]
+pub struct CanvasState {
+    pub pan_x: f32,
+    pub pan_y: f32,
+    pub zoom: f32,
+    pub hovered: Option<String>,
+    pub port_drag_from: Option<(String, f32, f32, f32, f32)>,
+    pub bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pub last_drawing: Rc<RefCell<Option<PlacedDrawing>>>,
+    pan_last: Option<Point<Pixels>>,
+}
+
+impl Default for CanvasState {
+    fn default() -> Self {
+        Self {
+            pan_x: 16.0,
+            pan_y: 16.0,
+            zoom: 1.0,
+            hovered: None,
+            port_drag_from: None,
+            bounds: Rc::default(),
+            last_drawing: Rc::default(),
+            pan_last: None,
+        }
+    }
+}
+
+impl CanvasState {
+    /// Converts a window point into chart coordinates.
+    #[must_use]
+    pub fn to_chart(&self, pos: Point<Pixels>) -> Option<(f32, f32)> {
+        let b = self.bounds.get()?;
+        let lx = f32::from(pos.x - b.origin.x);
+        let ly = f32::from(pos.y - b.origin.y);
+        Some(((lx - self.pan_x) / self.zoom, (ly - self.pan_y) / self.zoom))
+    }
+
+    /// Hit-tests the placed chart boxes at `pos`.
+    #[must_use]
+    pub fn hit_box(&self, pos: Point<Pixels>) -> Option<String> {
+        let (cx, cy) = self.to_chart(pos)?;
+        let drawing = self.last_drawing.borrow();
+        let d = drawing.as_ref()?;
+        for bx in d.boxes.iter().rev() {
+            let x = bx.x * CANVAS_SCALE;
+            let y = bx.y * CANVAS_SCALE;
+            let w = (bx.width * CANVAS_SCALE).max(48.0);
+            let h = (bx.height * CANVAS_SCALE).max(26.0);
+            if cx >= x && cx <= x + w && cy >= y && cy <= y + h {
+                return Some(bx.id.clone());
+            }
+        }
+        None
+    }
+
+    /// Hit-tests a node output connection port at `pos`.
+    #[must_use]
+    pub fn hit_port(&self, pos: Point<Pixels>) -> Option<(String, f32, f32)> {
+        let (cx, cy) = self.to_chart(pos)?;
+        let drawing = self.last_drawing.borrow();
+        let d = drawing.as_ref()?;
+        for bx in d.boxes.iter().filter(|b| !b.group) {
+            let px_x = bx.x * CANVAS_SCALE + (bx.width * CANVAS_SCALE).max(48.0);
+            let px_y = bx.y * CANVAS_SCALE + (bx.height * CANVAS_SCALE).max(26.0) * 0.5;
+            let dx = cx - px_x;
+            let dy = cy - px_y;
+            if dx * dx + dy * dy <= 100.0 {
+                return Some((bx.id.clone(), px_x, px_y));
+            }
+        }
+        None
+    }
+
+    /// Returns window bounds of box `id` for test hit-testing.
+    #[must_use]
+    pub fn box_bounds(&self, id: &str) -> Option<Bounds<Pixels>> {
+        let b = self.bounds.get()?;
+        let drawing = self.last_drawing.borrow();
+        let bx = drawing.as_ref()?.boxes.iter().find(|n| n.id == id)?;
+        let x = bx.x * CANVAS_SCALE * self.zoom + self.pan_x;
+        let y = bx.y * CANVAS_SCALE * self.zoom + self.pan_y;
+        let w = (bx.width * CANVAS_SCALE).max(48.0) * self.zoom;
+        let h = (bx.height * CANVAS_SCALE).max(26.0) * self.zoom;
+        Some(Bounds::new(
+            point(b.origin.x + px(x), b.origin.y + px(y)),
+            size(px(w), px(h)),
+        ))
+    }
+
+    /// Returns window center of box `id`'s output port for test port-drag.
+    #[must_use]
+    pub fn port_center(&self, id: &str) -> Option<Point<Pixels>> {
+        let r = self.box_bounds(id)?;
+        Some(point(
+            r.origin.x + r.size.width,
+            r.origin.y + r.size.height * 0.5,
+        ))
+    }
+}
+
+/// Active GPUI host entity wrapping [`Turns<A, P>`].
+pub struct DesktopHost<A: App, P: Performs<A>> {
+    pub turns: Turns<A, P>,
+    pub focus: FocusHandle,
+    pub theme: Theme,
+    pub dark: Theme,
+    pub light: Theme,
+    started_at: Instant,
+    boxes_ctx: Boxes,
+    /// Persistent `PartId`-scoped state across redraws and live `News`.
+    pub split_ratios: HashMap<String, u8>,
+    pub fold_open: HashMap<String, bool>,
+    pub scroll_offsets: HashMap<String, usize>,
+    pub canvases: HashMap<String, CanvasState>,
+    /// Active text field tracked for `EntityInputHandler` / IME composition.
+    pub active_field: Option<String>,
+    pub field_values: HashMap<String, String>,
+    pub field_selections: HashMap<String, Selection>,
+    pub composing_range: Option<Range<usize>>,
+    /// In-app navigation history (`Ask::Navigate` + `Cmd+[`/`Cmd+]`).
+    pub history: Vec<Route>,
+    pub history_index: usize,
+    /// Active notification banner from `Ask::Notify`.
+    pub notification: Option<(String, String, Option<NotifyAction>)>,
+    /// Overlay focus restoration target.
+    overlay_open: bool,
+    overlay_return_part: Option<String>,
+    pub focused_part: Option<String>,
+    /// Last painted part bounds for tests and accessibility probes.
+    pub part_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// Last 1,000 frame durations.
+    pub frame_times: Vec<Duration>,
+    pub first_paint: Rc<Cell<Option<Duration>>>,
+}
+
+impl<A, P> DesktopHost<A, P>
+where
+    A: App + 'static,
+    P: Performs<A> + 'static,
+{
+    /// Creates a new [`DesktopHost`], immediately emitting `Input::Posture(Posture::Desktop)`
+    /// followed by the initial `Input::Pulse`.
+    pub fn new(app: A, performer: P, dark: Theme, light: Theme, cx: &mut Context<Self>) -> Self {
+        let mailbox = Mailbox::new(None);
+        let mut turns = Turns::new(app, performer, mailbox);
+        let started_at = Instant::now();
+        let first_tick = Tick {
+            elapsed: Duration::ZERO,
+            now: Timestamp::from_millis(0),
+        };
+        let startup_asks = turns.start(Posture::Desktop, first_tick);
+
+        let mut host = Self {
+            turns,
+            focus: cx.focus_handle(),
+            theme: dark,
+            dark,
+            light,
+            started_at,
+            boxes_ctx: Boxes::default(),
+            split_ratios: HashMap::new(),
+            fold_open: HashMap::new(),
+            scroll_offsets: HashMap::new(),
+            canvases: HashMap::new(),
+            active_field: None,
+            field_values: HashMap::new(),
+            field_selections: HashMap::new(),
+            composing_range: None,
+            history: vec![Route::replace("/")],
+            history_index: 0,
+            notification: None,
+            overlay_open: false,
+            overlay_return_part: None,
+            focused_part: None,
+            part_bounds: Rc::default(),
+            frame_times: Vec::with_capacity(64),
+            first_paint: Rc::default(),
+        };
+        for ask in startup_asks {
+            host.handle_ask(ask, None, cx);
+        }
+        host
+    }
+
+    /// Returns computed percentiles over the recorded frame-time ring buffer.
+    #[must_use]
+    pub fn frame_stats(&self) -> FrameStats {
+        FrameStats::from_samples(&self.frame_times)
+    }
+
+    /// Returns the last laid-out bounds for `part_id`, if painted.
+    #[must_use]
+    pub fn bounds_of(&self, part_id: &str) -> Option<Bounds<Pixels>> {
+        self.part_bounds.borrow().get(part_id).copied()
+    }
+
+    /// Dispatches one [`Input`] to the underlying [`App`], drains news, handles asks,
+    /// and notifies GPUI to re-render.
+    pub fn dispatch(
+        &mut self,
+        input: Input<A::News>,
+        window: Option<&mut GpuiWindow>,
+        cx: &mut Context<Self>,
+    ) {
+        let outcome = self.turns.turn(input);
+        let news_asks = self.turns.drain_news();
+        let mut win = window;
+        for ask in outcome.asks.into_iter().chain(news_asks) {
+            self.handle_ask(ask, win.as_deref_mut(), cx);
+        }
+        cx.notify();
+    }
+
+    /// Triggers a system-tray [`TrayAction`] on the running application.
+    pub fn trigger_tray(
+        &mut self,
+        action: TrayAction,
+        window: Option<&mut GpuiWindow>,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            TrayAction::Stroke(s) => self.dispatch(Input::Key(s), window, cx),
+            TrayAction::Navigate(r) => self.dispatch(Input::Navigate(r), window, cx),
+        }
+    }
+
+    /// Simulates or delivers a drag-and-drop payload (`Input::Drop`) onto `target`.
+    pub fn deliver_drop(
+        &mut self,
+        target: PartId,
+        items: Vec<Dropped>,
+        window: Option<&mut GpuiWindow>,
+        cx: &mut Context<Self>,
+    ) {
+        self.dispatch(Input::Drop { target, items }, window, cx);
+    }
+
+    /// Activates the currently displayed notification banner's [`NotifyAction`].
+    pub fn activate_notification(
+        &mut self,
+        window: Option<&mut GpuiWindow>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((_, _, action)) = self.notification.take() {
+            match action {
+                Some(NotifyAction::Pick(part)) => self.dispatch(Input::Pick(part), window, cx),
+                Some(NotifyAction::Navigate(route)) => {
+                    self.dispatch(Input::Navigate(route), window, cx)
+                }
+                None => cx.notify(),
+            }
+        }
+    }
+
+    /// Navigates backward in in-app history (`Cmd+[`).
+    pub fn navigate_back(&mut self, window: Option<&mut GpuiWindow>, cx: &mut Context<Self>) {
+        if self.history_index > 0 {
+            self.history_index -= 1;
+            if let Some(route) = self.history.get(self.history_index).cloned() {
+                self.dispatch(Input::Navigate(route), window, cx);
+            }
+        }
+    }
+
+    /// Navigates forward in in-app history (`Cmd+]`).
+    pub fn navigate_forward(&mut self, window: Option<&mut GpuiWindow>, cx: &mut Context<Self>) {
+        if self.history_index + 1 < self.history.len() {
+            self.history_index += 1;
+            if let Some(route) = self.history.get(self.history_index).cloned() {
+                self.dispatch(Input::Navigate(route), window, cx);
+            }
+        }
+    }
+
+    fn handle_ask(&mut self, ask: Ask, window: Option<&mut GpuiWindow>, cx: &mut Context<Self>) {
+        match ask {
+            Ask::Copy(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            Ask::Navigate(route) => {
+                if route.replace {
+                    if let Some(slot) = self.history.get_mut(self.history_index) {
+                        *slot = route;
+                    }
+                } else {
+                    self.history.truncate(self.history_index + 1);
+                    if self.history.last().map(|r| r.path.as_str()) != Some(route.path.as_str()) {
+                        self.history.push(route);
+                        self.history_index = self.history.len().saturating_sub(1);
+                    }
+                }
+            }
+            Ask::Notify {
+                title,
+                body,
+                action,
+                ..
+            } => {
+                self.notification = Some((title, body, action));
+            }
+            Ask::Bell => {
+                if let Some(w) = window {
+                    w.activate_window();
+                }
+            }
+            Ask::Leave(_) => {
+                cx.quit();
+            }
+        }
+    }
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut GpuiWindow, cx: &mut Context<Self>) {
+        // Handle Cmd+[ / Cmd+] desktop navigation history.
+        if ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.control {
+            if ev.keystroke.key == "[" {
+                self.navigate_back(Some(window), cx);
+                return;
+            }
+            if ev.keystroke.key == "]" {
+                self.navigate_forward(Some(window), cx);
+                return;
+            }
+            if ev.keystroke.key.eq_ignore_ascii_case("v")
+                && let Some(item) = cx.read_from_clipboard()
+                && let Some(text) = item.text()
+            {
+                self.dispatch(Input::Paste(text), Some(window), cx);
+                return;
+            }
+        }
+
+        // Leave plain printable keys to GPUI's EntityInputHandler when a field is active.
+        if self.active_field.is_some()
+            && !ev.keystroke.modifiers.control
+            && !ev.keystroke.modifiers.platform
+            && !ev.keystroke.modifiers.alt
+            && ev.keystroke.key_char.is_some()
+            && !matches!(
+                ev.keystroke.key.as_str(),
+                "enter" | "escape" | "tab" | "backspace" | "delete"
+            )
+        {
+            return;
+        }
+
+        if let Some(stroke) = map_keystroke(&ev.keystroke) {
+            self.dispatch(Input::Key(stroke), Some(window), cx);
+        }
+    }
+
+    fn record_frame(&mut self, duration: Duration) {
+        if self.first_paint.get().is_none() {
+            self.first_paint.set(Some(self.started_at.elapsed()));
+        }
+        if self.frame_times.len() >= FRAME_RING_CAP {
+            self.frame_times.remove(0);
+        }
+        self.frame_times.push(duration);
+    }
+
+    fn current_view(&self, window: &GpuiWindow) -> View {
+        let width = f32::from(window.viewport_size().width);
+        View {
+            posture: Posture::Desktop,
+            beside: width >= 900.0,
+            glyphs: Glyphs::Unicode,
+            motion: Motion::Moves,
+        }
+    }
+
+    fn render_element(
+        &mut self,
+        el: &Element,
+        window: &mut GpuiWindow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        match el {
+            Element::Text { role, lines, .. } => {
+                let mut col = div().flex().flex_col();
+                let font_size = role_px(&theme, *role);
+                let bold = matches!(
+                    role,
+                    TypeRole::Title1 | TypeRole::Title2 | TypeRole::Title3 | TypeRole::Label
+                );
+                for line in lines {
+                    col = col.child(render_line(line, &theme, font_size, bold));
+                }
+                col.into_any_element()
+            }
+            Element::Stack {
+                axis,
+                gap,
+                children,
+                ..
+            } => {
+                let mut container = div().flex().gap(px(space_px(&theme, *gap)));
+                container = match axis {
+                    Axis::Vertical => container.flex_col(),
+                    Axis::Horizontal => container.flex_row().items_center(),
+                };
+                for child in children {
+                    container = container.child(self.render_element(child, window, cx));
+                }
+                container.into_any_element()
+            }
+            Element::Table {
+                columns,
+                show_head,
+                rows,
+                accessible_only,
+                ..
+            } => {
+                if *accessible_only {
+                    return div().w(px(0.0)).h(px(0.0)).into_any_element();
+                }
+                let mut table = div().flex().flex_col().gap(px(4.0));
+                if *show_head && !columns.is_empty() {
+                    let mut head = div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(12.0))
+                        .border_b_1()
+                        .border_color(hsla(theme.page.rule))
+                        .pb(px(4.0));
+                    for col in columns {
+                        head = head.child(
+                            div()
+                                .flex_1()
+                                .text_size(px(role_px(&theme, TypeRole::Caption)))
+                                .text_color(hsla(theme.tones.muted))
+                                .child(col.title.clone()),
+                        );
+                    }
+                    table = table.child(head);
+                }
+                for row in rows {
+                    let mut tr = div().flex().flex_row().gap(px(12.0));
+                    for cell in row {
+                        tr = tr.child(
+                            div()
+                                .flex_1()
+                                .child(render_line(cell, &theme, BODY_PX, false)),
+                        );
+                    }
+                    table = table.child(tr);
+                }
+                table.into_any_element()
+            }
+            Element::Panel {
+                title,
+                frame,
+                padding,
+                child,
+            } => {
+                let bg = match frame {
+                    PanelFrame::Tinted => hsla(theme.fills.tint),
+                    PanelFrame::Plain => hsla(theme.page.ground),
+                    PanelFrame::Bordered | PanelFrame::Accent(_) => hsla(theme.page.panel),
+                };
+                let mut panel = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(space_px(&theme, Space::Sm)))
+                    .p(px(space_px(&theme, *padding)))
+                    .bg(bg)
+                    .rounded(px(6.0));
+                if !matches!(frame, PanelFrame::Plain) {
+                    panel = panel.border_1().border_color(hsla(theme.page.rule));
+                }
+                if let Some(t) = title {
+                    panel = panel.child(
+                        div()
+                            .text_size(px(role_px(&theme, TypeRole::Label)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(hsla(theme.tones.muted))
+                            .child(t.clone()),
+                    );
+                }
+                panel
+                    .child(self.render_element(child, window, cx))
+                    .into_any_element()
+            }
+            Element::Rule { label, .. } => {
+                let mut r = div()
+                    .w_full()
+                    .border_t_1()
+                    .border_color(hsla(theme.page.rule))
+                    .my(px(4.0));
+                if let Some(lbl) = label {
+                    r = r.child(
+                        div()
+                            .text_size(px(role_px(&theme, TypeRole::Caption)))
+                            .text_color(hsla(theme.tones.muted))
+                            .child(lbl.clone()),
+                    );
+                }
+                r.into_any_element()
+            }
+            Element::Pill { label, tone } => div()
+                .px(px(8.0))
+                .py(px(2.0))
+                .rounded(px(999.0))
+                .bg(hsla(theme.page.wash))
+                .text_color(tone_color(&theme, *tone))
+                .text_size(px(role_px(&theme, TypeRole::Caption)))
+                .child(label.clone())
+                .into_any_element(),
+            Element::Status { mark, label } => div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.0))
+                .text_color(tone_color(&theme, mark.tone()))
+                .child(format!("{} {label}", Glyphs::Unicode.mark(*mark)))
+                .into_any_element(),
+            Element::Bar { label, segments } => {
+                let total = segments.iter().map(|s| s.count).sum::<u64>().max(1);
+                let mut bar = div()
+                    .id(SharedString::from(format!("bar-{label}")))
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .h(px(10.0))
+                    .gap(px(1.0))
+                    .rounded(px(3.0))
+                    .bg(hsla(theme.page.wash))
+                    .role(AkRole::Image)
+                    .aria_label(label.clone());
+                for seg in segments {
+                    let frac = (seg.count as f32 / total as f32).max(0.02);
+                    bar = bar.child(
+                        div()
+                            .h_full()
+                            .flex_grow(1.0)
+                            .w(px(frac * 200.0))
+                            .bg(tone_color(&theme, seg.tone)),
+                    );
+                }
+                bar.into_any_element()
+            }
+            Element::Spark {
+                label,
+                values,
+                tone,
+            } => {
+                let vals = values.clone();
+                let color = tone_color(&theme, *tone);
+                div()
+                    .id(SharedString::from(format!("spark-{label}")))
+                    .w(px((vals.len().max(2) as f32) * 8.0))
+                    .h(px(24.0))
+                    .role(AkRole::Image)
+                    .aria_label(label.clone())
+                    .child(canvas(
+                        move |_, _, _| {},
+                        move |bounds, _, window, _| {
+                            let max_v = vals
+                                .iter()
+                                .copied()
+                                .fold(0.0f64, f64::max)
+                                .max(f64::EPSILON);
+                            let mut path = PathBuilder::stroke(px(2.0));
+                            for (i, v) in vals.iter().enumerate() {
+                                let x = bounds.origin.x + px((i as f32) * 8.0 + 4.0);
+                                let y = bounds.origin.y + bounds.size.height
+                                    - px((*v / max_v) as f32 * 20.0 + 2.0);
+                                if i == 0 {
+                                    path.move_to(point(x, y));
+                                } else {
+                                    path.line_to(point(x, y));
+                                }
+                            }
+                            if let Ok(built) = path.build() {
+                                window.paint_path(built, color);
+                            }
+                        },
+                    ))
+                    .into_any_element()
+            }
+            Element::SummaryStrip {
+                part,
+                label,
+                denominator,
+                segments,
+                ..
+            } => {
+                let denom = (*denominator).max(1);
+                let mut wrap = div()
+                    .id(SharedString::from(part.as_str().to_string()))
+                    .role(AkRole::Group)
+                    .aria_label(format!("{label} (total {denominator})"))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0));
+                let mut track = div().flex().flex_row().w_full().h(px(12.0)).gap(px(2.0));
+                for (i, seg) in segments.iter().enumerate() {
+                    let seg_part = seg
+                        .part
+                        .clone()
+                        .unwrap_or_else(|| part.child(&format!("s{i}")));
+                    let frac = (seg.count as f32 / denom as f32).max(0.03);
+                    let click_part = seg_part.clone();
+                    track = track.child(
+                        div()
+                            .id(SharedString::from(seg_part.as_str().to_string()))
+                            .role(AkRole::Button)
+                            .aria_label(format!("{}: {}", seg.label, seg.count))
+                            .h_full()
+                            .w(px(frac * 240.0))
+                            .bg(tone_color(&theme, seg.tone))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, win, cx| {
+                                    this.dispatch(Input::Pick(click_part.clone()), Some(win), cx);
+                                }),
+                            ),
+                    );
+                }
+                wrap = wrap
+                    .child(
+                        div()
+                            .text_size(px(role_px(&theme, TypeRole::Caption)))
+                            .text_color(hsla(theme.tones.muted))
+                            .child(format!("{label} (total {denominator})")),
+                    )
+                    .child(track);
+                wrap.into_any_element()
+            }
+            Element::Chart {
+                part,
+                label,
+                unit,
+                denominator,
+                data,
+                ..
+            } => {
+                let max_v = data
+                    .iter()
+                    .map(|d| d.value)
+                    .fold(0.0f64, f64::max)
+                    .max(f64::EPSILON);
+                let mut fig = div()
+                    .id(SharedString::from(part.as_str().to_string()))
+                    .role(AkRole::Figure)
+                    .aria_label(format!("{label} ({unit}, n={denominator})"))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0));
+                fig = fig.child(
+                    div()
+                        .text_size(px(role_px(&theme, TypeRole::Label)))
+                        .child(format!("{label} ({unit}, n={denominator})")),
+                );
+                for (i, d) in data.iter().enumerate() {
+                    let row_part = d
+                        .part
+                        .clone()
+                        .unwrap_or_else(|| part.child(&format!("d{i}")));
+                    let bar_w = ((d.value / max_v) as f32 * 180.0).max(6.0);
+                    let click_part = row_part.clone();
+                    fig = fig.child(
+                        div()
+                            .id(SharedString::from(row_part.as_str().to_string()))
+                            .role(AkRole::Button)
+                            .aria_label(format!("{}: {}", d.label, d.detail))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(8.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, win, cx| {
+                                    this.dispatch(Input::Pick(click_part.clone()), Some(win), cx);
+                                }),
+                            )
+                            .child(div().w(px(96.0)).child(d.label.clone()))
+                            .child(
+                                div()
+                                    .h(px(10.0))
+                                    .w(px(bar_w))
+                                    .bg(tone_color(&theme, d.tone)),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(role_px(&theme, TypeRole::Caption)))
+                                    .text_color(hsla(theme.tones.muted))
+                                    .child(d.detail.clone()),
+                            ),
+                    );
+                }
+                fig.into_any_element()
+            }
+            Element::Tree { branches } => render_tree(branches, &theme, 0),
+            Element::Code {
+                part,
+                title,
+                caption,
+                lines,
+                ..
+            } => {
+                let offset = self.scroll_offsets.get(part.as_str()).copied().unwrap_or(0);
+                let end = (offset + MAX_VIRTUAL_ROWS).min(lines.len());
+                let mut fig = div()
+                    .id(SharedString::from(part.as_str().to_string()))
+                    .flex()
+                    .flex_col()
+                    .bg(hsla(theme.fills.code))
+                    .border_1()
+                    .border_color(hsla(theme.page.rule))
+                    .rounded(px(4.0))
+                    .p(px(8.0));
+                if let Some(hdr) = title.as_ref().or(caption.as_ref()) {
+                    fig = fig.child(
+                        div()
+                            .text_size(px(role_px(&theme, TypeRole::Caption)))
+                            .text_color(hsla(theme.tones.muted))
+                            .mb(px(4.0))
+                            .child(hdr.clone()),
+                    );
+                }
+                for row in &lines[offset..end] {
+                    let num = row.number.map_or_else(String::new, |n| format!("{n:>4} "));
+                    let mut r = div().flex().flex_row().gap(px(6.0));
+                    if row.marked {
+                        r = r.border_l_2().border_color(hsla(theme.tones.needs_you));
+                    }
+                    r = r
+                        .child(
+                            div()
+                                .text_color(hsla(theme.tones.muted))
+                                .text_size(px(role_px(&theme, TypeRole::Code)))
+                                .child(num),
+                        )
+                        .child(render_line(
+                            &row.line,
+                            &theme,
+                            role_px(&theme, TypeRole::Code),
+                            false,
+                        ));
+                    fig = fig.child(r);
+                    if let Some(under) = &row.under {
+                        fig = fig.child(
+                            div()
+                                .pl(px(20.0))
+                                .child(self.render_element(under, window, cx)),
+                        );
+                    }
+                }
+                fig.into_any_element()
+            }
+            Element::Drawing { drawing } => {
+                self.render_canvas_widget(PartId::new("drawing"), drawing, false, cx)
+            }
+            Element::Canvas { part, drawing, .. } => {
+                self.render_canvas_widget(part.clone(), drawing, true, cx)
+            }
+            Element::Art { label, rows } => div()
+                .id(SharedString::from(format!("art-{label}")))
+                .role(AkRole::Image)
+                .aria_label(label.clone())
+                .text_size(px(role_px(&theme, TypeRole::Code)))
+                .child(rows.join("\n"))
+                .into_any_element(),
+            Element::Group { role, label, child } => {
+                let ak = match role {
+                    GroupRole::Region => AkRole::Region,
+                    GroupRole::Navigation => AkRole::Navigation,
+                    GroupRole::Status => AkRole::Status,
+                    GroupRole::Alert => AkRole::Alert,
+                    GroupRole::List => AkRole::List,
+                    GroupRole::Item => AkRole::ListItem,
+                    GroupRole::Dialog => AkRole::Dialog,
+                    GroupRole::Note => AkRole::Note,
+                    GroupRole::Figure => AkRole::Figure,
+                    GroupRole::Heading(_) => AkRole::Heading,
+                };
+                let mut g = div()
+                    .id(SharedString::from(format!("group-{label}")))
+                    .role(ak);
+                if !label.is_empty() {
+                    g = g.aria_label(label.clone());
+                }
+                g.child(self.render_element(child, window, cx))
+                    .into_any_element()
+            }
+            Element::Fold {
+                part,
+                summary,
+                open,
+                body,
+            } => {
+                let default_open = *open;
+                let is_open = self
+                    .fold_open
+                    .get(part.as_str())
+                    .copied()
+                    .unwrap_or(default_open);
+                let toggle_key = part.as_str().to_string();
+                let mut wrap = div()
+                    .id(SharedString::from(part.as_str().to_string()))
+                    .flex()
+                    .flex_col()
+                    .border_1()
+                    .border_color(hsla(theme.page.rule))
+                    .rounded(px(4.0))
+                    .p(px(6.0));
+                let glyph = if is_open { "▾" } else { "▸" };
+                wrap = wrap.child(
+                    div()
+                        .id(SharedString::from(format!("{}/summary", part.as_str())))
+                        .role(AkRole::Button)
+                        .aria_label(summary.clone())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                let cur = this
+                                    .fold_open
+                                    .get(&toggle_key)
+                                    .copied()
+                                    .unwrap_or(default_open);
+                                this.fold_open.insert(toggle_key.clone(), !cur);
+                                cx.notify();
+                            }),
+                        )
+                        .child(format!("{glyph} {summary}")),
+                );
+                if is_open {
+                    wrap = wrap.child(self.render_element(body, window, cx));
+                }
+                wrap.into_any_element()
+            }
+            Element::Scroll {
+                part, label, child, ..
+            } => div()
+                .id(SharedString::from(part.as_str().to_string()))
+                .role(AkRole::Region)
+                .aria_label(label.clone())
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .child(self.render_element(child, window, cx))
+                .into_any_element(),
+            Element::List {
+                part, label, items, ..
+            } => {
+                // Windowed `uniform_list` for very large lists (e.g. 2,000 rows).
+                if items.len() > MAX_VIRTUAL_ROWS {
+                    let count = items.len();
+                    let list_id = SharedString::from(part.as_str().to_string());
+                    let items_owned = items.clone();
+                    let list = uniform_list(list_id, count, move |range, _window, _cx| {
+                        range
+                            .map(|idx| {
+                                let label_txt = match items_owned.get(idx) {
+                                    Some(Element::Pick { label, .. }) => label.clone(),
+                                    _ => format!("row {idx}"),
+                                };
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .text_color(hsla(theme.page.ink))
+                                    .child(label_txt)
+                            })
+                            .collect()
+                    })
+                    .h(px(420.0));
+                    return div()
+                        .id(SharedString::from(format!("{}-wrap", part.as_str())))
+                        .role(AkRole::List)
+                        .aria_label(label.clone())
+                        .child(list)
+                        .into_any_element();
+                }
+                let mut list = div()
+                    .id(SharedString::from(part.as_str().to_string()))
+                    .role(AkRole::List)
+                    .aria_label(label.clone())
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0));
+                for item in items {
+                    list = list.child(self.render_element(item, window, cx));
+                }
+                list.into_any_element()
+            }
+            Element::Stream {
+                part, label, rows, ..
+            } => {
+                let offset = self.scroll_offsets.get(part.as_str()).copied().unwrap_or(0);
+                let end = (offset + MAX_VIRTUAL_ROWS).min(rows.len());
+                let mut stream = div()
+                    .id(SharedString::from(part.as_str().to_string()))
+                    .role(AkRole::Log)
+                    .aria_label(label.clone())
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0));
+                for row in &rows[offset..end] {
+                    stream = stream.child(self.render_element(row, window, cx));
+                }
+                stream.into_any_element()
+            }
+            Element::Split {
+                part,
+                ratio_percent,
+                collapse_at_ch,
+                primary,
+                secondary,
+                ..
+            } => {
+                let vw = f32::from(window.viewport_size().width);
+                let collapse_px = f32::from(*collapse_at_ch) * 8.0;
+                let ratio = self
+                    .split_ratios
+                    .get(part.as_str())
+                    .copied()
+                    .unwrap_or(*ratio_percent)
+                    .clamp(15, 85);
+                let mut split = div()
+                    .id(SharedString::from(part.as_str().to_string()))
+                    .flex()
+                    .gap(px(12.0));
+                if vw < collapse_px {
+                    split = split.flex_col();
+                } else {
+                    split = split.flex_row();
+                }
+                let p_el = self.render_element(primary, window, cx);
+                let s_el = self.render_element(secondary, window, cx);
+                split
+                    .child(
+                        div()
+                            .flex_grow(1.0)
+                            .w(px(vw * (f32::from(ratio) / 100.0)))
+                            .child(p_el),
+                    )
+                    .child(div().flex_1().child(s_el))
+                    .into_any_element()
+            }
+            Element::Grid { gap, children, .. } => {
+                let mut grid = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(space_px(&theme, *gap)));
+                for child in children {
+                    grid = grid.child(self.render_element(child, window, cx));
+                }
+                grid.into_any_element()
+            }
+            Element::Button {
+                part,
+                label,
+                stroke,
+                primary,
+            } => {
+                let s = *stroke;
+                let key_text = s.label(Glyphs::Unicode);
+                let pid = part.as_str().to_string();
+                let mut btn = div()
+                    .id(SharedString::from(pid.clone()))
+                    .role(AkRole::Button)
+                    .aria_label(label.clone())
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(hsla(if *primary {
+                        theme.tones.needs_you
+                    } else {
+                        theme.page.rule
+                    }))
+                    .bg(hsla(if *primary {
+                        theme.fills.tint
+                    } else {
+                        theme.page.panel
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, win, cx| {
+                            this.focused_part = Some(pid.clone());
+                            this.dispatch(Input::Key(s), Some(win), cx);
+                        }),
+                    )
+                    .child(format!("[{key_text}] {label}"));
+                btn = self.track_bounds(part.as_str(), btn);
+                btn.into_any_element()
+            }
+            Element::Pick {
+                part,
+                label,
+                selected,
+                content,
+            } => {
+                let pid = part.clone();
+                let pid_str = part.as_str().to_string();
+                let inner = self.render_element(content, window, cx);
+                let mut row = div()
+                    .id(SharedString::from(pid_str.clone()))
+                    .role(AkRole::ListItem)
+                    .aria_label(label.clone())
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .rounded(px(4.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, win, cx| {
+                            this.focused_part = Some(pid.as_str().to_string());
+                            this.dispatch(Input::Pick(pid.clone()), Some(win), cx);
+                        }),
+                    )
+                    .child(inner);
+                if *selected {
+                    row = row.bg(hsla(theme.fills.selection));
+                }
+                row = self.track_bounds(&pid_str, row);
+                row.into_any_element()
+            }
+            Element::Field {
+                part,
+                label,
+                value,
+                selection,
+                hint,
+                ..
+            } => {
+                let pid = part.as_str().to_string();
+                self.field_values.insert(pid.clone(), value.clone());
+                self.field_selections.insert(pid.clone(), *selection);
+                if self.active_field.is_none() {
+                    self.active_field = Some(pid.clone());
+                }
+                let shown = if value.is_empty() {
+                    hint.clone()
+                } else {
+                    value.clone()
+                };
+                let text_col = if value.is_empty() {
+                    hsla(theme.tones.muted)
+                } else {
+                    hsla(theme.tones.strong)
+                };
+                let click_pid = pid.clone();
+                let mut field_box = div()
+                    .id(SharedString::from(pid.clone()))
+                    .role(AkRole::TextInput)
+                    .aria_label(label.clone())
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .p(px(6.0))
+                    .bg(hsla(theme.page.panel))
+                    .border_1()
+                    .border_color(hsla(
+                        if self.active_field.as_deref() == Some(pid.as_str()) {
+                            theme.page.focus
+                        } else {
+                            theme.page.rule
+                        },
+                    ))
+                    .rounded(px(4.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            this.active_field = Some(click_pid.clone());
+                            this.focused_part = Some(click_pid.clone());
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(role_px(&theme, TypeRole::Caption)))
+                            .text_color(hsla(theme.tones.muted))
+                            .child(label.clone()),
+                    )
+                    .child(div().text_color(text_col).child(shown));
+                field_box = self.track_bounds(&pid, field_box);
+                field_box.into_any_element()
+            }
+            Element::Select {
+                part,
+                label,
+                selected,
+                options,
+            } => {
+                let pid = part.clone();
+                let pid_str = part.as_str().to_string();
+                let opts = options.clone();
+                let cur = selected.clone();
+                let shown_label = options
+                    .iter()
+                    .find(|o| o.value == *selected)
+                    .map_or_else(|| selected.clone(), |o| o.label.clone());
+                let mut sel = div()
+                    .id(SharedString::from(pid_str.clone()))
+                    .role(AkRole::ComboBox)
+                    .aria_label(label.clone())
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(hsla(theme.page.rule))
+                    .bg(hsla(theme.page.panel))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, win, cx| {
+                            if !opts.is_empty() {
+                                let idx = opts.iter().position(|o| o.value == cur).unwrap_or(0);
+                                let next = &opts[(idx + 1) % opts.len()];
+                                this.dispatch(
+                                    Input::Select {
+                                        field: pid.clone(),
+                                        value: next.value.clone(),
+                                    },
+                                    Some(win),
+                                    cx,
+                                );
+                            }
+                        }),
+                    )
+                    .child(format!("{label}: {shown_label} ▾"));
+                sel = self.track_bounds(&pid_str, sel);
+                sel.into_any_element()
+            }
+            Element::Toggle {
+                part,
+                label,
+                checked,
+                ..
+            } => {
+                let pid = part.clone();
+                let pid_str = part.as_str().to_string();
+                let next_checked = !*checked;
+                let mark = if *checked { "●" } else { "○" };
+                let mut tog = div()
+                    .id(SharedString::from(pid_str.clone()))
+                    .role(AkRole::Switch)
+                    .aria_label(label.clone())
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(hsla(theme.page.rule))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, win, cx| {
+                            this.dispatch(
+                                Input::Toggle {
+                                    field: pid.clone(),
+                                    checked: next_checked,
+                                },
+                                Some(win),
+                                cx,
+                            );
+                        }),
+                    )
+                    .child(format!("{mark} {label}"));
+                tog = self.track_bounds(&pid_str, tog);
+                tog.into_any_element()
+            }
+            Element::Copy { part, command } => {
+                let cmd = command.clone();
+                div()
+                    .id(SharedString::from(part.as_str().to_string()))
+                    .role(AkRole::Button)
+                    .aria_label(format!("copy {command}"))
+                    .flex()
+                    .flex_row()
+                    .gap(px(8.0))
+                    .p(px(6.0))
+                    .bg(hsla(theme.fills.code))
+                    .rounded(px(4.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |_, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                        }),
+                    )
+                    .child(command.clone())
+                    .into_any_element()
+            }
+            Element::Memo { child, .. } => self.render_element(child, window, cx),
+        }
+    }
+
+    fn track_bounds(&self, part: &str, el: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+        let map = Rc::clone(&self.part_bounds);
+        let key = part.to_string();
+        el.child(canvas(
+            move |bounds, _, _| {
+                map.borrow_mut().insert(key.clone(), bounds);
+            },
+            |_, _, _, _| {},
+        ))
+    }
+
+    fn render_canvas_widget(
+        &mut self,
+        part: PartId,
+        drawing: &PlacedDrawing,
+        interactive: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = part.as_str().to_string();
+        let entry = self.canvases.entry(key.clone()).or_default();
+        *entry.last_drawing.borrow_mut() = Some(drawing.clone());
+        let pan_x = entry.pan_x;
+        let pan_y = entry.pan_y;
+        let zoom = entry.zoom;
+        let hovered = entry.hovered.clone();
+        let rubber = entry.port_drag_from.clone();
+        let bounds_cell = Rc::clone(&entry.bounds);
+        let drawing_owned = drawing.clone();
+        let theme = self.theme;
+        let h_px = (drawing.height * CANVAS_SCALE + 60.0).clamp(180.0, 460.0);
+
+        let down_key = key.clone();
+        let move_key = key.clone();
+        let up_key = key.clone();
+        let wheel_key = key.clone();
+        let down_part = part.clone();
+        let up_part = part.clone();
+
+        let mut wrap = div()
+            .id(SharedString::from(key))
+            .role(AkRole::Region)
+            .aria_label(drawing.summary.clone())
+            .w_full()
+            .h(px(h_px))
+            .bg(hsla(theme.page.panel))
+            .border_1()
+            .border_color(hsla(theme.page.rule))
+            .rounded(px(6.0))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        bounds_cell.set(Some(bounds));
+                    },
+                    move |bounds, _, window, cx| {
+                        paint_placed_drawing(
+                            &drawing_owned,
+                            bounds,
+                            pan_x,
+                            pan_y,
+                            zoom,
+                            hovered.as_deref(),
+                            rubber
+                                .as_ref()
+                                .map(|(_, x1, y1, x2, y2)| (*x1, *y1, *x2, *y2)),
+                            &theme,
+                            window,
+                            cx,
+                        );
+                    },
+                )
+                .size_full(),
+            );
+
+        if interactive {
+            wrap = wrap
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, win, cx| {
+                        let Some(st) = this.canvases.get_mut(&down_key) else {
+                            return;
+                        };
+                        if let Some((from_id, px_x, px_y)) = st.hit_port(ev.position) {
+                            st.port_drag_from = Some((from_id, px_x, px_y, px_x, px_y));
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(node_id) = st.hit_box(ev.position) {
+                            this.dispatch(
+                                Input::Canvas(
+                                    down_part.clone(),
+                                    CanvasInput::Pick(Some(Chosen::Node(node_id))),
+                                ),
+                                Some(win),
+                                cx,
+                            );
+                        } else {
+                            st.pan_last = Some(ev.position);
+                        }
+                    }),
+                )
+                .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {
+                    let Some(st) = this.canvases.get_mut(&move_key) else {
+                        return;
+                    };
+                    if let Some((from_id, sx, sy, _, _)) = st.port_drag_from.clone() {
+                        if let Some((nx, ny)) = st.to_chart(ev.position) {
+                            st.port_drag_from = Some((from_id, sx, sy, nx, ny));
+                            cx.notify();
+                        }
+                        return;
+                    }
+                    if let Some(last) = st.pan_last {
+                        st.pan_x += f32::from(ev.position.x - last.x);
+                        st.pan_y += f32::from(ev.position.y - last.y);
+                        st.pan_last = Some(ev.position);
+                        cx.notify();
+                    } else {
+                        let next_hover = st.hit_box(ev.position);
+                        if st.hovered != next_hover {
+                            st.hovered = next_hover;
+                            cx.notify();
+                        }
+                    }
+                }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseUpEvent, win, cx| {
+                        let (port_from, hit) = {
+                            let Some(st) = this.canvases.get_mut(&up_key) else {
+                                return;
+                            };
+                            st.pan_last = None;
+                            let pf = st.port_drag_from.take();
+                            let hit = st.hit_box(ev.position);
+                            (pf, hit)
+                        };
+                        if let (Some((from_id, ..)), Some(to_id)) = (port_from, hit)
+                            && from_id != to_id
+                        {
+                            this.dispatch(
+                                Input::Canvas(
+                                    up_part.clone(),
+                                    CanvasInput::Connect {
+                                        from: from_id,
+                                        to: to_id,
+                                    },
+                                ),
+                                Some(win),
+                                cx,
+                            );
+                        } else {
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                    let Some(st) = this.canvases.get_mut(&wheel_key) else {
+                        return;
+                    };
+                    let delta = ev.delta.pixel_delta(px(16.0));
+                    let dy = f32::from(delta.y);
+                    let factor = if dy > 0.0 { 1.1 } else { 0.9 };
+                    st.zoom = (st.zoom * factor).clamp(0.25, 4.0);
+                    cx.notify();
+                }));
+        }
+
+        wrap.into_any_element()
+    }
+
+    fn render_overlay(
+        &mut self,
+        overlay: &OverlayBoxes,
+        window: &mut GpuiWindow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = self.theme;
+        let body = self.render_element(&overlay.body, window, cx);
+        let legend = overlay
+            .legend
+            .as_ref()
+            .map(|l| self.render_element(l, window, cx));
+
+        let mut card = div()
+            .id(SharedString::from(format!("overlay-{}", overlay.title)))
+            .role(AkRole::Dialog)
+            .aria_label(overlay.title.clone())
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .p(px(16.0))
+            .bg(hsla(theme.page.panel))
+            .border_1()
+            .border_color(hsla(theme.page.focus))
+            .rounded(px(8.0))
+            .child(
+                div()
+                    .text_size(px(role_px(&theme, TypeRole::Title2)))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(overlay.title.clone()),
+            )
+            .child(body);
+        if let Some(leg) = legend {
+            card = card.child(leg);
+        }
+
+        match &overlay.kind {
+            OverlayKind::Drawer => div()
+                .absolute()
+                .top_0()
+                .right_0()
+                .bottom_0()
+                .w(px(360.0))
+                .child(card.size_full())
+                .into_any_element(),
+            OverlayKind::Popover { .. } => div()
+                .absolute()
+                .top(px(48.0))
+                .right(px(24.0))
+                .w(px(300.0))
+                .child(card)
+                .into_any_element(),
+            OverlayKind::Box | OverlayKind::Confirmation => div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(card.w(px(520.0)))
+                .into_any_element(),
+        }
+    }
+}
+
+impl<A, P> EntityInputHandler for DesktopHost<A, P>
+where
+    A: App + 'static,
+    P: Performs<A> + 'static,
+{
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut GpuiWindow,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let field = self.active_field.as_ref()?;
+        let text = self.field_values.get(field)?;
+        let start = utf16_to_utf8(text, range_utf16.start);
+        let end = utf16_to_utf8(text, range_utf16.end);
+        *adjusted_range = Some(utf8_to_utf16(text, start)..utf8_to_utf16(text, end));
+        Some(text[start..end].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut GpuiWindow,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let field = self.active_field.as_ref()?;
+        let text = self.field_values.get(field)?;
+        let sel = self
+            .field_selections
+            .get(field)
+            .copied()
+            .unwrap_or_else(|| Selection::collapsed(text.len()));
+        let a = utf8_to_utf16(text, sel.anchor);
+        let h = utf8_to_utf16(text, sel.head);
+        Some(UTF16Selection {
+            range: a.min(h)..a.max(h),
+            reversed: h < a,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut GpuiWindow,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.composing_range.clone()
+    }
+
+    fn unmark_text(&mut self, _window: &mut GpuiWindow, _cx: &mut Context<Self>) {
+        self.composing_range = None;
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        window: &mut GpuiWindow,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = self.active_field.clone() else {
+            return;
+        };
+        let mut text = self.field_values.get(&field).cloned().unwrap_or_default();
+        let sel = self
+            .field_selections
+            .get(&field)
+            .copied()
+            .unwrap_or_else(|| Selection::collapsed(text.len()));
+        let (start, end) = match range_utf16 {
+            Some(r) => (utf16_to_utf8(&text, r.start), utf16_to_utf8(&text, r.end)),
+            None => (sel.anchor.min(sel.head), sel.anchor.max(sel.head)),
+        };
+        text.replace_range(start..end, new_text);
+        let caret = start + new_text.len();
+        self.composing_range = None;
+        self.field_values.insert(field.clone(), text.clone());
+        self.field_selections
+            .insert(field.clone(), Selection::collapsed(caret));
+        self.dispatch(
+            Input::Edit {
+                field: PartId::new(field),
+                value: text,
+                selection: Selection::collapsed(caret),
+            },
+            Some(window),
+            cx,
+        );
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+        _window: &mut GpuiWindow,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(field) = self.active_field.clone() else {
+            return;
+        };
+        let mut text = self.field_values.get(&field).cloned().unwrap_or_default();
+        let (start, end) = match range_utf16 {
+            Some(r) => (utf16_to_utf8(&text, r.start), utf16_to_utf8(&text, r.end)),
+            None => (text.len(), text.len()),
+        };
+        text.replace_range(start..end, new_text);
+        let mark_start = utf8_to_utf16(&text, start);
+        let mark_end = utf8_to_utf16(&text, start + new_text.len());
+        self.composing_range = Some(mark_start..mark_end);
+        let caret = new_selected_range_utf16
+            .map_or(start + new_text.len(), |r| utf16_to_utf8(&text, r.end));
+        self.field_values.insert(field.clone(), text);
+        self.field_selections
+            .insert(field, Selection::collapsed(caret));
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        bounds: Bounds<Pixels>,
+        _window: &mut GpuiWindow,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut GpuiWindow,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(0)
+    }
+}
+
+impl<A, P> Render for DesktopHost<A, P>
+where
+    A: App + 'static,
+    P: Performs<A> + 'static,
+{
+    fn render(&mut self, window: &mut GpuiWindow, cx: &mut Context<Self>) -> impl IntoElement {
+        let frame_start = Instant::now();
+        let view = self.current_view(window);
+        let screen = self.turns.view(&view);
+        let screen_boxes = screen.boxes(&self.boxes_ctx);
+        let theme = self.theme;
+
+        // Track overlay open/close for strict focus restoration.
+        if screen_boxes.overlay.is_some() && !self.overlay_open {
+            self.overlay_open = true;
+            self.overlay_return_part = self.focused_part.clone();
+        } else if screen_boxes.overlay.is_none() && self.overlay_open {
+            self.overlay_open = false;
+            if let Some(saved) = self.overlay_return_part.take() {
+                self.focused_part = Some(saved);
+            }
+        }
+
+        // Register EntityInputHandler when a field is active.
+        if self.active_field.is_some() {
+            window.handle_input(
+                &self.focus,
+                ElementInputHandler::new(Bounds::default(), cx.entity()),
+                cx,
+            );
+        }
+
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .bg(hsla(theme.page.panel))
+            .border_b_1()
+            .border_color(hsla(theme.page.rule));
+
+        if !screen_boxes.trail.is_empty() {
+            header = header.child(
+                div()
+                    .text_size(px(role_px(&theme, TypeRole::Caption)))
+                    .text_color(hsla(theme.tones.muted))
+                    .child(screen_boxes.trail.join(" / ")),
+            );
+        }
+        if let Some(chrome) = &screen_boxes.chrome {
+            header = header.child(self.render_element(chrome, window, cx));
+        }
+
+        let mut workspace = div().flex().flex_row().flex_1().gap(px(16.0)).p(px(12.0));
+        if let Some(side) = &screen_boxes.side {
+            let side_el = self.render_element(side, window, cx);
+            workspace = workspace.child(
+                div()
+                    .w(px(280.0))
+                    .border_r_1()
+                    .border_color(hsla(theme.page.rule))
+                    .pr(px(12.0))
+                    .child(side_el),
+            );
+        }
+
+        let mut main_col = div().flex().flex_col().flex_1().gap(px(10.0));
+        if let Some(about) = &screen_boxes.about {
+            main_col = main_col.child(self.render_element(about, window, cx));
+        }
+        main_col = main_col.child(self.render_element(&screen_boxes.main, window, cx));
+        if let Some(meter) = &screen_boxes.meter {
+            main_col = main_col.child(self.render_element(meter, window, cx));
+        }
+        if let Some(notice) = &screen_boxes.notice {
+            main_col = main_col.child(self.render_element(notice, window, cx));
+        }
+        workspace = workspace.child(main_col);
+
+        let mut footer = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(8.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .border_t_1()
+            .border_color(hsla(theme.page.rule));
+        if let Some(leg) = &screen_boxes.legend {
+            footer = footer.child(self.render_element(leg, window, cx));
+        }
+        if let Some(any) = &screen_boxes.anywhere {
+            footer = footer.child(self.render_element(any, window, cx));
+        }
+
+        let mut root = div()
+            .id("surco-desktop-root")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(hsla(theme.page.ground))
+            .text_color(hsla(theme.page.ink))
+            .text_size(px(BODY_PX))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key_down))
+            .child(header)
+            .child(workspace)
+            .child(footer);
+
+        if let Some((title, body, _)) = &self.notification {
+            root = root.child(
+                div()
+                    .id("surco-desktop-notify")
+                    .role(AkRole::Status)
+                    .aria_label(format!("{title}: {body}"))
+                    .absolute()
+                    .right(px(16.0))
+                    .bottom(px(16.0))
+                    .p(px(10.0))
+                    .bg(hsla(theme.page.panel))
+                    .border_1()
+                    .border_color(hsla(theme.tones.needs_you))
+                    .rounded(px(6.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, win, cx| {
+                            this.activate_notification(Some(win), cx);
+                        }),
+                    )
+                    .child(format!("{title} — {body}")),
+            );
+        }
+
+        if let Some(overlay) = &screen_boxes.overlay {
+            root = root.child(self.render_overlay(overlay, window, cx));
+        }
+
+        self.record_frame(frame_start.elapsed());
+        root
+    }
+}
+
+fn render_line(line: &Line, theme: &Theme, font_px: f32, bold: bool) -> AnyElement {
+    let mut row = div().flex().flex_row().flex_wrap().text_size(px(font_px));
+    if let Some(fill) = line.fill()
+        && let Some(bg) = fill_color(theme, fill)
+    {
+        row = row.bg(bg);
+    }
+    for span in line.spans() {
+        let mut s = div()
+            .text_color(tone_color(theme, span.tone))
+            .child(span.text.clone());
+        if bold || matches!(span.tone, Tone::Strong | Tone::Command) {
+            s = s.font_weight(FontWeight::SEMIBOLD);
+        }
+        if let Some(fill) = span.fill
+            && let Some(bg) = fill_color(theme, fill)
+        {
+            s = s.bg(bg);
+        }
+        row = row.child(s);
+    }
+    row.into_any_element()
+}
+
+fn render_tree(branches: &[TreeBranch], theme: &Theme, depth: usize) -> AnyElement {
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .pl(px((depth as f32) * 14.0))
+        .gap(px(2.0));
+    for b in branches {
+        col = col.child(render_line(&b.label, theme, BODY_PX, false));
+        if !b.children.is_empty() {
+            col = col.child(render_tree(&b.children, theme, depth + 1));
+        }
+    }
+    col.into_any_element()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_placed_drawing(
+    drawing: &PlacedDrawing,
+    bounds: Bounds<Pixels>,
+    pan_x: f32,
+    pan_y: f32,
+    zoom: f32,
+    hovered: Option<&str>,
+    rubber: Option<(f32, f32, f32, f32)>,
+    theme: &Theme,
+    window: &mut GpuiWindow,
+    cx: &mut GpuiApp,
+) {
+    let to_win = |x: f32, y: f32| {
+        point(
+            bounds.origin.x + px(pan_x + x * zoom),
+            bounds.origin.y + px(pan_y + y * zoom),
+        )
+    };
+    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        for edge in &drawing.edges {
+            let mut path = PathBuilder::stroke(px(if edge.thick { 2.5 } else { 1.5 }));
+            if edge.dotted {
+                path = path.dash_array(&[px(4.0), px(3.0)]);
+            }
+            for (i, (x, y)) in edge.points.iter().enumerate() {
+                let pt = to_win(*x * CANVAS_SCALE, *y * CANVAS_SCALE);
+                if i == 0 {
+                    path.move_to(pt);
+                } else {
+                    path.line_to(pt);
+                }
+            }
+            if let Ok(built) = path.build() {
+                window.paint_path(
+                    built,
+                    hsla(if edge.selected {
+                        theme.page.focus
+                    } else {
+                        theme.tones.muted
+                    }),
+                );
+            }
+        }
+        for bx in &drawing.boxes {
+            paint_box(
+                bx,
+                to_win,
+                zoom,
+                hovered == Some(bx.id.as_str()),
+                theme,
+                window,
+                cx,
+            );
+        }
+        if let Some((x1, y1, x2, y2)) = rubber {
+            let mut path = PathBuilder::stroke(px(2.0)).dash_array(&[px(4.0), px(4.0)]);
+            path.move_to(to_win(x1, y1));
+            path.line_to(to_win(x2, y2));
+            if let Ok(built) = path.build() {
+                window.paint_path(built, hsla(theme.page.focus));
+            }
+        }
+    });
+}
+
+fn paint_box(
+    bx: &PlacedBox,
+    to_win: impl Fn(f32, f32) -> Point<Pixels>,
+    zoom: f32,
+    is_hovered: bool,
+    theme: &Theme,
+    window: &mut GpuiWindow,
+    cx: &mut GpuiApp,
+) {
+    let x = bx.x * CANVAS_SCALE;
+    let y = bx.y * CANVAS_SCALE;
+    let w = (bx.width * CANVAS_SCALE).max(48.0);
+    let h = (bx.height * CANVAS_SCALE).max(26.0);
+    let origin = to_win(x, y);
+    let rect = Bounds::new(origin, size(px(w * zoom), px(h * zoom)));
+    let bg = hsla(if bx.group {
+        theme.fills.tint
+    } else if bx.selected || is_hovered {
+        theme.fills.selection
+    } else {
+        theme.page.panel
+    });
+    let border = hsla(if bx.selected || is_hovered {
+        theme.page.focus
+    } else {
+        theme.page.rule
+    });
+    window.paint_quad(quad(
+        rect,
+        px(if bx.rounded { 8.0 } else { 3.0 } * zoom),
+        bg,
+        px(1.5),
+        border,
+        BorderStyle::Solid,
+    ));
+
+    let font_px = (12.0 * zoom).max(8.0);
+    let run = TextRun {
+        len: bx.label.len(),
+        font: window.text_style().font(),
+        color: hsla(theme.page.ink),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let shaped = window.text_system().shape_line(
+        SharedString::from(bx.label.clone()),
+        px(font_px),
+        &[run],
+        None,
+    );
+    let text_origin = point(origin.x + px(8.0 * zoom), origin.y + px(6.0 * zoom));
+    let _ = shaped.paint(
+        text_origin,
+        px(font_px * 1.3),
+        gpui::TextAlign::Left,
+        None,
+        window,
+        cx,
+    );
+}
+
+/// Opens a native desktop window running `app` and `performer` configured by `config`.
+pub fn run<A, P>(app: A, performer: P, config: Window)
+where
+    A: App + 'static,
+    P: Performs<A> + 'static,
+{
+    let dark = config.dark;
+    let light = config.light;
+    let geom = config.geometry;
+    let hold_ms = std::env::var("SURCO_DESKTOP_QUIT_AFTER_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok());
+    let ready_file = std::env::var("SURCO_DESKTOP_READY_FILE").ok();
+
+    gpui_platform::application().run(move |cx: &mut GpuiApp| {
+        let bounds = Bounds::centered(None, size(px(geom.width), px(geom.height)), cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            focus: true,
+            ..Default::default()
+        };
+        cx.activate(true);
+        let task = cx.open_window(options, move |window, cx| {
+            let entity = cx.new(|cx| DesktopHost::new(app, performer, dark, light, cx));
+            let focus = entity.read(cx).focus.clone();
+            window.focus(&focus, cx);
+            entity
+        });
+        cx.spawn(async move |cx: &mut gpui::AsyncApp| match task.await {
+            Ok(handle) => {
+                if let Some(path) = ready_file {
+                    let _ = std::fs::write(path, "ready\n");
+                }
+                if let Some(ms) = hold_ms {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(ms))
+                        .await;
+                    if let Ok(stats) = handle.update(cx, |host, _, _| {
+                        let _ = host.turns.close(Closing::WindowClosed);
+                        host.frame_stats()
+                    }) {
+                        println!(
+                            "desktop_frames={} p50_us={} p95_us={} max_us={}",
+                            stats.count,
+                            stats.median.as_micros(),
+                            stats.p95.as_micros(),
+                            stats.max.as_micros(),
+                        );
+                    }
+                    let _ = cx.update(|cx| cx.quit());
+                }
+            }
+            Err(err) => {
+                eprintln!("surco-desktop open_window failed: {err:#}");
+                if hold_ms.is_some() {
+                    let _ = cx.update(|cx| cx.quit());
+                }
+            }
+        })
+        .detach();
+    });
+}
