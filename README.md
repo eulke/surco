@@ -78,7 +78,7 @@ impl App for Counter {
 | Markdown & chat | `surco-markdown` | Files, PRs, chat | All + `wasm32` | `page`, budget-aware `description`, and fence/table-safe `chat` chunking. |
 | Static HTML / SVG | `surco-web` | Standalone pages | All + `wasm32` | `rem` scale, `:focus-visible`, `forced-colors`, `prefers-reduced-motion`, SHA-256 CSP script hash. |
 | Browser application | `surco-web` | `wasm32-unknown-unknown` | Chrome & Firefox (Linux), Safari (macOS) | Keyed DOM patcher with `O(1)` `Memo` skipping, windowed virtualization, Undo/IME preservation, zero Node build (`wasm-bindgen-cli-support`), `< 400 KiB` gzipped Studio module. |
-| Native desktop window | `surco-desktop` | macOS, Linux, Windows | macOS, Linux, Windows (Rust 1.100.0) | GPUI window + AccessKit roles/labels, isolated sub-workspace so GPUI never leaks into terminal/web lockfiles. No trackpad pinch gesture (zoom uses Cmd/Ctrl+wheel); release builds on macOS/Windows compile shaders ahead (Xcode / `fxc.exe`), while dev builds default to `runtime-shaders`. |
+| Native desktop window | `surco-desktop` | macOS, Linux, Windows | macOS, Linux, Windows | GPUI window + AccessKit roles/labels, isolated sub-workspace so GPUI never leaks into terminal/web lockfiles. No trackpad pinch gesture (zoom uses Cmd/Ctrl+wheel); release builds on macOS/Windows compile shaders ahead (Xcode / `fxc.exe`), while dev builds default to `runtime-shaders`. |
 
 ## Studio & export
 
@@ -96,4 +96,4 @@ cargo run --bin surco -- export ./site # export standalone static HTML catalog (
 - [docs/pieces.md](docs/pieces.md) — writing custom `Piece` and `LaysRegion` types and checking them with the guards.
 - [docs/applications.md](docs/applications.md) — `App`, `Turns`, effects, `Mailbox`, prompts, and headless/PTY testing.
 - [docs/hosts.md](docs/hosts.md) — how each host maps inputs, focus, overlays, scroll, links, and styling.
-- [CHANGELOG.md](CHANGELOG.md) — release history (breaking changes listed first per tag). Each release attaches the standalone Studio catalog export (`surco-studio-v<version>.tar.gz`, including the live WebAssembly browser Studio) to [GitHub Releases](https://github.com/eulke/surco/releases) and publishes it to GitHub Pages when enabled.
+- [CHANGELOG.md](CHANGELOG.md) — release history (breaking changes listed first per tag). Each release publishes the standalone Studio catalog (including the live WebAssembly browser Studio) to [GitHub Pages](https://eulke.github.io/surco/) and attaches `surco-studio-v<version>.tar.gz` to [GitHub Releases](https://github.com/eulke/surco/releases).

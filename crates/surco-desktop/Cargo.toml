@@ -4,7 +4,7 @@
 name = "surco-desktop"
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.100.0"
+rust-version = "1.100"
 license = "Apache-2.0"
 repository = "https://github.com/eulke/surco"
 description = "Native GPUI desktop window host with AccessKit semantics for Surco."

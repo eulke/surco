@@ -137,7 +137,7 @@ fn draw_row(choice: &WordChoice, (start, end): (usize, usize), glyphs: Glyphs, t
         0 => Line::new().plain(" "),
         _ => ellipsis(),
     };
-    for at in start..end {
+    for (at, word) in choice.words.iter().enumerate().take(end).skip(start) {
         let (slot, tone) = if at == chosen {
             (
                 Line::new().push(pointer, glyphs.pointer().to_string()),
@@ -149,7 +149,7 @@ fn draw_row(choice: &WordChoice, (start, end): (usize, usize), glyphs: Glyphs, t
         out = out
             .then(slot)
             .plain(" ")
-            .push(tone, to.text(&choice.words[at]).into_owned());
+            .push(tone, to.text(word).into_owned());
         if at + 1 < end || lost_after {
             out = out.plain(" ");
         }

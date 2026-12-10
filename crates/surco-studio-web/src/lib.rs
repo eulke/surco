@@ -1,4 +1,4 @@
-//! WebAssembly entry crate mounting [`surco_catalog::StudioApp`] in a browser.
+//! WebAssembly entry crate mounting `surco_catalog::StudioApp` in a browser.
 //!
 //! Denies `unsafe_code` and holds zero direct `wasm-bindgen` dependencies.
 
