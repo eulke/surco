@@ -13,7 +13,7 @@
 pub mod backend;
 pub mod host;
 
-pub use backend::{FrameDiffer, LinkSpan, TtyBackend, default_theme_for_paint};
+pub use backend::{FrameDiffer, LinkSpan, TtyBackend};
 pub use host::{BESIDE_MIN_COLUMNS, Config, Failure, Shutdown, run};
 
 #[cfg(test)]

@@ -9,12 +9,15 @@
 //! - `one-device [--check]`: confines raw terminal escapes to `surco-tty` and `unsafe` to `surco-web`'s WASM entry
 //! - `catalog [--check]`: verifies story and golden completeness
 //! - `palette`: solves minimum lightness adjustments for WCAG AA contrast floors
+//! - `web [--check] [--out <dir>]`: builds and audits the Studio WebAssembly bundle
+//! - `release <version> [--dry-run]`: validates green `main`, bumps version, updates `CHANGELOG.md`, and opens a release PR
 //! - `bench [--check]`: runs performance budget checks
 
 #![deny(unsafe_code)]
 
 mod checks;
 mod palette;
+mod release;
 mod web;
 
 use std::env;
@@ -72,9 +75,16 @@ fn main() -> ExitCode {
                 .map_or_else(|| root.join("target/surco-web"), |w| PathBuf::from(&w[1]));
             web::run_web(&root, &out_dir, check)
         }
+        "release" => {
+            let dry_run = args.iter().any(|a| a == "--dry-run");
+            let Some(version) = args.iter().skip(1).find(|a| !a.starts_with('-')) else {
+                return ExitCode::FAILURE;
+            };
+            release::run_release(&root, version, dry_run)
+        }
         _ => {
             eprintln!(
-                "Usage: cargo xtask <quick|ci|web|deps|words|pure-core|one-device|catalog|palette|bench> [--check]"
+                "Usage: cargo xtask <quick|ci|web|release|deps|words|pure-core|one-device|catalog|palette|bench> [--check]"
             );
             Ok(())
         }
