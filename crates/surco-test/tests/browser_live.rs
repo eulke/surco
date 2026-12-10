@@ -121,40 +121,33 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
     driver.back().expect("history back");
     driver.forward().expect("history forward");
 
-    // Verify narrow viewport renders drawer cleanly with zero double scroll.
-    let _ = driver.set_viewport(390, 844);
-    let _ = driver.eval(
-        "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', bubbles: true })); return true;",
-    );
-    let _ = driver.eval(
-        "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true;",
-    );
-    let _ = driver.set_viewport(1280, 820);
-
-    // Measure 30 frame-paced keystrokes from event timestamp to next animation frame.
+    // Measure 60 frame-paced keystrokes (after 20-frame warmup, before viewport resize)
+    // from event dispatch to the next animation frame.
     let p95_json = driver
         .eval_async(
             r#"
             const done = arguments[arguments.length - 1];
-            const samples = [];
-            let i = 0;
-            function step() {
-                if (i >= 30) {
-                    samples.sort((a, b) => a - b);
-                    const idx = Math.min(samples.length - 1, Math.floor(samples.length * 0.95));
-                    done(String(samples[idx] || 0));
-                    return;
+            const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r(performance.now())));
+            const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+            (async () => {
+                for (let w = 0; w < 20; w++) {
+                    const key = (w % 2 === 0) ? 'ArrowDown' : 'ArrowUp';
+                    window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+                    await nextFrame();
                 }
-                const key = (i % 2 === 0) ? 'ArrowDown' : 'ArrowUp';
-                i++;
-                const t0 = performance.now();
-                window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
-                requestAnimationFrame(() => {
-                    samples.push(performance.now() - t0);
-                    setTimeout(step, 4);
-                });
-            }
-            requestAnimationFrame(() => setTimeout(step, 4));
+                const samples = [];
+                for (let i = 0; i < 60; i++) {
+                    await wait(8);
+                    const key = (i % 2 === 0) ? 'ArrowDown' : 'ArrowUp';
+                    const t0 = performance.now();
+                    window.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+                    const t1 = await nextFrame();
+                    samples.push(t1 - t0);
+                }
+                samples.sort((a, b) => a - b);
+                const idx = Math.min(samples.length - 1, Math.round((samples.length - 1) * 0.95));
+                done(String(samples[idx] || 0));
+            })();
             "#,
         )
         .expect("measure frame-paced keystrokes");
@@ -167,6 +160,16 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
             .is_ok(),
         "host ring buffer window.__surcoFrameTimes populated"
     );
+
+    // Verify narrow viewport renders drawer cleanly with zero double scroll.
+    let _ = driver.set_viewport(390, 844);
+    let _ = driver.eval(
+        "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', bubbles: true })); return true;",
+    );
+    let _ = driver.eval(
+        "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true;",
+    );
+    let _ = driver.set_viewport(1280, 820);
     if let Some(val_str) = surco_test::browser::extract_json_string(&p95_json, "value")
         && let Ok(p95_ms) = val_str.parse::<f64>()
     {

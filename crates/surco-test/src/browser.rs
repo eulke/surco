@@ -255,6 +255,13 @@ impl BrowserDriver {
             format!("missing sessionId in webdriver response: {resp}")
         })?;
 
+        let _ = http_json(
+            port,
+            "POST",
+            &format!("/session/{session_id}/timeouts"),
+            Some(r#"{"script":60000}"#),
+        );
+
         Ok(Self {
             browser,
             port,

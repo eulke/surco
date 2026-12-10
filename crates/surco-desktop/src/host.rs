@@ -1945,8 +1945,8 @@ where
             window.focus(&focus, cx);
             entity
         });
-        cx.spawn(async move |cx: &mut gpui::AsyncApp| {
-            if let Ok(handle) = task.await {
+        cx.spawn(async move |cx: &mut gpui::AsyncApp| match task.await {
+            Ok(handle) => {
                 if let Some(path) = ready_file {
                     let _ = std::fs::write(path, "ready\n");
                 }
@@ -1966,6 +1966,12 @@ where
                             stats.max.as_micros(),
                         );
                     }
+                    let _ = cx.update(|cx| cx.quit());
+                }
+            }
+            Err(err) => {
+                eprintln!("surco-desktop open_window failed: {err:#}");
+                if hold_ms.is_some() {
                     let _ = cx.update(|cx| cx.quit());
                 }
             }
