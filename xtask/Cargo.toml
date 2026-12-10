@@ -5,10 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish = false
-description = "Workspace automation, dependency guards, source checks, palette solver, and benchmarks for Surco."
+description = "Workspace automation, dependency guards, source checks, palette solver, web builder, and benchmarks for Surco."
 
 [lints]
 workspace = true
 
 [dependencies]
 surco-tokens.workspace = true
+surco-web = { workspace = true, features = ["build"] }

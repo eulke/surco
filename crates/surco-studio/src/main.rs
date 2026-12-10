@@ -1,4 +1,5 @@
-//! `surco` CLI binary: interactive terminal studio and static catalog exporter.
+//! `surco` CLI binary: interactive terminal studio, browser loopback server,
+//! native desktop launcher, and static catalog exporter.
 
 #![deny(unsafe_code)]
 #![deny(
@@ -8,16 +9,22 @@
     clippy::unreachable
 )]
 
-use std::path::PathBuf;
-use std::process::ExitCode;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command as ProcessCommand, ExitCode};
+use std::thread;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use surco_catalog::catalog;
 use surco_cli::{ColorWhen, Terminal, TerminalEnv, clap_styles};
-use surco_core::components::{Cell, Column, Headline, Holds, Problem, Row, Table};
+use surco_core::components::{Cell, Column, Headline, Holds, Problem, Prose, Row, Table};
 use surco_core::{Doc, Leaving, Mark, NoopPerformer};
 use surco_studio::{StudioApp, export_static, export_summary_doc};
 use surco_tui::{Config, run};
+
+const WEB_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'";
 
 #[derive(Debug, Parser)]
 #[command(
@@ -36,11 +43,22 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Export the catalog as standalone static HTML pages into `<dir>`.
+    /// Export the catalog as standalone static HTML pages (and browser app if built) into `<dir>`.
     Export {
         /// Destination directory.
         dir: PathBuf,
     },
+    /// Serve the interactive browser catalog bundle on loopback (`127.0.0.1`).
+    Web {
+        /// Directory containing the built browser bundle (default: `target/surco-web`).
+        #[arg(long, default_value = "target/surco-web")]
+        dir: PathBuf,
+        /// Loopback port (`0` picks an available ephemeral port).
+        #[arg(long, default_value_t = 4173)]
+        port: u16,
+    },
+    /// Launch the native GPUI desktop studio window.
+    Desktop,
     /// Print every catalog story as a terminal table.
     List,
 }
@@ -74,7 +92,7 @@ fn main() -> ExitCode {
             Ok(summary) => {
                 let doc = Doc::new()
                     .with(Headline::done("export").edge(format!("{} files", summary.pages_written)))
-                    .with(surco_core::components::Prose::new(format!(
+                    .with(Prose::new(format!(
                         "Wrote static catalog to {}",
                         summary.out_dir.display()
                     )));
@@ -88,6 +106,8 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some(Command::Web { dir, port }) => serve_web(&dir, port, &term),
+        Some(Command::Desktop) => launch_desktop(&term),
         Some(Command::List) => {
             let mut table = Table::new(vec![
                 Column::new("ID", Holds::Words),
@@ -106,6 +126,134 @@ fn main() -> ExitCode {
                 .with(table);
             print!("{}", term.draw(&doc));
             ExitCode::SUCCESS
+        }
+    }
+}
+
+fn serve_web(dir: &Path, port: u16, term: &Terminal) -> ExitCode {
+    if !dir.join("index.html").is_file() {
+        let doc = Doc::new()
+            .with(Problem::error(
+                format!("missing browser bundle at {}", dir.display()),
+                None,
+            ))
+            .with(Prose::new(
+                "Run `cargo xtask web` first to build the Studio browser module.",
+            ));
+        eprint!("{}", term.draw(&doc));
+        return ExitCode::FAILURE;
+    }
+    let listener = match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(l) => l,
+        Err(err) => {
+            let doc = Doc::new().with(Problem::error(err.to_string(), None));
+            eprint!("{}", term.draw(&doc));
+            return ExitCode::FAILURE;
+        }
+    };
+    let bound_port = listener.local_addr().map_or(port, |a| a.port());
+    let doc = Doc::new()
+        .with(Headline::done("surco web").edge(format!("http://127.0.0.1:{bound_port}/")))
+        .with(Prose::new(format!(
+            "Serving browser Studio from {} on loopback (Ctrl+C to stop).",
+            dir.display()
+        )));
+    print!("{}", term.draw(&doc));
+
+    for stream in listener.incoming().flatten() {
+        let root = dir.to_path_buf();
+        let _ = thread::spawn(move || handle_http(stream, &root));
+    }
+    ExitCode::SUCCESS
+}
+
+fn handle_http(mut stream: TcpStream, root: &Path) {
+    let Ok(cloned) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(cloned);
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+        return;
+    }
+    let raw = req_line.split_whitespace().nth(1).unwrap_or("/");
+    let clean = raw.split('?').next().unwrap_or("/");
+    let rel = clean.trim_start_matches('/');
+    if rel.contains("..") {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    }
+    let mut target = if rel.is_empty() {
+        root.join("index.html")
+    } else {
+        root.join(rel)
+    };
+    if !target.is_file() && !rel.contains('.') {
+        target = root.join("index.html");
+    }
+    let Ok(body) = fs::read(&target) else {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        return;
+    };
+    let mime = match target.extension().and_then(|e| e.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        Some("svg") => "image/svg+xml",
+        _ => "application/octet-stream",
+    };
+    let header = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nContent-Security-Policy: {WEB_CSP}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(&body);
+    let _ = stream.flush();
+}
+
+fn launch_desktop(term: &Terminal) -> ExitCode {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(sibling) = exe.parent().map(|p| p.join("surco-desktop-studio"))
+        && sibling.is_file()
+    {
+        return run_child(ProcessCommand::new(sibling), term);
+    }
+    let manifest = PathBuf::from("crates/surco-desktop/Cargo.toml");
+    if manifest.is_file() {
+        let mut cmd = ProcessCommand::new("cargo");
+        cmd.args([
+            "run",
+            "--manifest-path",
+            "crates/surco-desktop/Cargo.toml",
+            "--bin",
+            "surco-desktop-studio",
+        ]);
+        return run_child(cmd, term);
+    }
+    let doc = Doc::new()
+        .with(Problem::error("surco-desktop-studio binary not found", None))
+        .with(Prose::new(
+            "Build it with `cargo run --manifest-path crates/surco-desktop/Cargo.toml --bin surco-desktop-studio`.",
+        ));
+    eprint!("{}", term.draw(&doc));
+    ExitCode::FAILURE
+}
+
+fn run_child(mut cmd: ProcessCommand, term: &Terminal) -> ExitCode {
+    match cmd.status() {
+        Ok(status) if status.success() => ExitCode::SUCCESS,
+        Ok(status) => ExitCode::from(status.code().unwrap_or(1) as u8),
+        Err(err) => {
+            let doc = Doc::new().with(Problem::error(err.to_string(), None));
+            eprint!("{}", term.draw(&doc));
+            ExitCode::FAILURE
         }
     }
 }

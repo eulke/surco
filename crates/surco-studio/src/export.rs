@@ -80,7 +80,14 @@ pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
             .push((story.id, story.title, rel));
     }
 
-    let index_html = render_index(&by_family, pages_written);
+    let mut has_web_app = false;
+    if let Some(bundle_dir) = find_web_bundle_dir()
+        && copy_web_bundle(&bundle_dir, out_dir).is_ok()
+    {
+        has_web_app = true;
+    }
+
+    let index_html = render_index(&by_family, pages_written, has_web_app);
     fs::write(out_dir.join("index.html"), index_html)?;
     pages_written += 1;
 
@@ -90,9 +97,44 @@ pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
     })
 }
 
+fn find_web_bundle_dir() -> Option<PathBuf> {
+    if let Ok(custom) = std::env::var("SURCO_WEB_BUNDLE_DIR") {
+        let p = PathBuf::from(custom);
+        if p.join("index.html").is_file() && p.join("pkg").is_dir() {
+            return Some(p);
+        }
+    }
+    let default = PathBuf::from("target/surco-web");
+    if default.join("index.html").is_file() && default.join("pkg").is_dir() {
+        return Some(default);
+    }
+    None
+}
+
+fn copy_web_bundle(src: &Path, dest: &Path) -> io::Result<()> {
+    let app_dir = dest.join("app");
+    copy_dir_recursive(src, &app_dir)
+}
+
+fn copy_dir_recursive(src: &Path, dest: &Path) -> io::Result<()> {
+    fs::create_dir_all(dest)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dest.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &dst_path)?;
+        } else if ty.is_file() {
+            fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
+}
+
 fn render_index(
     by_family: &BTreeMap<Family, Vec<(&str, &str, String)>>,
     story_count: usize,
+    has_web_app: bool,
 ) -> String {
     let mut sections = String::new();
     for (family, entries) in by_family {
@@ -111,9 +153,14 @@ fn render_index(
         sections.push_str("</ul></section>");
     }
 
+    let app_banner = if has_web_app {
+        "<p><a class=\"s-btn s-primary\" href=\"app/index.html\">Open Interactive Browser Studio</a></p>"
+    } else {
+        ""
+    };
     let css = adaptive_stylesheet();
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n<title>Surco Catalog</title>\n<style>\n{css}\n</style>\n</head>\n<body>\n<main class=\"s-doc s-stack s-axis-v s-gap-lg\" style=\"max-width:60rem;margin:0 auto\">\n<header><h1 class=\"s-type-title1\">Surco Catalog</h1><p class=\"s-type-caption\">{story_count} stories across {} families</p></header>\n{sections}\n</main>\n</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n<title>Surco Catalog</title>\n<style>\n{css}\n</style>\n</head>\n<body>\n<main class=\"s-doc s-stack s-axis-v s-gap-lg\" style=\"max-width:60rem;margin:0 auto\">\n<header><h1 class=\"s-type-title1\">Surco Catalog</h1><p class=\"s-type-caption\">{story_count} stories across {} families</p>{app_banner}</header>\n{sections}\n</main>\n</body>\n</html>\n",
         by_family.len()
     )
 }

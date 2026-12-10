@@ -21,6 +21,7 @@ pub mod drawing;
 pub mod facts;
 pub mod state;
 pub mod story;
+pub mod studio;
 
 pub use apps::{CanvasApp, Catalog200App};
 pub use drawing::large_benchmark_chart;
@@ -28,6 +29,7 @@ pub use story::{
     BoxedPrompt, ErasedApp, ErasedPerformer, ErasedPrompt, Family, NoopErasedPerformer, PureApp,
     RunningStoryApp, RunningStoryPerformer, Story, StoryEffect, StoryKind, StoryNews,
 };
+pub use studio::StudioApp;
 
 /// Returns all canonical Surco stories across every family and story kind.
 #[must_use]

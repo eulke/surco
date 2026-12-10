@@ -15,6 +15,7 @@
 
 mod checks;
 mod palette;
+mod web;
 
 use std::env;
 use std::path::PathBuf;
@@ -63,9 +64,17 @@ fn main() -> ExitCode {
         "quick" => run_quick(&root),
         "ci" => run_ci(&root),
         "bench" => run_bench(&root),
+        "web" => {
+            let check = args.iter().any(|a| a == "--check");
+            let out_dir = args
+                .windows(2)
+                .find(|w| w[0] == "--out")
+                .map_or_else(|| root.join("target/surco-web"), |w| PathBuf::from(&w[1]));
+            web::run_web(&root, &out_dir, check)
+        }
         _ => {
             eprintln!(
-                "Usage: cargo xtask <quick|ci|deps|words|pure-core|one-device|catalog|palette|bench> [--check]"
+                "Usage: cargo xtask <quick|ci|web|deps|words|pure-core|one-device|catalog|palette|bench> [--check]"
             );
             Ok(())
         }

@@ -4,18 +4,21 @@ Each host renders `Doc`, `Asks`, or `App` in one medium without duplicating comp
 
 ## Input and capability matrix
 
-| Capability | Stream & inline (`surco-cli`) | Full-screen TUI (`surco-tui`) | Markdown (`surco-markdown`) | Static HTML (`surco-web`) |
-|---|---|---|---|---|
-| Entry point | `Terminal::draw`, `hold`, `LiveRegion` | `surco_tui::run` | `page`, `description`, `chat` | `Page::new(title).draw` |
-| Keys | Parsed by `surco-tty` into `Stroke` | Parsed by `surco-tty` into `Stroke` | Static | Buttons show `aria-keyshortcuts` and `<kbd>` |
-| Paste | Bracketed paste as `Asked::Paste` | Bracketed paste as `Input::Paste` | Static | Native field value |
-| Mouse capture | Off (native selection preserved) | Off (native selection preserved) | N/A | Native clicks & links |
-| Idle wait | Blocks on `surco-tty::Reader` | Blocks on channel (`0` wakeups on Unix when `pulse() == None`; 50 ms slices on Windows) | N/A | N/A |
-| Hyperlinks | OSC 8 (`Web`, `Mail`, `File` when enabled) | OSC 8 with per-frame target diffing | Markdown links | `<a>` for `Web`/`Mail`/`Within`; `data-path` for `File` |
-| `Ask::Copy` | N/A | OSC 52 clipboard sequence | N/A | Copy button with hashed inline script |
-| `Ask::Bell` | N/A | Terminal `BEL` | N/A | N/A |
-| Overlays | N/A | Centered modal box / drawer / choice box | Static | `<dialog>` |
-| Screen reader / A11y | ASCII zero-fact-loss | ASCII zero-fact-loss | Plain fallback in `chat` | ARIA landmarks, `:focus-visible`, `rem` scale, `forced-colors`, `prefers-reduced-motion`, `sr-only` chart tables |
+| Capability | Stream & inline (`surco-cli`) | Full-screen TUI (`surco-tui`) | Markdown (`surco-markdown`) | Browser app & static HTML (`surco-web`) | Desktop window (`surco-desktop`) |
+|---|---|---|---|---|---|
+| Entry point | `Terminal::draw`, `hold`, `LiveRegion` | `surco_tui::run` | `page`, `description`, `chat` | `Page::new(title).draw` / `surco_web::mount` | `surco_desktop::run` |
+| `Posture` | `Terminal` | `Terminal` (`chrome: None`) | Static | `Web` (before first `Pulse`) | `Desktop` (before first `Pulse`) |
+| Keys | Parsed by `surco-tty` into `Stroke` | Parsed by `surco-tty` into `Stroke` | Static | Window `keydown` -> `Stroke` (bypassed while typing/composing in fields) | GPUI `KeyDownEvent` -> `Stroke` (`EntityInputHandler` owns field text/IME) |
+| Paste | Bracketed paste as `Asked::Paste` | Bracketed paste as `Input::Paste` | Static | Native field paste / `Input::Edit` | `Cmd/Ctrl+V` -> `Input::Paste` |
+| Pointer & Canvas | Off (native selection preserved) | Off (native selection preserved) | N/A | Root click/pointer/wheel/pinch; local port-drag rubber-band -> `CanvasInput::Connect` | GPUI click/drag/wheel; hit-tested boxes & ports; local rubber-band -> `CanvasInput::Connect` |
+| Navigation | N/A | In-app state | Links | History API (`pushState`/`replaceState`/`popstate`) <-> `Ask::Navigate`/`Input::Navigate` | In-app history stack (`Cmd+[`/`Cmd+]`) <-> `Ask::Navigate`/`Input::Navigate` |
+| `Input::Drop` | N/A | N/A | N/A | `dragover`/`drop` on `[data-part]` (`Dropped::Text`, `Dropped::File`) | `DesktopHost::deliver_drop` (`Dropped::Text`, `Dropped::File`, `Dropped::Path`) |
+| `Ask::Notify` | N/A | N/A | N/A | Live `role="status"` banner invoking `NotifyAction::Pick \| Navigate` | Compact banner / tray action invoking `NotifyAction::Pick \| Navigate` |
+| Idle wait | Blocks on `surco-tty::Reader` | Blocks on channel (`0` wakeups on Unix when `pulse() == None`; 50 ms slices on Windows) | N/A | Browser event loop; visibility-aware pulse | OS window event loop |
+| Hyperlinks | OSC 8 (`Web`, `Mail`, `File` when enabled) | OSC 8 with per-frame target diffing | Markdown links | `<a>` for `Web`/`Mail`/`Within`; `file://` for `File` | Rendered spans + clipboard/open |
+| `Ask::Copy` | N/A | OSC 52 clipboard sequence | N/A | `navigator.clipboard.writeText` | Native OS clipboard (`ClipboardItem`) |
+| Overlays | N/A | Centered modal box / drawer / choice box | Static | `<dialog>.showModal()` (`Box`/`Confirmation`/`Drawer`), anchored `Popover`, focus restoration | Modal sheet / slide-in `Drawer` / anchored `Popover`, focus restoration |
+| Screen reader / A11y | ASCII zero-fact-loss | ASCII zero-fact-loss | Plain fallback in `chat` | ARIA roles/labels, `:focus-visible`, `rem` scale, `forced-colors`, `prefers-reduced-motion`, `sr-only` chart tables | AccessKit roles and `aria_label`s on controls, groups, landmarks, and dialogs |
 
 ## Terminal device (`surco-tty`)
 
@@ -31,7 +34,21 @@ Each host renders `Doc`, `Asks`, or `App` in one medium without duplicating comp
 - `description(&doc, limit)`: progressively omits code lines (`Leaves::NoCodeLines`) and fold bodies (`Leaves::NoFolds`) to stay under a character budget while stating what was omitted.
 - `chat(&doc, Limits)`: emits outline diagrams and open titled folds (zero HTML), packs whole pieces under `limits.markdown`, splits oversized pieces cleanly across code fences (closing and reopening) and tables (repeating headers), and produces screen-reader `plain` text under `limits.plain`.
 
-## Static HTML (`surco-web`)
+## Browser host & static HTML (`surco-web`)
 
 - `stylesheet(&theme)` and `adaptive_stylesheet()` emit CSS custom properties (`--s-*`), `rem` typography/spacing, `:focus-visible` focus rings using `theme.page.focus`, `@media (forced-colors: active)`, and `@media (prefers-reduced-motion: reduce)`.
 - `Page::new(title).draw(&doc)` produces a zero-network HTML5 document with a SHA-256 CSP script hash (`script-src 'sha256-...'`), automatic heading TOC when at least two headings are present, and inline SVG diagrams.
+- `surco_web::mount(app, performer, root)` runs any `App` on `wasm32-unknown-unknown`:
+  - Patches the live DOM keyed by `data-part`, skipping unchanged `Element::Memo` subtrees in `O(1)` and moving siblings around any focused or composing element without detaching it.
+  - Preserves native browser Undo (`Cmd/Ctrl+Z`) and Safari IME carets by never rewriting `input.value` when unchanged or during active composition (`compositionstart`..`compositionend`).
+  - Virtualizes long `List`, `Stream`, and `Code` regions around their tracked scroll offset.
+  - Records event-to-`requestAnimationFrame` timings in a 1,000-entry ring buffer on `window.__surcoFrameTimes`.
+- Behind the native `build` feature, `surco_web::build_bundle` runs `wasm-bindgen-cli-support` as a library (zero Node), writes `surco.css` and a strict-CSP `index.html`, reports gzipped size, and audits the `.wasm` import section.
+- `crates/surco-web/src/wasm_entry.rs` is the sole module in the workspace permitted `allow(unsafe_code)`, exporting `export_web_app!` so consumer WASM crates deny `unsafe_code` and carry zero direct `wasm-bindgen` dependencies.
+
+## Desktop window (`surco-desktop`)
+
+- Isolated in its own sub-workspace (`crates/surco-desktop`, excluded from root `[workspace]`) so GPUI never enters the lockfile of terminal or web consumers and requires Rust 1.100.0 only for desktop builds.
+- Consumer crates configure `Window`, `WindowGeometry`, `Menu`, and `Tray` without importing any GPUI symbol.
+- Keeps persistent state under `PartId` (focus, scroll offsets, split divider ratios, fold open state, canvas pan/zoom and live port-drag rubber-band preview, field IME composing range) across frame redraws and asynchronous `News`.
+- Records the last 1,000 frame durations (`DesktopHost::frame_stats()`) and exposes `DesktopHost` directly to GPUI `TestAppContext` headless tests across macOS, Linux, and Windows.

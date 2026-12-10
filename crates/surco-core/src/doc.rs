@@ -367,9 +367,13 @@ impl Doc {
     pub fn boxes(&self, to: &Boxes) -> Element {
         let mut children = Vec::with_capacity(self.entries.len());
         for (idx, entry) in self.entries.iter().enumerate() {
-            let seg = format!("p{idx}");
-            let child_ctx = to.within(&seg);
-            children.push(entry.piece.boxes(&child_ctx));
+            if entry.piece.as_any().is::<MemoPiece>() {
+                children.push(entry.piece.boxes(to));
+            } else {
+                let seg = format!("p{idx}");
+                let child_ctx = to.within(&seg);
+                children.push(entry.piece.boxes(&child_ctx));
+            }
         }
         if children.len() == 1 {
             children.remove(0)

@@ -1,9 +1,11 @@
-//! Static HTML5, CSS custom-property token sheet, and inline SVG host for Surco.
+//! Static HTML5, CSS custom-property token sheet, SVG diagrams, and WebAssembly
+//! browser application host for Surco.
 //!
 //! Maps [`surco_core::Element`] trees to semantic HTML5 + SVG, generates a
 //! `rem`-scaled stylesheet with focus rings, `forced-colors`, and reduced-motion
-//! rules, and wraps documents in a zero-network standalone [`Page`] with a
-//! SHA-256 CSP script hash.
+//! rules, wraps static documents in a zero-network standalone [`Page`] with a
+//! SHA-256 CSP script hash, and mounts live [`surco_core::App`] instances in
+//! browsers on `wasm32-unknown-unknown`.
 
 #![deny(unsafe_code)]
 #![deny(
@@ -14,14 +16,29 @@
 )]
 #![cfg_attr(test, allow(clippy::unreachable))]
 
+#[cfg(feature = "build")]
+pub mod build;
 pub mod csp;
+#[cfg(target_arch = "wasm32")]
+pub mod mount;
 pub mod page;
 pub mod render;
 pub mod style;
+pub mod vdom;
+pub mod wasm_entry;
 
+#[cfg(feature = "build")]
+pub use build::{
+    WebBuild, WebBuildReport, build_bundle, gzip_size, parse_wasm_imports, verify_wasm_imports,
+};
+#[cfg(target_arch = "wasm32")]
+pub use mount::{Mounted, Root, mount, mount_selector};
 pub use page::Page;
 pub use render::{Rendered, TocEntry, esc, render_element, render_screen};
 pub use style::{adaptive_stylesheet, stylesheet};
+pub use vdom::{
+    HostUiState, PatchMetrics, VElement, VNode, build_element_vdom, build_screen_vdom, patch_vnode,
+};
 
 #[cfg(test)]
 mod tests {
