@@ -1,0 +1,3 @@
+Stack(axis=Vertical, gap=Xs, align=Stretch, wrap=false)
+  Table(head=true, facts=false, sr_only=false, cols=["file", "added", "removed"], rows=2)
+  Text(role=Caption, wrap=true, "1 more file, +5 −2")

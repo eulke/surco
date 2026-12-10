@@ -1,0 +1,14 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Workspace automation, dependency guards, source checks, palette solver, and benchmarks for Surco."
+
+[lints]
+workspace = true
+
+[dependencies]
+surco-tokens.workspace = true

@@ -1,0 +1,1 @@
+Canvas(part="p0/canvas", boxes=3, edges=2, connecting=Some("build"))

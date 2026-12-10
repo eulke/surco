@@ -1,0 +1,5 @@
+␛[2mnext␛[0m
+  ␛[1mcargo test --workspace␛[0m   ␛[2mrun full workspace test suite␛[0m
+
+␛[2mcargo fmt --all -- --check␛[0m
+␛[2mcargo clippy --workspace --all-targets -- -D warnings␛[0m

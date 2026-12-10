@@ -1,5 +1,5 @@
 /// What a [`Stroke`](super::Stroke) asks of a prompt.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Press<T> {
     /// It stays, drawn again.
     Stay,

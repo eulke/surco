@@ -1,10 +1,21 @@
 //! A caution a reader acts on: the observed fact, its consequence, and how to fix it.
 
-use super::Fix;
+use surco_tokens::{Space, Tone, TypeRole};
+
+use crate::boxes::{Boxes, Element, GroupRole};
+use crate::cells::Cells;
+use crate::components::checklist::{Fix, hangers_cells, hangers_markup};
+use crate::components::document::Marked;
+use crate::glyphs::Mark;
+use crate::line::Line;
+use crate::markup::{self, Markup};
+use crate::piece::Piece;
+use crate::width::{INDENT, LABEL_WIDTH};
+use crate::words;
 
 /// What stands against a decision or action: the fact, what it means (`so`),
 /// and what fixes it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Concern {
     pub fact: String,
     pub so: String,
@@ -12,7 +23,6 @@ pub struct Concern {
 }
 
 impl Concern {
-    /// Creates a concern with `fact`, impact `so`, and remediation `fix`.
     #[must_use]
     pub fn new(fact: impl Into<String>, so: impl Into<String>, fix: Fix) -> Self {
         Self {
@@ -23,22 +33,65 @@ impl Concern {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::glyphs::InAscii;
+impl Piece for Concern {
+    fn cells(&self, to: &Cells) -> Vec<Line> {
+        let mut lines = Marked {
+            mark: Mark::Caution,
+            items: vec![self.fact.clone()],
+        }
+        .cells(to);
+        let step = to.measure(&to.glyphs.mark(Mark::Caution).to_string()) + 1;
+        let label_at = step + to.measure(INDENT);
+        lines.extend(hangers_cells(
+            (Some(self.so.as_str()), Some(&self.fix)),
+            label_at,
+            label_at + LABEL_WIDTH + 1,
+            false,
+            to,
+        ));
+        lines
+    }
 
-    #[test]
-    fn concern_folds_all_fields_to_ascii() {
-        let concern = Concern::new(
-            "missing lockfile — unverified",
-            "builds may drift",
-            Fix::said("run `cargo generate-lockfile`")
-                .with_paste(["cargo generate-lockfile".into()]),
+    fn markup(&self, to: &Markup) -> String {
+        let fact = markup::item(
+            &format!("- {} ", to.glyphs().mark(Mark::Caution)),
+            "  ",
+            &markup::plain_text(&self.fact),
         );
-        let ascii = concern.in_ascii();
-        assert_eq!(ascii.fact, "missing lockfile -- unverified");
-        assert_eq!(ascii.so, "builds may drift");
-        assert_eq!(ascii.fix.paste, ["cargo generate-lockfile"]);
+        format!("{fact}{}", hangers_markup(Some(&self.so), Some(&self.fix)))
+    }
+
+    fn boxes(&self, _to: &Boxes) -> Element {
+        Element::Group {
+            role: GroupRole::Status,
+            label: self.fact.clone(),
+            child: Box::new(Element::column(
+                Space::Xs,
+                vec![
+                    Element::Status {
+                        mark: Mark::Caution,
+                        label: self.fact.clone(),
+                    },
+                    Element::Text {
+                        lines: vec![
+                            Line::new()
+                                .push(Tone::Muted, format!("{} ", words::SO))
+                                .plain(self.so.as_str()),
+                        ],
+                        role: TypeRole::Caption,
+                        wrap: true,
+                    },
+                    Element::Text {
+                        lines: vec![
+                            Line::new()
+                                .push(Tone::Muted, format!("{} ", words::FIX))
+                                .plain(self.fix.said.as_str()),
+                        ],
+                        role: TypeRole::Caption,
+                        wrap: true,
+                    },
+                ],
+            )),
+        }
     }
 }

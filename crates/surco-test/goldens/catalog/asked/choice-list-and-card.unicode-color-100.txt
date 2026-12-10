@@ -1,0 +1,13 @@
+ ␛[2m▸␛[0m ␛[2mtype to filter␛[0m
+
+␛[1;35m▸␛[0m ␛[1mfmt      ␛[0mFormat workspace
+  clippy   Lint all targets
+  test     Run unit tests
+
+␛[1;35m▎␛[0m ␛[1;35m◆␛[0m ␛[1mApprove release candidate␛[0m
+␛[1;35m▎␛[0m   All automated checks passed on 3 platforms.
+␛[1;35m▎␛[0m
+␛[1;35m▎␛[0m ␛[1;35m◆␛[0m ␛[1;35mreview␛[0m
+␛[1;35m▎␛[0m
+␛[1;35m▎␛[0m ␛[1;35m▸␛[0m ␛[1mapprove  ␛[0mmerge to main
+␛[1;35m▎␛[0m   hold     keep branch open

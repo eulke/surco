@@ -19,14 +19,13 @@
 use std::ops::Range;
 
 use super::lex::Language;
-use crate::glyphs::InAscii;
 
 mod read;
 
 use read::{Read, collapsed};
 
 /// What proposed code is to the existing code at that location.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Against {
     /// Nothing stands there: all of it is new.
     New,
@@ -55,34 +54,15 @@ impl Against {
     }
 }
 
-impl InAscii for Against {
-    fn in_ascii(&self) -> Self {
-        match self {
-            Against::New => Against::New,
-            Against::Unchanged => Against::Unchanged,
-            Against::Modified(marks) => Against::Modified(marks.in_ascii()),
-            Against::Uncompared => Against::Uncompared,
-        }
-    }
-}
-
 /// Code read against the code it changes, word by word: each of its lines
 /// as the parts it reads in, one entry a line of the proposed code's.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Marks {
     pub lines: Vec<Vec<Part>>,
 }
 
-impl InAscii for Marks {
-    fn in_ascii(&self) -> Self {
-        Marks {
-            lines: self.lines.in_ascii(),
-        }
-    }
-}
-
 /// A run of a modified line.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Part {
     /// Text the code keeps of the existing code, or what stands between words.
     Kept(String),
@@ -90,16 +70,6 @@ pub enum Part {
     Added(String),
     /// Words of the existing code it takes out, where they stood.
     Removed(String),
-}
-
-impl InAscii for Part {
-    fn in_ascii(&self) -> Self {
-        match self {
-            Part::Kept(text) => Part::Kept(text.in_ascii()),
-            Part::Added(text) => Part::Added(text.in_ascii()),
-            Part::Removed(text) => Part::Removed(text.in_ascii()),
-        }
-    }
 }
 
 /// The most cells the table that compares two codes word by word holds —

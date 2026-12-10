@@ -1,0 +1,8 @@
+up/down move ; enter open ; esc back ; q quit
+
+Navigation
+
+up/down  move
+enter    open
+esc      back
+q        quit

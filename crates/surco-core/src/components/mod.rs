@@ -1,71 +1,79 @@
-//! Domain-agnostic semantic document components that render across terminal,
-//! TUI, Markdown, and web surfaces.
+//! Stock pieces across all seven families (Facts, Document, State, Keys,
+//! Asked, Composition, Drawing) and full-screen layout types.
 
-mod attention;
-mod card;
-mod checklist;
-mod choice_list;
-mod concern;
-mod decision;
-mod desk;
-mod diffstat;
-mod document;
-mod evidence;
-mod feed;
-mod fields;
-mod finding_list;
-mod form;
-mod gist;
-mod headline;
-mod horizon;
-mod in_ascii;
-mod key_list;
-mod labelled;
-mod legend;
-mod meter;
-mod next;
-mod noted;
-mod overlay;
-mod problem;
-mod said;
-mod screen;
-mod scroll;
-mod segment_bar;
-mod status;
-mod survey;
-mod table;
-mod typed_answer;
-mod word_choice;
-mod wordmark;
+pub mod attention;
+pub mod card;
+pub mod checklist;
+pub mod choice_list;
+pub mod code_piece;
+pub mod composition;
+pub mod concern;
+pub mod controls;
+pub mod diffstat;
+pub mod document;
+pub mod excerpt;
+pub mod feed;
+pub mod fields;
+pub mod form;
+pub mod furrow;
+pub mod gist;
+pub mod headline;
+pub mod horizon;
+pub mod key_list;
+pub mod labelled;
+pub mod legend;
+pub mod markdown;
+pub mod meter;
+pub mod next;
+pub mod noted;
+pub mod overlay;
+pub mod problem;
+pub mod said;
+pub mod screen;
+pub mod scroll;
+pub mod segment_bar;
+pub mod status;
+pub mod survey;
+pub mod table;
+pub mod typed_answer;
+pub mod word_choice;
+pub mod wordmark;
 
-pub use crate::diagram::Diagram;
 pub use attention::{Answer, Attention};
 pub use card::{Card, CardBadge, CardBody, ChoiceRow, Choices, RoundRow, RoundState, TypedRow};
 pub use checklist::{Check, Checklist, ChecklistFold, Fix, Found};
 pub use choice_list::ChoiceList;
+pub use code_piece::{Code, CodeAnnotation};
+pub use composition::{
+    Badge, Bar, Chart, ChartEntry, Cohort, Columns, Divider, Grid, Panel, Pill, Sparkline, Split,
+    SummaryStrip, Tree, TreeNode,
+};
 pub use concern::Concern;
-pub use decision::{Chosen, Decision, DecisionOption};
-pub use desk::{Desk, DeskFoot, FootRow, Pane, RailGroup, RailRow};
+pub use controls::{Select, TextArea, Toggle};
 pub use diffstat::{COLUMNS, Diffstat, FileRow, MoreFiles};
-pub use document::{Against, Code, Fold, Lead, Marked, Marks, Note, Part, Prose, Section, Title};
-pub use evidence::{Evidence, QUOTED, Whole};
+pub use document::{Fold, Heading, Lead, Lines, Marked, Note, Prose, Rows, Section, Title};
+pub use excerpt::{Excerpt, QUOTED, Whole};
 pub use feed::{Feed, FeedRow};
 pub use fields::{Field, Fields, Reads};
-pub use finding_list::{FindingList, FindingNote, FindingRow};
 pub use form::{Form, FormFoot, FormRow, FormStep, FormValue};
+pub use furrow::{CELLS_A_STEP, Furrow, FurrowStep};
 pub use gist::Gist;
 pub use headline::Headline;
 pub use horizon::Horizon;
 pub use key_list::KeyList;
 pub use labelled::{Labelled, LabelledRow};
-pub use legend::{Binding, Keys, Legend};
+pub use legend::{Binding, Legend};
+pub use markdown::Markdown;
 pub use meter::{Meter, Time};
 pub use next::{Next, SameAtAShell};
 pub use noted::Noted;
-pub use overlay::Overlay;
+pub use overlay::{Overlay, OverlayKind};
 pub use problem::{Place, Problem, Refusal, Severity};
 pub use said::{PathNote, Paths, Said};
-pub use screen::{Measure, Region, Screen, ScreenLaid, Side, SideAt};
+pub use screen::{
+    BESIDE_FROM, Measure, OverlayBoxes, Region, Screen, ScreenBoxes, ScreenCells, ScreenLaid, Side,
+    SideEdge, SideWidth,
+};
 pub use scroll::{Laid, Sight};
 pub use segment_bar::{Segment, SegmentBar};
 pub use status::{Count, StatusMark, Tally};
@@ -74,7 +82,3 @@ pub use table::{Cell, Column, Holds, Row, Table};
 pub use typed_answer::TypedAnswer;
 pub use word_choice::WordChoice;
 pub use wordmark::Wordmark;
-
-pub(crate) fn is_false(value: &bool) -> bool {
-    !*value
-}

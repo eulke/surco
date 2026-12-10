@@ -1,0 +1,30 @@
+[package]
+name = "surco-tty"
+description = "Unified terminal device, ANSI/OSC painter, control sequences, and VT/kitty input parser for Surco"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[dependencies]
+surco-tokens = { workspace = true }
+surco-core = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true }
+signal-hook = { workspace = true }
+
+[target.'cfg(not(unix))'.dependencies]
+crossterm = { workspace = true }
+
+[dev-dependencies]
+portable-pty = { workspace = true }
+
+[lints]
+workspace = true

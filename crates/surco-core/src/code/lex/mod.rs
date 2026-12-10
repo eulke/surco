@@ -13,13 +13,12 @@ mod tests;
 use std::ops::Range;
 use std::path::Path;
 
-use crate::glyphs::InAscii;
 use literal::{Close, Escape, Hole, Holes, Literal};
 pub use literal::{Fence, Fences, MIN_FENCE, fence_left_open, is_word};
 
 /// A language the lexer reads, by how its source writes comments and
 /// literals.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Language {
     Rust,
     /// C and C++, which write comments and literals alike.
@@ -43,12 +42,6 @@ pub enum Language {
     Css,
     /// HTML documents.
     Html,
-}
-
-impl InAscii for Language {
-    fn in_ascii(&self) -> Self {
-        *self
-    }
 }
 
 /// Every extension the lexer knows: the language a file of it is written
@@ -255,7 +248,7 @@ pub(crate) fn words(text: &str, language: Option<Language>) -> Vec<Range<usize>>
 
 /// `gap`, what stands between two words of code in `language`, without its
 /// comments: the whitespace and the commas a reader sees between them.
-pub(crate) fn uncommented(gap: &str, language: Option<Language>) -> String {
+pub fn uncommented(gap: &str, language: Option<Language>) -> String {
     tokens(gap, language)
         .into_iter()
         .filter(|token| token.kind != Kind::Comment)

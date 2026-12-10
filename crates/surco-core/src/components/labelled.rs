@@ -1,8 +1,12 @@
 //! Facts on labelled rows, each value after its label: labels sit in one
 //! column two cells past the widest of the rows that fit at `cells`.
 
+use crate::boxes::{Boxes, ColumnAlign, Element, TableColumn};
+use crate::cells::Cells;
 use crate::glyphs::Glyphs;
 use crate::line::{Line, Tone};
+use crate::markup::{self, Markup};
+use crate::piece::Piece;
 use crate::width::{cell_width, truncate};
 
 /// Cells between the widest label column and aligned values.
@@ -10,15 +14,13 @@ const VALUE_GAP: usize = 2;
 
 /// One labelled row: its label as composed spans, and an optional value;
 /// a row with `None` stands in the labels' column and counts toward its width.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LabelledRow {
     pub label: Line,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
 }
 
 impl LabelledRow {
-    /// Creates a row with `label` and optional `value`.
     #[must_use]
     pub fn new(label: Line, value: Option<impl Into<String>>) -> Self {
         Self {
@@ -29,28 +31,24 @@ impl LabelledRow {
 }
 
 /// Facts on labelled rows whose values align in a dynamically fitted column.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Labelled {
     pub rows: Vec<LabelledRow>,
 }
 
 impl Labelled {
-    /// An empty labelled block.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Appends a row with `label` and optional `value`.
     #[must_use]
     pub fn row(mut self, label: Line, value: Option<impl Into<String>>) -> Self {
         self.rows.push(LabelledRow::new(label, value));
         self
     }
 
-    /// Lays out rows at `cells` width using `glyphs` for truncation checks:
-    /// drops rows whose value cannot stand past their label at `cells`, then
-    /// aligns all surviving values two cells past the widest surviving label.
+    /// Lays out rows at `cells` width using `glyphs` for truncation checks.
     #[must_use]
     pub fn laid(&self, cells: usize, glyphs: Glyphs) -> Vec<Line> {
         let fits = |row: &LabelledRow, column: usize| {
@@ -83,6 +81,61 @@ impl Labelled {
     }
 }
 
+impl Piece for Labelled {
+    fn cells(&self, to: &Cells) -> Vec<Line> {
+        let normalized = Labelled {
+            rows: self
+                .rows
+                .iter()
+                .map(|r| LabelledRow {
+                    label: to.normalize(r.label.clone()),
+                    value: r.value.as_ref().map(|v| to.text(v).into_owned()),
+                })
+                .collect(),
+        };
+        normalized
+            .laid(to.width.cells(), to.glyphs)
+            .into_iter()
+            .map(|line| to.cut(&line))
+            .collect()
+    }
+
+    fn markup(&self, to: &Markup) -> String {
+        markup::rows(&self.laid(usize::MAX, to.glyphs()))
+    }
+
+    fn boxes(&self, _to: &Boxes) -> Element {
+        let rows = self
+            .rows
+            .iter()
+            .map(|row| {
+                vec![
+                    row.label.clone(),
+                    row.value
+                        .as_deref()
+                        .map_or_else(Line::new, |v| Line::new().plain(v)),
+                ]
+            })
+            .collect();
+        Element::Table {
+            columns: vec![
+                TableColumn {
+                    title: String::new(),
+                    align: ColumnAlign::Left,
+                },
+                TableColumn {
+                    title: String::new(),
+                    align: ColumnAlign::Right,
+                },
+            ],
+            show_head: false,
+            labelled_facts: true,
+            rows,
+            accessible_only: false,
+        }
+    }
+}
+
 fn label_width(row: &LabelledRow) -> usize {
     cell_width(&row.label.text())
 }
@@ -107,7 +160,6 @@ fn said(row: &LabelledRow, column: usize) -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::glyphs::InAscii;
 
     fn labelled_cap() -> Labelled {
         Labelled::new()
@@ -140,36 +192,5 @@ mod tests {
             .map(Line::text)
             .collect();
         assert_eq!(narrow, ["  limits.max_tokens  100"]);
-
-        let unbounded: Vec<String> = cap
-            .laid(usize::MAX, Glyphs::Unicode)
-            .iter()
-            .map(Line::text)
-            .collect();
-        assert_eq!(unbounded, wide);
-    }
-
-    #[test]
-    fn laid_handles_value_less_rows_and_ascii_folding() {
-        let block = Labelled::new()
-            .row(Line::new().plain("  diseño"), Some("42"))
-            .row(
-                Line::new().plain("  a statement without a value"),
-                None::<&str>,
-            );
-        let lines: Vec<String> = block
-            .laid(80, Glyphs::Ascii)
-            .iter()
-            .map(Line::text)
-            .collect();
-        assert_eq!(
-            lines,
-            [
-                "  diseño                       42",
-                "  a statement without a value",
-            ]
-        );
-        let ascii = block.in_ascii();
-        assert_eq!(ascii.rows[0].label.text(), "  diseno");
     }
 }

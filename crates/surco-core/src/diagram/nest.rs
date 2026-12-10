@@ -12,11 +12,11 @@
 //! something inside it, which no drawing can say: such a chart is not taken apart,
 //! and each surface says it as it says a chart it cannot draw.
 
-use crate::diagram::{Flowchart, Link};
+use crate::diagram::{Edge, Flowchart};
 
 /// One level of a chart taken apart: the chart at it, and for each of its nodes
 /// that stands for a group, the chart inside that group.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Nest {
     /// The chart at this level: its nodes, those that stand for a group among
     /// them, and the links between them. It holds no group of its own.
@@ -32,9 +32,7 @@ pub struct Nest {
 /// Where a link starts and ends inside the groups it leaves and reaches: the node
 /// it leaves or reaches by its place in that group's chart, none where it leaves
 /// or reaches the node itself.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Ends {
     pub from: Option<usize>,
     pub to: Option<usize>,
@@ -46,7 +44,7 @@ impl Nest {
     pub fn of(chart: &Flowchart) -> Option<Nest> {
         let family = Family::of(chart)?;
         let joins_its_own = chart
-            .links
+            .edges
             .iter()
             .any(|link| family.holds(link.from, link.to) || family.holds(link.to, link.from));
         (!joins_its_own).then(|| family.level(chart, None))
@@ -66,7 +64,7 @@ impl Family {
     fn of(chart: &Flowchart) -> Option<Family> {
         let n = chart.nodes.len();
         if chart
-            .links
+            .edges
             .iter()
             .any(|link| link.from >= n || link.to >= n)
         {
@@ -173,7 +171,7 @@ impl Family {
             .filter(|node| self.parent[*node] == within)
             .collect();
         let (mut links, mut ends) = (Vec::new(), Vec::new());
-        for link in &chart.links {
+        for link in &chart.edges {
             let from = self.held_within(link.from, within);
             let to = self.held_within(link.to, within);
             let (Some(from), Some(to)) = (from, to) else {
@@ -182,7 +180,7 @@ impl Family {
             if from == to && (link.from != link.to || self.parent[link.from] != within) {
                 continue;
             }
-            links.push(Link {
+            links.push(Edge {
                 from: self.rank[from],
                 to: self.rank[to],
                 ..link.clone()
@@ -204,8 +202,9 @@ impl Family {
         Nest {
             chart: Flowchart {
                 direction: chart.direction,
+                max_columns: chart.max_columns,
                 nodes: here.iter().map(|node| chart.nodes[*node].clone()).collect(),
-                links,
+                edges: links,
                 groups: Vec::new(),
             },
             inner,

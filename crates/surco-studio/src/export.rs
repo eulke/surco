@@ -1,81 +1,129 @@
-//! Self-contained static bundle exporter for `surco studio --export <dir>`.
+//! Static HTML catalog site exporter (`surco export <dir>`).
 
-use std::fmt;
+use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::goldens::GoldenIndex;
-use crate::model::ComposerConfig;
-use crate::web_assets::{build_export_payload, export_index_html};
+use surco_catalog::{Family, StoryKind, catalog};
+use surco_core::components::{Code, Heading, Prose};
+use surco_core::{Doc, Glyphs, Input, Motion, Posture, View};
+use surco_web::{Page, adaptive_stylesheet, esc};
 
-/// Summary returned after writing a static export bundle.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Summary returned by [`export_static`].
+#[derive(Debug, Clone)]
 pub struct ExportSummary {
-    pub dir: PathBuf,
-    pub index_path: PathBuf,
-    pub data_path: PathBuf,
-    pub golden_count: usize,
-    pub storybook_count: usize,
+    pub out_dir: PathBuf,
+    pub pages_written: usize,
 }
 
-/// Failure during `--export <dir>` generation.
-#[derive(Debug)]
-pub enum ExportError {
-    Io(std::io::Error),
-    Json(serde_json::Error),
-}
+/// Exports the entire Surco catalog as self-contained static HTML pages under
+/// `out_dir`, plus `index.html` and `style.css`.
+pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
+    fs::create_dir_all(out_dir)?;
+    fs::write(out_dir.join("style.css"), adaptive_stylesheet())?;
 
-impl fmt::Display for ExportError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Io(err) => write!(f, "export I/O failure: {err}"),
-            Self::Json(err) => write!(f, "export serialization failure: {err}"),
+    let stories = catalog();
+    let mut by_family: BTreeMap<Family, Vec<(&str, &str, String)>> = BTreeMap::new();
+    let mut pages_written = 0usize;
+
+    for story in &stories {
+        let rel = format!("stories/{}.html", story.id);
+        let dest = out_dir.join(&rel);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
         }
+
+        let html = match story.kind {
+            StoryKind::Document(build) => {
+                let doc = build().with(Heading::new("Source")).with(Code::whole(
+                    story.id,
+                    None,
+                    story.source,
+                ));
+                Page::new(story.title).draw(&doc)
+            }
+            StoryKind::Region { build, .. } => {
+                let doc = build().with(Heading::new("Source")).with(Code::whole(
+                    story.id,
+                    None,
+                    story.source,
+                ));
+                Page::new(story.title).draw(&doc)
+            }
+            StoryKind::Prompt { build, .. } => {
+                let doc = build().doc().with(Heading::new("Source")).with(Code::whole(
+                    story.id,
+                    None,
+                    story.source,
+                ));
+                Page::new(story.title).draw(&doc)
+            }
+            StoryKind::Application { build, .. } => {
+                let (mut app, _) = build();
+                let _ = app.update(Input::Posture(Posture::Web));
+                let screen = app.view(&View {
+                    glyphs: Glyphs::Unicode,
+                    motion: Motion::Still,
+                    posture: Posture::Web,
+                    beside: true,
+                });
+                Page::new(story.title).draw_screen(&screen)
+            }
+        };
+
+        fs::write(&dest, html)?;
+        pages_written += 1;
+        by_family
+            .entry(story.family)
+            .or_default()
+            .push((story.id, story.title, rel));
     }
-}
 
-impl std::error::Error for ExportError {}
-
-impl From<std::io::Error> for ExportError {
-    fn from(value: std::io::Error) -> Self {
-        Self::Io(value)
-    }
-}
-
-impl From<serde_json::Error> for ExportError {
-    fn from(value: serde_json::Error) -> Self {
-        Self::Json(value)
-    }
-}
-
-/// Writes a self-contained static HTML + JSON bundle to `dir`.
-///
-/// The emitted `index.html` runs offline over `file://` with zero network
-/// requests, zero Node/npm artifacts, and script-safe embedded JSON.
-///
-/// # Errors
-/// Returns [`ExportError`] if `dir` cannot be created/written or serialization fails.
-pub fn write_bundle(
-    dir: &Path,
-    config: &ComposerConfig,
-    goldens: &GoldenIndex,
-) -> Result<ExportSummary, ExportError> {
-    fs::create_dir_all(dir)?;
-    let payload = build_export_payload(config, goldens);
-    let compact_json = serde_json::to_string(&payload)?;
-    let pretty_json = serde_json::to_string_pretty(&payload)?;
-    let html = export_index_html(&payload, &compact_json);
-
-    let index_path = dir.join("index.html");
-    let data_path = dir.join("data.json");
-    fs::write(&index_path, html)?;
-    fs::write(&data_path, pretty_json)?;
+    let index_html = render_index(&by_family, pages_written);
+    fs::write(out_dir.join("index.html"), index_html)?;
+    pages_written += 1;
 
     Ok(ExportSummary {
-        dir: dir.to_path_buf(),
-        index_path,
-        data_path,
-        golden_count: payload.state.goldens.len(),
-        storybook_count: payload.state.storybook.len(),
+        out_dir: out_dir.to_path_buf(),
+        pages_written,
     })
+}
+
+fn render_index(
+    by_family: &BTreeMap<Family, Vec<(&str, &str, String)>>,
+    story_count: usize,
+) -> String {
+    let mut sections = String::new();
+    for (family, entries) in by_family {
+        sections.push_str(&format!(
+            "<section class=\"s-panel\"><h2>{}</h2><ul>",
+            esc(family.label())
+        ));
+        for (id, title, rel) in entries {
+            sections.push_str(&format!(
+                "<li><a href=\"{}\"><strong>{}</strong></a> <span class=\"s-tone-muted\">{}</span></li>",
+                esc(rel),
+                esc(title),
+                esc(id)
+            ));
+        }
+        sections.push_str("</ul></section>");
+    }
+
+    let css = adaptive_stylesheet();
+    format!(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n<title>Surco Catalog</title>\n<style>\n{css}\n</style>\n</head>\n<body>\n<main class=\"s-doc s-stack s-axis-v s-gap-lg\" style=\"max-width:60rem;margin:0 auto\">\n<header><h1 class=\"s-type-title1\">Surco Catalog</h1><p class=\"s-type-caption\">{story_count} stories across {} families</p></header>\n{sections}\n</main>\n</body>\n</html>\n",
+        by_family.len()
+    )
+}
+
+/// Builds a compact terminal summary document for `surco export`.
+#[must_use]
+pub fn export_summary_doc(summary: &ExportSummary) -> Doc {
+    Doc::new().with(Prose::new(format!(
+        "Exported {} static HTML files to {}",
+        summary.pages_written,
+        summary.out_dir.display()
+    )))
 }

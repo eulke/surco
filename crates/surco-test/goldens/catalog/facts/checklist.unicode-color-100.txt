@@ -1,0 +1,6 @@
+  ␛[32m✓␛[0m ␛[1mfmt␛[0m     clean
+  ␛[32m✓␛[0m ␛[1mclippy␛[0m  zero warnings
+  ␛[31m✗␛[0m ␛[1mtest␛[0m    1 assertion failed
+    ␛[2mso␛[0m      verify golden output
+    ␛[2mfix␛[0m     cargo test --workspace
+  ␛[2m◌␛[0m ␛[1mdeny␛[0m    skipped offline

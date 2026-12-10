@@ -1,64 +1,64 @@
 //! Multi-row configuration form with typed, listed, and word-choice fields.
 
-use super::{Choices, StatusMark, TypedRow, WordChoice};
-use crate::doc::Prompt;
+use surco_tokens::{Space, Tone, TypeRole};
+
+use crate::boxes::{BoxSight, Boxes, Element};
+use crate::cells::Cells;
+use crate::components::card::{Choices, TypedRow, marked_lines};
+use crate::components::choice_list::listed;
+use crate::components::segment_bar::SegmentBar;
+use crate::components::status::StatusMark;
+use crate::components::typed_answer::draw_typed_box;
+use crate::components::word_choice::WordChoice;
+use crate::glyphs::Mark;
 use crate::line::Line;
+use crate::markup::{self, Markup};
+use crate::piece::{LaysRegion, Paned, Piece, Within, find_caret};
+use crate::prompt::Selection;
+use crate::width::INDENT;
+
+const WIDE_FROM: usize = 98;
 
 /// A multi-row interactive form with optional focused row and summary footer.
-///
-/// Unlike [`Card`](super::Card) rounds, which step through sequential questions,
-/// `Form` displays all configurable rows together while focusing one row at a
-/// time.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Form {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked: Option<Line>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rows: Vec<FormRow>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foot: Option<FormFoot>,
 }
 
 impl Form {
-    /// Creates an empty form.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Sets the form-level prompt line shown above the first row.
     #[must_use]
     pub fn asked(mut self, asked: Line) -> Self {
         self.asked = Some(asked);
         self
     }
 
-    /// Sets the form-level hint shown below the first row.
     #[must_use]
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self
     }
 
-    /// Appends a [`FormRow`] to this form.
     #[must_use]
     pub fn row(mut self, row: FormRow) -> Self {
         self.rows.push(row);
         self
     }
 
-    /// Sets the focused row index.
     #[must_use]
     pub fn focus(mut self, focus: usize) -> Self {
         self.focus = Some(focus);
         self
     }
 
-    /// Sets the summary footer displayed beneath the rows.
     #[must_use]
     pub fn foot(mut self, foot: FormFoot) -> Self {
         self.foot = Some(foot);
@@ -66,21 +66,14 @@ impl Form {
     }
 }
 
-impl Prompt for Form {
-    fn kind(&self) -> &'static str {
-        "form"
-    }
-}
-
 /// One step rendered in a [`FormFoot`] progress summary.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FormStep {
     pub name: String,
     pub status: StatusMark,
 }
 
 impl FormStep {
-    /// Creates a step with `name` and `status`.
     #[must_use]
     pub fn new(name: impl Into<String>, status: StatusMark) -> Self {
         Self {
@@ -91,17 +84,14 @@ impl FormStep {
 }
 
 /// Preview footer summarizing the steps a [`Form`] will execute.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct FormFoot {
     pub heading: Line,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub strokes: Vec<FormStep>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub said: Vec<Line>,
 }
 
 impl FormFoot {
-    /// Creates a form footer with `heading`.
     #[must_use]
     pub fn new(heading: Line) -> Self {
         Self {
@@ -111,14 +101,12 @@ impl FormFoot {
         }
     }
 
-    /// Appends a [`FormStep`] stroke to the footer.
     #[must_use]
     pub fn stroke(mut self, step: FormStep) -> Self {
         self.strokes.push(step);
         self
     }
 
-    /// Appends a descriptive line below the footer strokes.
     #[must_use]
     pub fn said(mut self, line: Line) -> Self {
         self.said.push(line);
@@ -127,19 +115,15 @@ impl FormFoot {
 }
 
 /// One field row inside a [`Form`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FormRow {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<Line>,
     pub value: FormValue,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
 }
 
 impl FormRow {
-    /// Creates a form row holding `value`.
     #[must_use]
     pub fn new(value: FormValue) -> Self {
         Self {
@@ -150,21 +134,18 @@ impl FormRow {
         }
     }
 
-    /// Sets the label shown above this row.
     #[must_use]
     pub fn label(mut self, label: Line) -> Self {
         self.label = Some(label);
         self
     }
 
-    /// Sets the description shown beneath this row's value.
     #[must_use]
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
     }
 
-    /// Sets a validation refusal shown beneath this row.
     #[must_use]
     pub fn refusal(mut self, refusal: impl Into<String>) -> Self {
         self.refusal = Some(refusal.into());
@@ -173,74 +154,270 @@ impl FormRow {
 }
 
 /// Input control held by a [`FormRow`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum FormValue {
-    /// Single-line text box with optional placeholder text.
     Typed {
         typed: TypedRow,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         placeholder: Option<String>,
     },
-    /// Vertical choice list.
     Listed(Choices),
-    /// Horizontal inline word selector.
     Words(WordChoice),
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::components::ChoiceRow;
-    use crate::glyphs::{InAscii, Mark};
-
-    #[test]
-    fn form_builders_prompt_contract_and_ascii_fold_work() {
-        let foot = FormFoot::new(Line::new().plain("plan — steps"))
-            .stroke(FormStep::new("check", StatusMark::new(Mark::Done, "done")))
-            .stroke(FormStep::new(
-                "apply",
-                StatusMark::new(Mark::Absent, "pending"),
-            ))
-            .said(Line::new().plain("writes 1 file"));
-
-        let form = Form::new()
-            .asked(Line::new().plain("Target — path"))
-            .hint("Press enter when ready")
-            .row(
-                FormRow::new(FormValue::Typed {
-                    typed: TypedRow::new("> ").before("src/lib.rs"),
-                    placeholder: Some("src/main.rs".into()),
-                })
-                .description("root module")
-                .refusal("must exist — diseño"),
-            )
-            .row(
-                FormRow::new(FormValue::Listed(Choices::new([ChoiceRow::new("safe")])))
-                    .label(Line::new().plain("mode")),
-            )
-            .row(
-                FormRow::new(FormValue::Words(WordChoice::new([
-                    "text".into(),
-                    "json".into(),
-                ])))
-                .label(Line::new().plain("format")),
-            )
-            .focus(0)
-            .foot(foot);
-
-        assert_eq!(form.kind(), "form");
-        assert!(form.is_interactive());
-        assert_eq!(form.rows.len(), 3);
-        assert_eq!(form.focus, Some(0));
-
-        let ascii = form.in_ascii();
-        assert_eq!(
-            ascii.rows[0].refusal.as_deref(),
-            Some("must exist -- diseno")
-        );
-        assert_eq!(
-            ascii.foot.as_ref().map(|f| f.heading.text()),
-            Some("plan -- steps".to_string())
-        );
+impl Piece for Form {
+    fn cells(&self, to: &Cells) -> Vec<Line> {
+        draw_form(self, to, usize::MAX)
     }
+
+    fn markup(&self, to: &Markup) -> String {
+        let mut parts = Vec::new();
+        if let Some(asked) = &self.asked {
+            parts.push(markup::line(asked));
+        }
+        if let Some(hint) = &self.hint
+            && !hint.is_empty()
+        {
+            parts.push(format!("_{}_", markup::plain_text(hint)));
+        }
+        for row in &self.rows {
+            let label = row.label.as_ref().map(markup::line).unwrap_or_default();
+            let val = match &row.value {
+                FormValue::Typed { typed, placeholder } => {
+                    let t = typed.text();
+                    if !t.is_empty() {
+                        markup::code_span(&t)
+                    } else {
+                        placeholder
+                            .as_deref()
+                            .map(|p| format!("_{}_", markup::plain_text(p)))
+                            .unwrap_or_default()
+                    }
+                }
+                FormValue::Listed(choices) => choices
+                    .selected()
+                    .map(|c| format!("**{}**", markup::plain_text(&c.name)))
+                    .unwrap_or_default(),
+                FormValue::Words(wc) => wc.markup(to),
+            };
+            let entry = if label.is_empty() {
+                format!("- {val}")
+            } else {
+                format!("- **{label}**: {val}")
+            };
+            parts.push(entry);
+        }
+        if let Some(foot) = &self.foot {
+            let head = markup::line(&foot.heading);
+            if !head.is_empty() {
+                parts.push(head);
+            }
+            for step in &foot.strokes {
+                parts.push(format!(
+                    "- {} {} ({})",
+                    to.glyphs().mark(step.status.mark),
+                    markup::plain_text(&step.name),
+                    markup::plain_text(&step.status.label)
+                ));
+            }
+            for line in &foot.said {
+                let text = markup::line(line);
+                if !text.is_empty() {
+                    parts.push(text);
+                }
+            }
+        }
+        parts.join("\n\n")
+    }
+
+    fn boxes(&self, to: &Boxes) -> Element {
+        let mut children = Vec::new();
+        if let Some(asked) = &self.asked {
+            children.push(Element::Text {
+                role: TypeRole::Title3,
+                lines: vec![asked.clone()],
+                wrap: true,
+            });
+        }
+        if let Some(hint) = &self.hint
+            && !hint.is_empty()
+        {
+            children.push(Element::Text {
+                role: TypeRole::Caption,
+                lines: vec![Line::new().push(Tone::Muted, hint.as_str())],
+                wrap: true,
+            });
+        }
+        for (idx, row) in self.rows.iter().enumerate() {
+            let label_str = row.label.as_ref().map(|l| l.text()).unwrap_or_default();
+            let control = match &row.value {
+                FormValue::Typed { typed, placeholder } => {
+                    let val = typed.text();
+                    Element::Field {
+                        part: to.part(&format!("r{idx}")),
+                        label: label_str,
+                        value: val.clone(),
+                        selection: Selection::collapsed(typed.before.len().min(val.len())),
+                        hint: placeholder.clone().unwrap_or_default(),
+                        multiline: false,
+                    }
+                }
+                FormValue::Listed(choices) => {
+                    let items = choices
+                        .rows
+                        .iter()
+                        .enumerate()
+                        .map(|(j, r)| Element::Pick {
+                            part: to.part(&format!("r{idx}/c{j}")),
+                            label: r.name.clone(),
+                            selected: j == choices.at,
+                            content: Box::new(Element::text(TypeRole::Body, &r.name)),
+                        })
+                        .collect();
+                    Element::List {
+                        part: to.part(&format!("r{idx}")),
+                        label: label_str,
+                        sight: BoxSight::Pointer(choices.at),
+                        items,
+                    }
+                }
+                FormValue::Words(wc) => {
+                    let inner = wc.boxes(&to.within(&format!("r{idx}")));
+                    if label_str.is_empty() {
+                        inner
+                    } else {
+                        Element::column(
+                            Space::Xs,
+                            vec![Element::text(TypeRole::Label, label_str), inner],
+                        )
+                    }
+                }
+            };
+            children.push(control);
+            if let Some(refusal) = &row.refusal {
+                children.push(Element::Text {
+                    role: TypeRole::Caption,
+                    lines: vec![Line::new().push(Tone::Failed, refusal.as_str())],
+                    wrap: true,
+                });
+            }
+        }
+        if let Some(foot) = &self.foot {
+            if !foot.heading.text().is_empty() {
+                children.push(Element::Text {
+                    role: TypeRole::Label,
+                    lines: vec![foot.heading.clone()],
+                    wrap: true,
+                });
+            }
+            for step in &foot.strokes {
+                children.push(Element::Status {
+                    mark: step.status.mark,
+                    label: format!("{} ({})", step.name, step.status.label),
+                });
+            }
+            if !foot.said.is_empty() {
+                children.push(Element::Text {
+                    role: TypeRole::Caption,
+                    lines: foot.said.clone(),
+                    wrap: true,
+                });
+            }
+        }
+        Element::column(Space::Sm, children)
+    }
+
+    fn lays_region(&self) -> Option<&dyn LaysRegion> {
+        Some(self)
+    }
+}
+
+impl LaysRegion for Form {
+    fn lay(&self, to: &Cells, within: &Within<'_>) -> Paned {
+        let lines = draw_form(self, to, within.rows);
+        let caret = find_caret(&lines);
+        Paned {
+            lines,
+            caret,
+            laid: Default::default(),
+        }
+    }
+}
+
+fn draw_form(form: &Form, to: &Cells, max_rows: usize) -> Vec<Line> {
+    let cells = to.width.cells();
+    if cells == 0 || max_rows == 0 {
+        return Vec::new();
+    }
+    let wide = cells >= WIDE_FROM;
+    let mut lines = Vec::new();
+    if let Some(asked) = &form.asked {
+        lines.push(to.cut(asked));
+    }
+    for (idx, row) in form.rows.iter().enumerate() {
+        if idx > 0 {
+            lines.push(Line::new());
+        }
+        if let Some(label) = &row.label {
+            lines.push(to.cut(label));
+        }
+        let focused = form.focus == Some(idx);
+        match &row.value {
+            FormValue::Typed { typed, placeholder } => {
+                let mut boxed = draw_typed_box(typed, cells, to, placeholder.as_deref());
+                if !focused {
+                    for l in &mut boxed {
+                        *l = l.clone().without_caret();
+                    }
+                }
+                lines.extend(boxed);
+            }
+            FormValue::Listed(choices) => {
+                lines.extend(listed(Some(choices), to, (cells, wide), usize::MAX));
+            }
+            FormValue::Words(wc) => {
+                let mut w = wc.clone();
+                w.focused = focused;
+                if let Some(l) = w.line(to) {
+                    lines.push(l);
+                }
+            }
+        }
+        if let Some(desc) = &row.description {
+            for part in to.wrap_text(desc, cells) {
+                lines.push(to.cut(&Line::new().push(Tone::Muted, part)));
+            }
+        }
+        if let Some(refusal) = &row.refusal {
+            lines.extend(marked_lines(
+                Mark::Failed,
+                Line::new().plain(to.text(refusal).into_owned()),
+                cells,
+                to,
+            ));
+        }
+        if idx == 0
+            && let Some(hint) = &form.hint
+        {
+            for part in to.wrap_text(hint, cells) {
+                lines.push(to.cut(&Line::new().push(Tone::Muted, part)));
+            }
+        }
+    }
+    if let Some(foot) = &form.foot {
+        lines.push(Line::new());
+        lines.push(to.cut(&foot.heading));
+        if !foot.strokes.is_empty() {
+            let bar = SegmentBar::new(foot.strokes.iter().map(|s| s.status.clone()));
+            lines.push(
+                Line::new()
+                    .plain(INDENT)
+                    .then(bar.line_in(cells.saturating_sub(to.measure(INDENT)), to)),
+            );
+        }
+        for s in &foot.said {
+            lines.push(to.cut(s));
+        }
+    }
+    lines.truncate(max_rows);
+    lines
 }

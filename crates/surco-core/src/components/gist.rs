@@ -1,15 +1,21 @@
 //! A single-sentence summary under a page's headline.
 
-use super::is_false;
+use surco_tokens::{Tone, TypeRole};
+
+use crate::boxes::{Boxes, Element};
+use crate::cells::Cells;
+use crate::line::Line;
+use crate::markup::{self, Markup};
+use crate::piece::{Piece, Stands};
+use crate::width::INDENT;
 
 /// The gist of a page, in the sentence under its headline: what it asks of its
 /// reader, what holds what it is about, or what was just done.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Gist {
     pub said: String,
     /// Whether it stands on a single row (cut at the edge with no closing
     /// period) rather than wrapping whole as prose.
-    #[serde(default, skip_serializing_if = "is_false")]
     pub on_one_row: bool,
 }
 
@@ -41,10 +47,60 @@ impl Gist {
     }
 }
 
+impl Piece for Gist {
+    fn stands(&self) -> Stands {
+        Stands::Under
+    }
+
+    fn cells(&self, to: &Cells) -> Vec<Line> {
+        let room = to.width.cells().saturating_sub(to.measure(INDENT));
+        if self.on_one_row {
+            let row = Line::new()
+                .plain(INDENT)
+                .plain(to.text(&self.said).into_owned());
+            return vec![to.cut(&row)];
+        }
+        to.wrap_unbroken(&self.said, room)
+            .into_iter()
+            .flat_map(|part| parted_after_a_slash(part, room, to))
+            .map(|part| Line::new().plain(INDENT).plain(part))
+            .collect()
+    }
+
+    fn markup(&self, _to: &Markup) -> String {
+        markup::plain_text(&self.said)
+    }
+
+    fn boxes(&self, _to: &Boxes) -> Element {
+        Element::Text {
+            lines: vec![Line::new().push(Tone::Muted, self.said.as_str())],
+            role: TypeRole::Body,
+            wrap: !self.on_one_row,
+        }
+    }
+}
+
+fn parted_after_a_slash(mut row: String, room: usize, to: &Cells) -> Vec<String> {
+    let mut parts = Vec::new();
+    while to.measure(&row) > room {
+        let within = row
+            .char_indices()
+            .rev()
+            .find(|(at, slash)| *slash == '/' && to.measure(&row[..=*at]) <= room)
+            .map(|(at, _)| at);
+        let Some(at) = within.filter(|at| at + 1 < row.len()) else {
+            break;
+        };
+        let rest = row.split_off(at + 1);
+        parts.push(std::mem::replace(&mut row, rest));
+    }
+    parts.push(row);
+    parts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::glyphs::InAscii;
 
     #[test]
     fn gist_normalizes_sentence_endings_and_single_row_mode() {
@@ -56,8 +112,6 @@ mod tests {
         let single = Gist::new("Building release").on_one_row();
         assert_eq!(single.said, "Building release");
         assert!(single.on_one_row);
-
-        let ascii = Gist::new("diseño — listo").in_ascii();
-        assert_eq!(ascii.said, "diseno -- listo.");
+        assert_eq!(single.stands(), Stands::Under);
     }
 }

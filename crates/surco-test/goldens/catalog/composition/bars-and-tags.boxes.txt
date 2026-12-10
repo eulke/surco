@@ -1,0 +1,5 @@
+Stack(axis=Vertical, gap=Md, align=Stretch, wrap=false)
+  Bar("", segments=3)
+  Spark("", points=6, tone=Running)
+  Pill("ready", tone=Done)
+  Status(Running, "msrv 1.98")

@@ -1,0 +1,7 @@
+ ␛[2m▸␛[0m ␛[2mtype to filter␛[0m
+
+  tokens   surco-tokens
+␛[1;35m▸␛[0m ␛[1mcore     ␛[0msurco-core
+  tty      surco-tty
+␛[1m↑↓␛[0m␛[2m choose␛[0m␛[2m · ␛[0m␛[1menter␛[0m␛[2m confirm␛[0m␛[2m · ␛[0m␛[1mesc␛[0m␛[2m cancel␛[0m
+--- answer: 1

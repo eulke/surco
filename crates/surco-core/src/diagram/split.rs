@@ -2,22 +2,12 @@
 //! the text, and each `mermaid` block as a diagram.
 
 use crate::diagram::Diagram;
-use crate::glyphs::InAscii;
 
 /// One part of authored Markdown.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Part {
     Text(String),
     Diagram(Diagram),
-}
-
-impl InAscii for Part {
-    fn in_ascii(&self) -> Self {
-        match self {
-            Part::Text(text) => Part::Text(text.in_ascii()),
-            Part::Diagram(diagram) => Part::Diagram(diagram.in_ascii()),
-        }
-    }
 }
 
 /// The parts of `markdown`, in the order it says them: each stretch of

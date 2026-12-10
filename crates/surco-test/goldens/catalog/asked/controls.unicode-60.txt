@@ -1,0 +1,11 @@
+Commit notes
+╭──────────────────────────────────────────────────────────╮
+│ Initial draft                                            │
+│ Second line                                              │
+│                                                          │
+│                                                          │
+╰──────────────────────────────────────────────────────────╯
+
+  Target  Development · ▸ Staging · Production
+
+  [✓] Enable verbose logs · writes structured trace rows

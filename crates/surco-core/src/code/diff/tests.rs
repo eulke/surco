@@ -1,5 +1,4 @@
 use super::{Against, Marks, Part, compared};
-use crate::glyphs::InAscii;
 
 /// `proposed` read against `existing` at `path`, each proposed line drawn
 /// with git's word-diff marks. Whatever the case, what each line keeps and
@@ -258,15 +257,20 @@ fn word_diff_works_for_css_and_html_and_against_reports_words_and_ascii() {
         ]],
     }));
     assert_eq!(mod_marks.word(), "modified");
-    let ascii = mod_marks.in_ascii();
-    assert_eq!(
-        ascii,
-        Against::Modified(Some(Marks {
-            lines: vec![vec![
-                Part::Kept("cafe".into()),
-                Part::Added("--".into()),
-                Part::Removed("::".into()),
-            ]],
-        }))
-    );
+    if let Against::Modified(Some(marks)) = mod_marks {
+        let folded: Vec<Vec<String>> = marks
+            .lines
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|p| match p {
+                        Part::Kept(s) | Part::Added(s) | Part::Removed(s) => {
+                            crate::glyphs::in_ascii(s).into_owned()
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        assert_eq!(folded, vec![vec!["cafe", "--", "::"]]);
+    }
 }

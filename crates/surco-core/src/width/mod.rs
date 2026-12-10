@@ -1,6 +1,7 @@
 //! Measuring text for a column, and cutting it to fit one.
 
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::glyphs::Glyphs;
 
@@ -446,54 +447,10 @@ pub fn middle_cut(id: &str, width: usize, glyphs: Glyphs) -> String {
     pad(cut, width.saturating_sub(cells))
 }
 
-/// `text` split where a cut may land.
-///
-/// A piece is a character that takes at least one cell together with
-/// everything that hangs off it: the combining marks and variation
-/// selectors that follow it, which take none of their own, whatever a
-/// zero-width joiner binds to it, and — the one sequence a width cannot
-/// reveal, because both halves are a cell wide on their own — the
-/// regional indicator that follows another to make a flag. That is the
-/// unit a terminal draws.
-///
-/// Each piece is measured whole, by [`cell_width`], because a sequence is
-/// not always as wide as its characters add up to: a joined family and a
-/// dingbat wearing an emoji variation selector are each drawn in the
-/// cells of one glyph.
+/// `text` split into extended grapheme clusters (UAX #29).
 #[must_use]
 pub fn clusters(text: &str) -> Vec<&str> {
-    const ZERO_WIDTH_JOINER: char = '\u{200d}';
-    /// The letters a pair of which names a country, and which mean
-    /// nothing alone: cutting between two of them turns a flag into a
-    /// lettered box, which is the cut this function exists to prevent.
-    const REGIONAL_INDICATORS: std::ops::RangeInclusive<char> = '\u{1f1e6}'..='\u{1f1ff}';
-    /// Fitzpatrick skin-tone modifiers, which measure two cells wide on
-    /// their own but attach to the preceding emoji as one glyph.
-    const SKIN_TONES: std::ops::RangeInclusive<char> = '\u{1f3fb}'..='\u{1f3ff}';
-
-    let mut out = Vec::new();
-    let mut start = 0;
-    let mut joined = false;
-    let mut half_a_flag = false;
-    for (at, ch) in text.char_indices() {
-        if at > start
-            && ch.width().unwrap_or(0) > 0
-            && !joined
-            && !half_a_flag
-            && !SKIN_TONES.contains(&ch)
-        {
-            out.push(text.get(start..at).unwrap_or_default());
-            start = at;
-        }
-        joined = ch == ZERO_WIDTH_JOINER;
-        // A third indicator opens the next flag rather than extending
-        // this one, which is how a terminal pairs them too.
-        half_a_flag = REGIONAL_INDICATORS.contains(&ch) && !half_a_flag;
-    }
-    if start < text.len() {
-        out.push(text.get(start..).unwrap_or_default());
-    }
-    out
+    text.graphemes(true).collect()
 }
 
 fn pad(mut text: String, cells: usize) -> String {

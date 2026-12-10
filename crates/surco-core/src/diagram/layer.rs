@@ -10,7 +10,7 @@
 use crate::diagram::Flowchart;
 
 /// What sits in a layer: a box, or a link passing through.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Element {
     /// A box, by its place in the chart.
     Node(usize),
@@ -20,7 +20,7 @@ pub enum Element {
 
 /// A link that goes forward: the elements it runs through, from its box
 /// to the box it reaches, one to a layer.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Route {
     pub link: usize,
     pub path: Vec<Element>,
@@ -28,7 +28,7 @@ pub struct Route {
 
 /// The boxes of a chart by layer, the links that go forward, and those
 /// that close a cycle.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Layered {
     /// Each layer's elements, in the order they are drawn.
     pub layers: Vec<Vec<Element>>,
@@ -69,9 +69,9 @@ struct Step {
 pub fn layered(chart: &Flowchart, sides: &Sides) -> Layered {
     let n = chart.nodes.len();
     let closing = backward(chart);
-    let forward: Vec<usize> = (0..chart.links.len())
+    let forward: Vec<usize> = (0..chart.edges.len())
         .filter(|at| {
-            let link = &chart.links[*at];
+            let link = &chart.edges[*at];
             link.from < n && link.to < n && !closing[*at]
         })
         .collect();
@@ -84,7 +84,7 @@ pub fn layered(chart: &Flowchart, sides: &Sides) -> Layered {
     let routes: Vec<Route> = forward
         .iter()
         .map(|link| {
-            let (from, to) = (chart.links[*link].from, chart.links[*link].to);
+            let (from, to) = (chart.edges[*link].from, chart.edges[*link].to);
             let mut path = vec![Element::Node(from)];
             for between in layers.iter_mut().take(depth[to]).skip(depth[from] + 1) {
                 between.push(Element::Through(*link));
@@ -108,9 +108,9 @@ pub fn layered(chart: &Flowchart, sides: &Sides) -> Layered {
     Layered {
         layers,
         routes,
-        back: (0..chart.links.len())
+        back: (0..chart.edges.len())
             .filter(|at| {
-                let link = &chart.links[*at];
+                let link = &chart.edges[*at];
                 link.from < n && link.to < n && closing[*at]
             })
             .collect(),
@@ -148,7 +148,7 @@ fn depths(chart: &Flowchart, forward: &[usize]) -> Vec<usize> {
     for _ in 0..chart.nodes.len() {
         let mut moved = false;
         for link in forward {
-            let (from, to) = (chart.links[*link].from, chart.links[*link].to);
+            let (from, to) = (chart.edges[*link].from, chart.edges[*link].to);
             if depth[to] < depth[from] + 1 {
                 depth[to] = depth[from] + 1;
                 moved = true;
@@ -171,7 +171,7 @@ fn backward(chart: &Flowchart) -> Vec<bool> {
         Done,
     }
     let mut walk = vec![Walk::Unseen; chart.nodes.len()];
-    let mut closing = vec![false; chart.links.len()];
+    let mut closing = vec![false; chart.edges.len()];
     for start in 0..chart.nodes.len() {
         if walk[start] != Walk::Unseen {
             continue;
@@ -180,7 +180,7 @@ fn backward(chart: &Flowchart) -> Vec<bool> {
         let mut stack = vec![(start, 0usize)];
         walk[start] = Walk::Open;
         while let Some(&(node, next)) = stack.last() {
-            let found = (next..chart.links.len()).find(|at| chart.links[*at].from == node);
+            let found = (next..chart.edges.len()).find(|at| chart.edges[*at].from == node);
             let Some(at) = found else {
                 walk[node] = Walk::Done;
                 stack.pop();
@@ -189,7 +189,7 @@ fn backward(chart: &Flowchart) -> Vec<bool> {
             if let Some(frame) = stack.last_mut() {
                 frame.1 = at + 1;
             }
-            let to = chart.links[at].to;
+            let to = chart.edges[at].to;
             let Some(&state) = walk.get(to) else {
                 continue;
             };

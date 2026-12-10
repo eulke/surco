@@ -1,0 +1,20 @@
+surco › catalog
+────────────────────────────────────────────────────────────
+Catalog
+  row-000  item 0 of 200
+  row-001  item 1 of 200
+▸ row-002  item 2 of 200
+  row-003  item 3 of 200
+  row-004  item 4 of 200
+  row-005  item 5 of 200
+  row-006  item 6 of 200
+  row-007  item 7 of 200
+  row-008  item 8 of 200
+  row-009  item 9 of 200
+  row-010  item 10 of 200
+  row-011  item 11 of 200
+  row-012  item 12 of 200
+  row-013  item 13 of 200
+  row-014  item 14 of 200
+… 185 under
+↑↓ move · ? help · q quit

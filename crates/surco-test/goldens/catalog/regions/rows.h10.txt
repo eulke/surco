@@ -1,0 +1,10 @@
+… 1 above
+  item-02  ready
+  item-03  ready
+  item-04  ready
+  item-05  ready
+  item-06  ready
+▸ item-07  ready
+  item-08  ready
+  item-09  ready
+… 3 under

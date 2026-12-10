@@ -1,0 +1,8 @@
+  src/greet.rs
+    modified
+    10 10  | fn greet(name: &str) -> String {
+    11 11 +#     let msg = format!("hello, {name}");
+           |   Ensure `name` is trimmed before formatting.
+       12 +|     msg
+           | }
+    4 lines

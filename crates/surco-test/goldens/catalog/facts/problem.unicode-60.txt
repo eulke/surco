@@ -1,0 +1,9 @@
+  error  E001  manifest check failed
+    --> crates/surco-core/Cargo.toml:12:1
+     help: remove the disallowed dependency and re-run
+           checks
+
+  info  compilation cache warmed
+
+error: cannot publish workspace crate
+  publish = false is set

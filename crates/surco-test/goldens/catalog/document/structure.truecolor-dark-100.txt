@@ -1,0 +1,17 @@
+␛[1;38;2;255;255;255mRelease Guide␛[0m: 0.2.0
+
+␛[38;2;148;143;134mOverview␛[0m
+  Every piece renders across terminal cells, Markdown, and semantic boxes.
+
+  ␛[38;2;148;143;134mKeep each piece deterministic and pure.␛[0m
+
+  ␛[38;2;143;206;155m✓␛[0m All checks verified
+
+  ␛[1;38;2;255;255;255mDetails␛[0m
+  line one
+  ␛[38;2;148;143;134mline two␛[0m
+  row alpha
+  row beta
+
+  Additional notes
+    Folded body stays accessible in every medium.

@@ -4,7 +4,7 @@
 
 use unicode_width::UnicodeWidthChar;
 
-use crate::diagram::Stroke;
+use crate::diagram::EdgeKind;
 use crate::glyphs::Glyphs;
 use crate::width::{cell_width, clusters};
 
@@ -29,7 +29,7 @@ enum Cell {
     Continuation,
     /// Lines through the cell, drawn as the joint they make, in the
     /// stroke of the link that drew them.
-    Lines(Ways, Stroke),
+    Lines(Ways, EdgeKind),
 }
 
 /// A page of `width` by `height` cells.
@@ -192,12 +192,12 @@ impl Grid {
     /// A line through the cell at `x`, `y` running the ways `ways` says,
     /// joined to whatever lines already run through it. A cell holding
     /// text keeps it.
-    fn through(&mut self, x: usize, y: usize, ways: Ways, stroke: Stroke) {
+    fn through(&mut self, x: usize, y: usize, ways: Ways, kind: EdgeKind) {
         let Some(cell) = self.cells.get_mut(y).and_then(|row| row.get_mut(x)) else {
             return;
         };
         *cell = match *cell {
-            Cell::Empty => Cell::Lines(ways, stroke),
+            Cell::Empty => Cell::Lines(ways, kind),
             // Two links through one cell draw it plain: neither one's
             // stroke says what the joint is.
             Cell::Lines(was, drawn) => Cell::Lines(
@@ -207,11 +207,7 @@ impl Grid {
                     left: was.left || ways.left,
                     right: was.right || ways.right,
                 },
-                if drawn == stroke {
-                    stroke
-                } else {
-                    Stroke::Arrow
-                },
+                if drawn == kind { kind } else { EdgeKind::Arrow },
             ),
             Cell::Fixed(_) | Cell::Cluster(_) | Cell::Continuation => return,
         };
@@ -219,7 +215,7 @@ impl Grid {
 
     /// A line down column `x` from row `top` to row `bottom`, both ends
     /// included: each end runs only toward the other.
-    pub(crate) fn vertical(&mut self, x: usize, top: usize, bottom: usize, stroke: Stroke) {
+    pub(crate) fn vertical(&mut self, x: usize, top: usize, bottom: usize, kind: EdgeKind) {
         let (top, bottom) = (top.min(bottom), top.max(bottom));
         for y in top..=bottom {
             self.through(
@@ -230,14 +226,14 @@ impl Grid {
                     down: y < bottom,
                     ..Ways::default()
                 },
-                stroke,
+                kind,
             );
         }
     }
 
     /// A line along row `y` from column `left` to column `right`, both
     /// ends included.
-    pub(crate) fn horizontal(&mut self, y: usize, left: usize, right: usize, stroke: Stroke) {
+    pub(crate) fn horizontal(&mut self, y: usize, left: usize, right: usize, kind: EdgeKind) {
         let (left, right) = (left.min(right), left.max(right));
         for x in left..=right {
             self.through(
@@ -248,7 +244,7 @@ impl Grid {
                     right: x < right,
                     ..Ways::default()
                 },
-                stroke,
+                kind,
             );
         }
     }

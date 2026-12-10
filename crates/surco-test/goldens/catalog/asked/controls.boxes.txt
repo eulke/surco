@@ -1,0 +1,4 @@
+Stack(axis=Vertical, gap=Md, align=Stretch, wrap=false)
+  Field(part="p0/textarea", label="Commit notes", value="Initial draft\nSecond line", sel=0..7, multiline=true)
+  Select(part="p1/select", label="Target", selected="staging", options=3)
+  Toggle(part="p2/toggle", label="Enable verbose logs", checked=true)

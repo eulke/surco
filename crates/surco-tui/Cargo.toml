@@ -9,27 +9,17 @@ homepage.workspace = true
 documentation = "https://docs.rs/surco-tui"
 keywords.workspace = true
 categories.workspace = true
-description = "Full-screen Ratatui Elm/GPUI application engine and screen layout bridge for Surco."
+description = "Full-screen Ratatui application host over surco-tty for Surco."
 publish = false
 
 [lints]
 workspace = true
 
-[features]
-default = []
-async = ["dep:tokio", "dep:futures-core", "crossterm/event-stream"]
-
 [dependencies]
 surco-tokens.workspace = true
 surco-core.workspace = true
-surco-cli = { workspace = true, default-features = false }
+surco-tty.workspace = true
 ratatui.workspace = true
-crossterm.workspace = true
-tokio = { workspace = true, optional = true }
-futures-core = { version = "0.3", default-features = false, optional = true }
-
-[target.'cfg(unix)'.dependencies]
-nix.workspace = true
 
 [dev-dependencies]
 vt100.workspace = true

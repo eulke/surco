@@ -1,0 +1,10 @@
+  Summary
+
+  A short paragraph with `inline code` and emphasis.
+
+  - first item
+  - second item
+
+  │ Quoted guidance stays clear.
+
+    let total = 42;

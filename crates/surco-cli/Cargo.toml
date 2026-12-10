@@ -9,22 +9,18 @@ homepage.workspace = true
 documentation = "https://docs.rs/surco-cli"
 keywords.workspace = true
 categories.workspace = true
-description = "Pure terminal and CLI rendering surface for Surco."
+description = "Terminal stream host, inline prompt holder, and live region for Surco."
 publish = false
 
 [lints]
 workspace = true
 
 [features]
-default = ["interact"]
-interact = ["dep:crossterm", "dep:nix"]
-clap = ["dep:clap", "surco-core/clap"]
+default = []
+clap = ["dep:clap"]
 
 [dependencies]
 surco-tokens.workspace = true
 surco-core.workspace = true
+surco-tty.workspace = true
 clap = { workspace = true, optional = true }
-crossterm = { workspace = true, optional = true }
-
-[target.'cfg(unix)'.dependencies]
-nix = { workspace = true, optional = true }

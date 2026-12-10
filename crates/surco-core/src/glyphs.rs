@@ -5,13 +5,13 @@
 mod ascii;
 mod policy;
 
-pub use ascii::{InAscii, in_ascii};
-pub use policy::{GlyphEnv, OVERRIDE_VAR, parse_choice};
+pub use ascii::in_ascii;
+pub use policy::{GlyphEnv, OVERRIDE_VAR, ParseGlyphsError};
 
 use crate::line::Tone;
 
 /// What a box is drawn as in a diagram.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Shape {
     /// `A[...]`, and a node named with no label.
     Box,
@@ -21,9 +21,9 @@ pub enum Shape {
     Decision,
 }
 
-/// How a link in a diagram is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum Stroke {
+/// How an edge in a diagram is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EdgeKind {
     /// `-->`
     Arrow,
     /// `---`: no arrowhead.
@@ -34,11 +34,11 @@ pub enum Stroke {
     Thick,
 }
 
-impl Stroke {
-    /// Whether the link points at where it goes.
+impl EdgeKind {
+    /// Whether the edge points at where it goes.
     #[must_use]
     pub const fn points(self) -> bool {
-        !matches!(self, Stroke::Open)
+        !matches!(self, EdgeKind::Open)
     }
 }
 
@@ -48,7 +48,7 @@ impl Stroke {
 /// Each mark means one thing. `NeedsYou` is for a person and nothing
 /// else — a reader who learns that mark learns where they are wanted —
 /// so a reroute, a caution and a stop have marks of their own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Mark {
     Done,
     Failed,
@@ -108,7 +108,7 @@ pub const HOME: char = '~';
 pub const ESCAPE: char = '␛';
 
 /// How far progress has come along one stretch of a multi-step sequence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Plow {
     /// Reached: it ran, finished, failed, or waits.
     Plowed,
@@ -134,8 +134,7 @@ pub enum Plow {
 /// So [`Glyphs::select`] reads what the environment *names* and gives
 /// the reader [`OVERRIDE_VAR`] to say otherwise — a capability probe is
 /// not an option that was passed over, it is one that does not exist.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(feature = "clap", derive(clap::ValueEnum))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Glyphs {
     /// Block elements, geometric shapes and dingbats, each one display
     /// cell wide.
@@ -144,7 +143,7 @@ pub enum Glyphs {
     /// terminal that declares itself dumb. Every character is one cell,
     /// so a line keeps the width it has under [`Glyphs::Unicode`]. A screen
     /// a full-screen terminal draws in these glyphs holds ASCII alone: every
-    /// text it is handed takes its ASCII form too via [`InAscii`], where a
+    /// text it is handed takes its ASCII form automatically when `Letters::Ascii` is set, where a
     /// page keeps every character it holds.
     Ascii,
 }
@@ -330,6 +329,24 @@ impl Glyphs {
         }
     }
 
+    /// Horizontal divider rule (`─` / `-`).
+    #[must_use]
+    pub const fn rule(self) -> char {
+        match self {
+            Self::Unicode => '─',
+            Self::Ascii => '-',
+        }
+    }
+
+    /// Unfilled track cell for share bars (`░` / `.`).
+    #[must_use]
+    pub const fn track(self) -> char {
+        match self {
+            Self::Unicode => '░',
+            Self::Ascii => '.',
+        }
+    }
+
     /// The edge down the left of the one decision an item waits on, drawn in
     /// every layer: the tint behind the decision shows only in 24 bits. It
     /// shares its ASCII form with the gutter, which is an edge too.
@@ -351,21 +368,21 @@ impl Glyphs {
         down: bool,
         left: bool,
         right: bool,
-        stroke: Stroke,
+        stroke: EdgeKind,
     ) -> char {
         let upright = (up || down) && !left && !right;
         let level = (left || right) && !up && !down;
         match (self, upright, level, stroke) {
-            (Self::Unicode, true, _, Stroke::Dotted) => '┆',
-            (Self::Unicode, true, _, Stroke::Thick) => '┃',
+            (Self::Unicode, true, _, EdgeKind::Dotted) => '┆',
+            (Self::Unicode, true, _, EdgeKind::Thick) => '┃',
             (Self::Unicode, true, _, _) => '│',
-            (Self::Unicode, _, true, Stroke::Dotted) => '┄',
-            (Self::Unicode, _, true, Stroke::Thick) => '━',
+            (Self::Unicode, _, true, EdgeKind::Dotted) => '┄',
+            (Self::Unicode, _, true, EdgeKind::Thick) => '━',
             (Self::Unicode, _, true, _) => '─',
-            (Self::Ascii, true, _, Stroke::Dotted) => ':',
+            (Self::Ascii, true, _, EdgeKind::Dotted) => ':',
             (Self::Ascii, true, _, _) => '|',
-            (Self::Ascii, _, true, Stroke::Dotted) => '.',
-            (Self::Ascii, _, true, Stroke::Thick) => '=',
+            (Self::Ascii, _, true, EdgeKind::Dotted) => '.',
+            (Self::Ascii, _, true, EdgeKind::Thick) => '=',
             (Self::Ascii, _, true, _) => '-',
             (Self::Ascii, false, false, _) => '+',
             (Self::Unicode, false, false, _) => match (up, down, left, right) {
@@ -404,6 +421,33 @@ impl Glyphs {
             (Self::Unicode, false) => '▶',
             (Self::Ascii, true) => 'v',
             (Self::Ascii, false) => '>',
+        }
+    }
+
+    /// The head of an edge arriving upward onto a box.
+    #[must_use]
+    pub const fn head_up(self) -> char {
+        match self {
+            Self::Unicode => '▲',
+            Self::Ascii => '^',
+        }
+    }
+
+    /// The head of an edge arriving leftward into a box.
+    #[must_use]
+    pub const fn head_left(self) -> char {
+        match self {
+            Self::Unicode => '◀',
+            Self::Ascii => '<',
+        }
+    }
+
+    /// The heavier gutter bar drawn on a marked code line.
+    #[must_use]
+    pub const fn marked_rule(self) -> char {
+        match self {
+            Self::Unicode => '┃',
+            Self::Ascii => '#',
         }
     }
 

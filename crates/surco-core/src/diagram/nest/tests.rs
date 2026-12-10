@@ -1,5 +1,5 @@
 use super::{Ends, Family, Nest};
-use crate::diagram::{Direction, Flowchart, Group, Link, Node, flowchart, layer, outline, place};
+use crate::diagram::{Direction, Edge, Flowchart, Group, Node, flowchart, layer, outline, place};
 use crate::glyphs::Glyphs;
 
 /// Each label of `nest`'s chart, in its order.
@@ -15,7 +15,7 @@ fn labels(nest: &Nest) -> Vec<&str> {
 fn links(nest: &Nest) -> Vec<(&str, &str)> {
     let label = |at: usize| nest.chart.nodes[at].label.as_str();
     nest.chart
-        .links
+        .edges
         .iter()
         .map(|link| (label(link.from), label(link.to)))
         .collect()
@@ -48,7 +48,7 @@ fn a_group_is_one_node_outside_and_its_chart_inside() {
     );
     let inner = nest.inner[1].as_ref().expect("the group's chart");
     assert_eq!(labels(inner), ["lint", "test"]);
-    assert!(inner.chart.links.is_empty());
+    assert!(inner.chart.edges.is_empty());
     assert!(nest.inner[0].is_none() && nest.inner[2].is_none());
 }
 
@@ -89,7 +89,7 @@ fn a_link_from_a_group_to_what_it_holds_is_not_taken_apart() {
 fn out_of_bounds_links_and_groups_return_none_without_panicking() {
     let oob_link = Flowchart::new(Direction::Right)
         .with_node(Node::new("a", "A"))
-        .with_link(Link::new(0, 99));
+        .with_edge(Edge::new(0, 99));
     assert_eq!(Nest::of(&oob_link), None);
     assert_eq!(place::drawn(&oob_link, true, 80, Glyphs::Ascii), None);
     let layered = layer::layered(&oob_link, &Vec::new());

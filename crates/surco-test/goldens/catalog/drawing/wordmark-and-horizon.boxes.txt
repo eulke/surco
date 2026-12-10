@@ -1,0 +1,5 @@
+Stack(axis=Vertical, gap=Md, align=Stretch, wrap=false)
+  Stack(axis=Vertical, gap=Xs, align=Stretch, wrap=false)
+    Art(label="surco 0.2.0", rows=2)
+    Text(role=Caption, wrap=true, "deterministic cross-surface design system")
+  Stack(axis=Vertical, gap=Xs, align=Stretch, wrap=false)

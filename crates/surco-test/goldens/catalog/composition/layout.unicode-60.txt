@@ -1,0 +1,17 @@
+  Primary region content.        Secondary companion
+                                 details.
+
+── Split and Grid ──────────────────────────────────────────
+
+  Primary region content.
+
+  Secondary companion details.
+
+╭─ First ───────────────────╮  ╭─ Second ──────────────────╮
+│   Card A                  │  │   Card B                  │
+╰───────────────────────────╯  ╰───────────────────────────╯
+
+  crates
+  ├─ surco-tokens
+  ├─ surco-core
+  └─ surco-tty

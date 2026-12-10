@@ -1,0 +1,17 @@
+␛[1mRelease Guide␛[0m: 0.2.0
+
+␛[2mOverview␛[0m
+  Every piece renders across terminal cells, Markdown, and semantic boxes.
+
+  ␛[2mKeep each piece deterministic and pure.␛[0m
+
+  ␛[32m✓␛[0m All checks verified
+
+  ␛[1mDetails␛[0m
+  line one
+  ␛[2mline two␛[0m
+  row alpha
+  row beta
+
+  Additional notes
+    Folded body stays accessible in every medium.

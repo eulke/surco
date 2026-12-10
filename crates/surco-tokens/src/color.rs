@@ -7,7 +7,6 @@ use core::fmt;
 
 /// A color in 24-bit sRGB: red, green, and blue channels from `0` to `255`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Rgb(pub u8, pub u8, pub u8);
 
 impl Rgb {
@@ -53,7 +52,6 @@ impl From<Rgb> for (u8, u8, u8) {
 
 /// One of the ANSI-16 semantic palette slots rendered in the terminal's own theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Ansi {
     Red,
     Green,
@@ -64,7 +62,6 @@ pub enum Ansi {
 
 /// A color as resolved for a rendering layer: an ANSI-16 slot or a 24-bit RGB triple.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Color {
     Ansi(Ansi),
     Rgb(u8, u8, u8),
@@ -95,7 +92,6 @@ impl From<Rgb> for Color {
 
 /// Whether a surface draws on a dark or a light background ground.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Ground {
     /// Dark ground (`#15131a`), the default when a surface does not specify one.
     #[default]
@@ -106,7 +102,6 @@ pub enum Ground {
 
 /// The color capability layer a surface renders into.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Layer {
     /// Sixteen-color ANSI palette; omits background fills.
     Ansi16,
@@ -116,7 +111,6 @@ pub enum Layer {
 
 /// Resolved visual attributes for a single span of text in a [`Layer`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Style {
     /// Render text in bold weight.
     pub bold: bool,

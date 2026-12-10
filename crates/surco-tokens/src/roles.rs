@@ -4,7 +4,6 @@ use crate::color::Rgb;
 
 /// Semantic role of a span of text, independent of the target surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Tone {
     /// Default body text inheriting the surface ink.
     Plain,
@@ -15,7 +14,8 @@ pub enum Tone {
     Command,
     /// Secondary metadata a reader skims past: labels, durations, or paths.
     Muted,
-    /// Structural stroke or background rule that recedes behind every semantic tone.
+    /// Structural stroke, rule, or track that recedes behind every semantic tone.
+    /// Never used for text.
     Faint,
     /// Completed task or passing check.
     Done,
@@ -36,8 +36,8 @@ pub enum Tone {
 }
 
 impl Tone {
-    /// All nine non-code semantic foreground tones that carry a tuned RGB color
-    /// and must satisfy primary ground/fill/pill contrast floors.
+    /// All nine non-code semantic text tones that carry a tuned RGB color and
+    /// must satisfy primary ground, fill, and pill contrast floors.
     pub const COLORED: [Self; 9] = [
         Self::Strong,
         Self::Muted,
@@ -51,9 +51,43 @@ impl Tone {
     ];
 }
 
+/// Non-code tones that own an RGB color slot in [`crate::Theme`].
+///
+/// Excludes [`Tone::Plain`] and [`Tone::Command`], which inherit [`Page::ink`],
+/// so theme overrides cannot silently no-op.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColoredTone {
+    Strong,
+    Muted,
+    Faint,
+    Done,
+    Failed,
+    Running,
+    NeedsYou,
+    Caution,
+    Added,
+    Removed,
+}
+
+impl From<ColoredTone> for Tone {
+    fn from(tone: ColoredTone) -> Self {
+        match tone {
+            ColoredTone::Strong => Self::Strong,
+            ColoredTone::Muted => Self::Muted,
+            ColoredTone::Faint => Self::Faint,
+            ColoredTone::Done => Self::Done,
+            ColoredTone::Failed => Self::Failed,
+            ColoredTone::Running => Self::Running,
+            ColoredTone::NeedsYou => Self::NeedsYou,
+            ColoredTone::Caution => Self::Caution,
+            ColoredTone::Added => Self::Added,
+            ColoredTone::Removed => Self::Removed,
+        }
+    }
+}
+
 /// Semantic role of a token inside source code or structured text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Syntax {
     /// Language keyword, flag, key, or secondary heading.
     Keyword,
@@ -65,7 +99,7 @@ pub enum Syntax {
     Text,
     /// Numeric literal.
     Number,
-    /// Code comment, tuned to recede softly.
+    /// Code comment, tuned to recede softly while remaining legible.
     Comment,
     /// Attribute or decorator.
     Attribute,
@@ -89,7 +123,6 @@ impl Syntax {
 
 /// Background fill applied behind a span or an entire line on 24-bit layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Fill {
     /// Tinted surface behind an interactive card or pending choice.
     Tint,
@@ -106,11 +139,35 @@ pub enum Fill {
     Pill,
 }
 
-/// Surface-level palette tokens for a page or terminal viewport.
+/// Background fills that own an RGB color slot in [`crate::Theme`].
+///
+/// Excludes [`Fill::Pill`], whose background comes from the span's own tone,
+/// so theme overrides cannot silently no-op.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ColoredFill {
+    Tint,
+    Selection,
+    Code,
+    Added,
+    Removed,
+}
+
+impl From<ColoredFill> for Fill {
+    fn from(fill: ColoredFill) -> Self {
+        match fill {
+            ColoredFill::Tint => Self::Tint,
+            ColoredFill::Selection => Self::Selection,
+            ColoredFill::Code => Self::Code,
+            ColoredFill::Added => Self::Added,
+            ColoredFill::Removed => Self::Removed,
+        }
+    }
+}
+
+/// Surface-level palette tokens for a page, window, or terminal viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Page {
-    /// Primary viewport background against which all contrast floors are verified.
+    /// Primary viewport background against which contrast floors are verified.
     pub ground: Rgb,
     /// Elevated panel or button background.
     pub panel: Rgb,
@@ -120,18 +177,21 @@ pub struct Page {
     pub rule: Rgb,
     /// Subtle wash behind inline code spans or secondary chips.
     pub wash: Rgb,
+    /// Focus ring drawn by graphical hosts around the active interactive part.
+    pub focus: Rgb,
 }
 
 impl Page {
-    /// Returns the five named surface tokens in canonical order.
+    /// Returns the six named surface tokens in canonical order.
     #[must_use]
-    pub const fn entries(self) -> [(&'static str, Rgb); 5] {
+    pub const fn entries(self) -> [(&'static str, Rgb); 6] {
         [
             ("ground", self.ground),
             ("panel", self.panel),
             ("ink", self.ink),
             ("rule", self.rule),
             ("wash", self.wash),
+            ("focus", self.focus),
         ]
     }
 }

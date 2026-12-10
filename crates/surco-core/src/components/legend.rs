@@ -1,27 +1,29 @@
-//! Key bindings displayed by interactive components and help overlays.
-//!
-//! A [`Legend`] carries [`Binding`] pairs in reading order without specifying
-//! terminal width or layout: each surface formats the keys using [`Glyphs`] or
-//! platform button labels.
+//! Key bindings displayed by interactive components and screen footers.
 
+use surco_tokens::{Space, Tone, TypeRole};
+
+use crate::boxes::{Align, Axis, Boxes, Element, GroupRole};
+use crate::cells::{Cells, Width};
 use crate::glyphs::Glyphs;
+use crate::line::Line;
+use crate::markup::{self, Markup};
+use crate::piece::Piece;
+use crate::prompt::{Keys, Stroke};
+
+const APART: usize = 2;
 
 /// Ordered list of key bindings acting on the surrounding component or screen.
-///
-/// Unlike [`Next`](super::Next), which lists shell commands a user can type
-/// next, a legend lists keys active inside the current interactive view.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Legend(pub Vec<Binding>);
 
 /// One key press and the action it performs, e.g. `enter` / `confirm`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Binding {
     pub keys: Keys,
     pub does: String,
 }
 
 impl Binding {
-    /// Creates a binding pairing `keys` with what it `does`.
     #[must_use]
     pub fn new(keys: Keys, does: impl Into<String>) -> Self {
         Self {
@@ -31,21 +33,7 @@ impl Binding {
     }
 }
 
-/// Key input shown in a [`Legend`] or [`Binding`].
-#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub enum Keys {
-    /// Vertical list navigation keys (`↑↓` / `up/down`).
-    UpDown,
-    /// Horizontal word-choice navigation keys (`←→` / `left/right`).
-    LeftRight,
-    /// Explicit key names as typed (`enter`, `esc`, `q`).
-    Typed(String),
-    /// Free-form text input indicator (`type`).
-    Typing,
-}
-
 impl Legend {
-    /// Creates an empty legend.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -54,95 +42,231 @@ impl Legend {
     /// Appends vertical arrow navigation (`↑↓`) doing `does`.
     #[must_use]
     pub fn arrows(mut self, does: impl Into<String>) -> Self {
-        self.0.push(Binding::new(Keys::UpDown, does));
+        self.0
+            .push(Binding::new(Keys::Pair(Stroke::Up, Stroke::Down), does));
         self
     }
 
     /// Appends horizontal arrow navigation (`←→`) doing `does`.
     #[must_use]
     pub fn left_right(mut self, does: impl Into<String>) -> Self {
-        self.0.push(Binding::new(Keys::LeftRight, does));
+        self.0
+            .push(Binding::new(Keys::Pair(Stroke::Left, Stroke::Right), does));
         self
     }
 
-    /// Appends a typed key or key chord doing `does`.
+    /// Appends a single key stroke doing `does`.
     #[must_use]
-    pub fn key(mut self, keys: impl Into<String>, does: impl Into<String>) -> Self {
-        self.0.push(Binding::new(Keys::Typed(keys.into()), does));
+    pub fn key(mut self, stroke: Stroke, does: impl Into<String>) -> Self {
+        self.0.push(Binding::new(Keys::One(stroke), does));
         self
     }
 
-    /// Appends a free-form typing binding doing `does` (e.g. `type to filter`).
+    /// Appends a pair of strokes shown together doing `does`.
+    #[must_use]
+    pub fn pair(mut self, first: Stroke, second: Stroke, does: impl Into<String>) -> Self {
+        self.0.push(Binding::new(Keys::Pair(first, second), does));
+        self
+    }
+
+    /// Appends a free-form typing indicator doing `does`.
     #[must_use]
     pub fn typing(mut self, does: impl Into<String>) -> Self {
         self.0.push(Binding::new(Keys::Typing, does));
         self
     }
 
-    /// Returns `true` when the legend holds no bindings.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Draws this legend wrapped to `cells` columns (for prompt footers).
+    #[must_use]
+    pub fn folded(&self, to: &Cells, cells: usize) -> Vec<Line> {
+        let narrow = to.with_width(Width::exact(cells));
+        self.cells(&narrow)
+    }
+
+    /// Draws a screen footer combining `self` and optional far-right `anywhere` bindings.
+    #[must_use]
+    pub fn screen_row(&self, anywhere: &Legend, wide: bool, to: &Cells) -> Line {
+        let cells = to.width.cells();
+        let mut keys: Vec<&Binding> = self.0.iter().collect();
+        if !wide || anywhere.is_empty() {
+            keys.extend(anywhere.0.last());
+            return single_row(&keys, to);
+        }
+        let far: Vec<&Binding> = anywhere.0.iter().collect();
+        let far_line = to.cut(&joined(&far, to));
+        let room = cells.saturating_sub(to.measure(&far_line.text()) + APART);
+        let left = before_far(&keys, room, to);
+        let gap = cells.saturating_sub(to.measure(&left.text()) + to.measure(&far_line.text()));
+        left.plain(" ".repeat(gap)).then(far_line)
+    }
+
+    /// Draws a single-row legend when text input is active on screen.
+    #[must_use]
+    pub fn typed_row(&self, to: &Cells) -> Line {
+        let keys: Vec<&Binding> = self.0.iter().collect();
+        before_far(&keys, to.width.cells(), to)
+    }
 }
 
-impl Keys {
-    /// Human-readable key label rendered in `glyphs`.
-    #[must_use]
-    pub fn spelled(&self, glyphs: Glyphs) -> &str {
-        match self {
-            Keys::UpDown => glyphs.up_down(),
-            Keys::LeftRight => glyphs.left_right(),
-            Keys::Typed(keys) => keys,
-            Keys::Typing => "type",
-        }
+impl Piece for Legend {
+    fn cells(&self, to: &Cells) -> Vec<Line> {
+        let keys: Vec<&Binding> = self.0.iter().collect();
+        draw_lines(&keys, to)
     }
 
-    /// Glyph-independent identifier for programmatic UI bindings.
-    #[must_use]
-    pub fn named(&self) -> &str {
-        match self {
-            Keys::UpDown => "up-down",
-            Keys::LeftRight => "left-right",
-            Keys::Typed(keys) => keys,
-            Keys::Typing => "typing",
+    fn markup(&self, to: &Markup) -> String {
+        let glyphs = to.glyphs();
+        let sep = glyphs.spaced_sep();
+        self.0
+            .iter()
+            .map(|binding| {
+                let keys = markup::code_span(&binding.keys.label(glyphs));
+                format!("{keys} {}", markup::plain_text(&binding.does))
+            })
+            .collect::<Vec<_>>()
+            .join(&sep)
+    }
+
+    fn boxes(&self, to: &Boxes) -> Element {
+        let children = self
+            .0
+            .iter()
+            .enumerate()
+            .map(|(idx, binding)| {
+                let label = binding.keys.label(Glyphs::Unicode);
+                match binding.keys.primary_stroke() {
+                    Some(stroke) => Element::Button {
+                        part: to.part(&format!("k{idx}")),
+                        stroke,
+                        label: format!("{label} {}", binding.does),
+                        primary: false,
+                    },
+                    None => Element::Text {
+                        lines: vec![
+                            Line::new()
+                                .push(Tone::Strong, label)
+                                .push(Tone::Muted, format!(" {}", binding.does)),
+                        ],
+                        role: TypeRole::Caption,
+                        wrap: false,
+                    },
+                }
+            })
+            .collect();
+        Element::Group {
+            role: GroupRole::Navigation,
+            label: String::new(),
+            child: Box::new(Element::Stack {
+                axis: Axis::Horizontal,
+                gap: Space::Sm,
+                align: Align::Center,
+                wrap: true,
+                children,
+            }),
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::glyphs::InAscii;
-
-    #[test]
-    fn legend_builders_and_key_spellings_match_contract() {
-        let empty = Legend::new();
-        assert!(empty.is_empty());
-
-        let legend = Legend::new()
-            .arrows("choose")
-            .left_right("mode")
-            .key("enter", "confirm")
-            .typing("to filter — rápido");
-        assert!(!legend.is_empty());
-        assert_eq!(legend.0.len(), 4);
-
-        assert_eq!(legend.0[0].keys.spelled(Glyphs::Unicode), "↑↓");
-        assert_eq!(legend.0[0].keys.spelled(Glyphs::Ascii), "up/down");
-        assert_eq!(legend.0[0].keys.named(), "up-down");
-
-        assert_eq!(legend.0[1].keys.spelled(Glyphs::Unicode), "←→");
-        assert_eq!(legend.0[1].keys.spelled(Glyphs::Ascii), "left/right");
-        assert_eq!(legend.0[1].keys.named(), "left-right");
-
-        assert_eq!(legend.0[2].keys.spelled(Glyphs::Unicode), "enter");
-        assert_eq!(legend.0[2].keys.named(), "enter");
-
-        assert_eq!(legend.0[3].keys.spelled(Glyphs::Ascii), "type");
-        assert_eq!(legend.0[3].keys.named(), "typing");
-
-        let ascii = legend.in_ascii();
-        assert_eq!(ascii.0[3].does, "to filter -- rapido");
+fn draw_lines(keys: &[&Binding], to: &Cells) -> Vec<Line> {
+    let width = to.width.cells();
+    let sep = to.glyphs.spaced_sep();
+    let mut out = Vec::new();
+    let mut line = Line::new();
+    for binding in keys {
+        let said = spelled(binding, to);
+        let used = to.measure(&line.text());
+        if used > 0 && used + to.measure(&sep) + to.measure(&said.text()) > width {
+            out.push(std::mem::take(&mut line));
+        }
+        if !line.text().is_empty() {
+            line = line.push(Tone::Faint, sep.as_str());
+        }
+        line = line.then(said);
     }
+    if !line.text().is_empty() {
+        out.push(line);
+    }
+    out.into_iter().map(|line| to.cut(&line)).collect()
+}
+
+fn single_row(keys: &[&Binding], to: &Cells) -> Line {
+    let cells = to.width.cells();
+    let mut whole = draw_lines(keys, to).into_iter();
+    let first_cut = to.cut(&whole.next().unwrap_or_default());
+    if whole.next().is_none() {
+        return first_cut;
+    }
+    let sep = to.glyphs.spaced_sep();
+    let Some((last, first)) = keys.split_last() else {
+        return Line::new();
+    };
+    let tail = Line::new()
+        .push(Tone::Faint, sep.as_str())
+        .push(Tone::Faint, to.glyphs.ellipsis())
+        .push(Tone::Faint, sep.as_str())
+        .then(spelled(last, to));
+    let room = cells.saturating_sub(to.measure(&tail.text()));
+    let kept = first_fitting(first, room, to);
+    if kept.text().is_empty() {
+        first_cut
+    } else {
+        kept.then(tail)
+    }
+}
+
+fn before_far(keys: &[&Binding], room: usize, to: &Cells) -> Line {
+    let every = joined(keys, to);
+    if to.measure(&every.text()) <= room {
+        return every;
+    }
+    let more = Line::new()
+        .push(Tone::Faint, to.glyphs.spaced_sep())
+        .push(Tone::Faint, to.glyphs.ellipsis());
+    let kept = first_fitting(keys, room.saturating_sub(to.measure(&more.text())), to);
+    if kept.text().is_empty() {
+        to.cut_to(&every, room)
+    } else {
+        kept.then(more)
+    }
+}
+
+fn first_fitting(keys: &[&Binding], room: usize, to: &Cells) -> Line {
+    let sep = to.glyphs.spaced_sep();
+    let mut row = Line::new();
+    for binding in keys {
+        let said = spelled(binding, to);
+        let joined = if row.text().is_empty() {
+            said
+        } else {
+            row.clone().push(Tone::Faint, sep.as_str()).then(said)
+        };
+        if to.measure(&joined.text()) > room {
+            break;
+        }
+        row = joined;
+    }
+    row
+}
+
+fn joined(keys: &[&Binding], to: &Cells) -> Line {
+    let sep = to.glyphs.spaced_sep();
+    keys.iter()
+        .enumerate()
+        .fold(Line::new(), |line, (at, binding)| match at {
+            0 => line.then(spelled(binding, to)),
+            _ => line
+                .push(Tone::Faint, sep.as_str())
+                .then(spelled(binding, to)),
+        })
+}
+
+fn spelled(binding: &Binding, to: &Cells) -> Line {
+    Line::new()
+        .push(Tone::Strong, binding.keys.label(to.glyphs))
+        .push(Tone::Muted, format!(" {}", to.text(&binding.does)))
 }

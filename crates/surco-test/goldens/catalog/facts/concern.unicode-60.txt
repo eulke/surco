@@ -1,0 +1,3 @@
+  ▲ lockfile differs from previous check
+    so           reproducible builds may drift
+    fix          cargo update --locked

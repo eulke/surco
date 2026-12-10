@@ -1,147 +1,154 @@
-//! Standalone HTML5 document wrapper, CSP head, `<title>` derivation, and
-//! 3-column `.page` layout (`.toc`, `.doc`, `.decide`).
+//! Self-contained static HTML5 page builder with hashed CSP and automatic TOC.
 
-use surco_core::{Block, Doc};
+use surco_core::boxes::{Boxes, Element, GroupRole};
+use surco_core::{Doc, Screen};
 use surco_tokens::Theme;
 
-use super::blocks::{self, Reader};
-use super::style;
-use super::text::esc;
-use super::{DEFAULT_TITLE, GLYPHS};
+use crate::csp::script_hash;
+use crate::render::{TocEntry, esc, render_element, render_screen};
+use crate::style::{adaptive_stylesheet, stylesheet};
 
-/// Renders the complete standalone HTML5 document with CSP meta tag, `--s-*`
-/// CSS custom properties, stylesheet, body, and clipboard copy script.
-pub(super) fn whole(doc: &Doc, custom_title: Option<&str>, custom_theme: Option<&Theme>) -> String {
-    let title = title(doc, custom_title);
-    let tokens = match custom_theme {
-        Some(theme) => style::token_stylesheet(theme),
-        None => style::adaptive_token_stylesheet(),
-    };
-    let css = include_str!("page.css");
-    let body = body(doc);
-    let script = include_str!("copy.js");
-    format!(
-        r#"<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
-<title>{title}</title>
-<style>
-{tokens}
-{css}
-</style>
-</head>
-<body>
-{body}
-<script>
-{script}
-</script>
-</body>
-</html>
-"#
-    )
+const COPY_SCRIPT: &str = include_str!("copy.js");
+
+/// Builder for a standalone, zero-network HTML5 page with strict CSP.
+#[derive(Debug, Clone)]
+pub struct Page {
+    title: String,
+    theme: Option<Theme>,
 }
 
-fn title(doc: &Doc, custom_title: Option<&str>) -> String {
-    if let Some(custom) = custom_title.map(str::trim).filter(|t| !t.is_empty()) {
-        return esc(custom);
-    }
-    let headline = doc.blocks().iter().find_map(|block| match block {
-        Block::Headline(headline) => Some(headline),
-        _ => None,
-    });
-    let name = doc.blocks().iter().find_map(|block| match block {
-        Block::Title(title) => Some(title.name.text()),
-        _ => None,
-    });
-    let said = match (headline, name) {
-        (Some(headline), _) => {
-            let sep = GLYPHS.spaced_sep();
-            let parts: Vec<String> = [headline.subject.as_str(), headline.said.as_str()]
-                .into_iter()
-                .chain(headline.edge.as_deref())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
-            if parts.is_empty() {
-                DEFAULT_TITLE.to_string()
-            } else {
-                parts.join(sep.as_str())
-            }
+impl Page {
+    /// Creates a new static [`Page`] with the given document `<title>`.
+    #[must_use]
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            theme: None,
         }
-        (None, Some(name)) if !name.trim().is_empty() => name,
-        _ => DEFAULT_TITLE.to_string(),
-    };
-    esc(&said)
+    }
+
+    /// Pins a single explicit [`Theme`] instead of adapting to
+    /// `prefers-color-scheme`.
+    #[must_use]
+    pub fn with_theme(mut self, theme: Theme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+
+    /// Renders `doc` into a complete self-contained HTML5 document.
+    #[must_use]
+    pub fn draw(&self, doc: &Doc) -> String {
+        let root = doc.boxes(&Boxes::default());
+        let (main_el, aside_el) = split_top_note(root);
+        let main_rendered = render_element(&main_el);
+        let aside_html = aside_el.map(|a| render_element(&a).html);
+        let toc_html = build_toc(&main_rendered.toc);
+
+        let mut classes = vec!["s-page"];
+        if toc_html.is_none() {
+            classes.push("no-toc");
+        }
+        if aside_html.is_none() {
+            classes.push("no-aside");
+        }
+
+        let mut body = format!(r#"<div class="{}">"#, classes.join(" "));
+        if let Some(toc) = toc_html {
+            body.push_str(&toc);
+        }
+        body.push_str(r#"<main class="s-doc">"#);
+        body.push_str(&main_rendered.html);
+        body.push_str("</main>");
+        if let Some(aside) = aside_html {
+            body.push_str(r#"<aside class="s-aside">"#);
+            body.push_str(&aside);
+            body.push_str("</aside>");
+        }
+        body.push_str("</div>");
+
+        self.wrap_html(&body)
+    }
+
+    /// Renders a whole [`Screen`] snapshot into a complete self-contained
+    /// HTML5 document.
+    #[must_use]
+    pub fn draw_screen(&self, screen: &Screen) -> String {
+        let boxes = screen.boxes(&Boxes::default());
+        let rendered = render_screen(&boxes);
+        self.wrap_html(&rendered.html)
+    }
+
+    fn wrap_html(&self, body: &str) -> String {
+        let css = match &self.theme {
+            Some(t) => stylesheet(t),
+            None => adaptive_stylesheet(),
+        };
+        let hash = script_hash(COPY_SCRIPT);
+        let title = esc(if self.title.trim().is_empty() {
+            "Surco"
+        } else {
+            &self.title
+        });
+        format!(
+            "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src {hash}\">\n<title>{title}</title>\n<style>\n{css}\n</style>\n</head>\n<body>\n{body}\n<script>{COPY_SCRIPT}</script>\n</body>\n</html>\n"
+        )
+    }
 }
 
-/// Renders the structural 3-column `.page` body (`<nav class="toc">`,
-/// `<main class="doc">`, `<aside class="decide">`) without `<head>` or scripts.
-pub(super) fn body(doc: &Doc) -> String {
-    let decision = doc.decision_at();
-    let mut main = Reader::new();
-    let main_blocks = doc
-        .blocks()
-        .iter()
-        .enumerate()
-        .filter(|(at, _)| Some(*at) != decision)
-        .map(|(_, block)| blocks::block(&mut main, block, 0))
-        .filter(|drawn| !drawn.trim().is_empty())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let nav = contents(&main);
-    let aside = decision
-        .and_then(|at| doc.blocks().get(at))
-        .map(|block| {
-            let mut reader = Reader::after(&main);
-            blocks::block(&mut reader, block, 0)
-        })
-        .filter(|drawn| !drawn.trim().is_empty());
-    let mut classes = vec!["page"];
-    if nav.is_none() {
-        classes.push("no-toc");
-    }
-    if aside.is_none() {
-        classes.push("no-decide");
-    }
-    let mut lines = vec![format!(r#"<div class="{}">"#, classes.join(" "))];
-    lines.extend(nav);
-    lines.push(r#"<main class="doc">"#.to_string());
-    lines.push(main_blocks);
-    lines.push("</main>".to_string());
-    if let Some(aside) = aside {
-        lines.push(r#"<aside class="decide" aria-label="what this waits on">"#.to_string());
-        lines.push(aside);
-        lines.push("</aside>".to_string());
-    }
-    lines.push("</div>".to_string());
-    lines.join("\n")
-}
-
-fn contents(reader: &Reader) -> Option<String> {
-    let links: Vec<String> = reader
-        .toc
-        .iter()
-        .filter(|entry| entry.depth <= 1)
-        .map(|entry| {
-            let class = match entry.depth {
-                0 => "",
-                _ => r#" class="sub""#,
-            };
-            format!(
-                r##"<a{class} href="#{}">{}</a>"##,
-                esc(&entry.id),
-                entry.title
+fn split_top_note(root: Element) -> (Element, Option<Element>) {
+    match root {
+        Element::Stack {
+            axis,
+            gap,
+            align,
+            wrap,
+            children,
+        } => {
+            let mut main_children = Vec::with_capacity(children.len());
+            let mut aside = None;
+            for child in children {
+                if aside.is_none()
+                    && matches!(
+                        &child,
+                        Element::Group {
+                            role: GroupRole::Note,
+                            ..
+                        }
+                    )
+                {
+                    aside = Some(child);
+                } else {
+                    main_children.push(child);
+                }
+            }
+            (
+                Element::Stack {
+                    axis,
+                    gap,
+                    align,
+                    wrap,
+                    children: main_children,
+                },
+                aside,
             )
+        }
+        other => (other, None),
+    }
+}
+
+fn build_toc(entries: &[TocEntry]) -> Option<String> {
+    let items: Vec<String> = entries
+        .iter()
+        .filter(|e| e.level <= 3)
+        .map(|e| {
+            let cls = if e.level >= 3 { r#" class="sub""# } else { "" };
+            format!(r##"<a{cls} href="#{}">{}</a>"##, esc(&e.id), esc(&e.title))
         })
         .collect();
-    (links.len() >= 2).then(|| {
+    (items.len() >= 2).then(|| {
         format!(
-            r#"<nav class="toc" aria-label="on this page"><h2>on this page</h2>{}</nav>"#,
-            links.concat()
+            r#"<nav class="s-toc" aria-label="on this page"><h2>on this page</h2>{}</nav>"#,
+            items.concat()
         )
     })
 }
