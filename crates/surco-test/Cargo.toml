@@ -27,5 +27,4 @@ surco-cli.workspace = true
 surco-tui.workspace = true
 surco-markdown.workspace = true
 surco-web.workspace = true
-tempfile.workspace = true
 vt100.workspace = true

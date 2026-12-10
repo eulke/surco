@@ -160,9 +160,9 @@ impl Reading<'_> {
             return self.through(at, name, Syntax::Keyword);
         }
         let mut stretches = vec![(self.tokens[at].range.clone(), Syntax::Keyword)];
-        for idx in at + 1..name {
-            if self.tokens[idx].kind == Kind::Comment {
-                stretches.push((self.tokens[idx].range.clone(), Syntax::Comment));
+        for tok in &self.tokens[at + 1..name] {
+            if tok.kind == Kind::Comment {
+                stretches.push((tok.range.clone(), Syntax::Comment));
             }
         }
         stretches.push((self.tokens[name].range.clone(), Syntax::Keyword));

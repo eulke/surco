@@ -18,6 +18,8 @@ crate-type = ["cdylib", "rlib"]
 workspace = true
 
 [dependencies]
+surco-web.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
 surco-core.workspace = true
 surco-catalog.workspace = true
-surco-web.workspace = true

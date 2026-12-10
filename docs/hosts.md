@@ -48,7 +48,7 @@ Each host renders `Doc`, `Asks`, or `App` in one medium without duplicating comp
 
 ## Desktop window (`surco-desktop`)
 
-- Isolated in its own sub-workspace (`crates/surco-desktop`, excluded from root `[workspace]`) so GPUI never enters the lockfile of terminal or web consumers and requires Rust 1.100.0 only for desktop builds.
+- Isolated in its own sub-workspace (`crates/surco-desktop`, excluded from root `[workspace]`) so GPUI never enters the lockfile of terminal or web consumers.
 - Consumer crates configure `Window`, `WindowGeometry`, `Menu`, and `Tray` without importing any GPUI symbol.
 - Keeps persistent state under `PartId` (focus, scroll offsets, split divider ratios, fold open state, canvas pan/zoom and live port-drag rubber-band preview, field IME composing range) across frame redraws and asynchronous `News`.
 - Records the last 1,000 frame durations (`DesktopHost::frame_stats()`) and exposes `DesktopHost` directly to GPUI `TestAppContext` headless tests across macOS, Linux, and Windows.
