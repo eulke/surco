@@ -47,9 +47,33 @@ fn surco_binary_runs_in_real_pty_handles_keys_and_exits_cleanly() {
     });
 
     let mut captured = Vec::new();
-    let wait_until = |needle: &str, timeout: Duration, acc: &mut Vec<u8>| -> bool {
+    let mut dsr_cursor = 0usize;
+    let respond_dsr = |acc: &[u8], cursor: &mut usize, w: &mut Box<dyn Write + Send>| {
+        // Windows ConPTY sends ESC[6n (DSR cursor-position request) on startup
+        // and stalls child output until the terminal emulator replies ESC[1;1R.
+        let slice = &acc[*cursor..];
+        let mut i = 0;
+        while i + 4 <= slice.len() {
+            if &slice[i..i + 4] == b"\x1b[6n" {
+                let _ = w.write_all(b"\x1b[1;1R");
+                let _ = w.flush();
+                i += 4;
+            } else {
+                i += 1;
+            }
+        }
+        *cursor = acc.len().saturating_sub(3);
+    };
+
+    let wait_until = |needle: &str,
+                      timeout: Duration,
+                      acc: &mut Vec<u8>,
+                      cursor: &mut usize,
+                      w: &mut Box<dyn Write + Send>|
+     -> bool {
         let deadline = Instant::now() + timeout;
         loop {
+            respond_dsr(acc, cursor, w);
             if String::from_utf8_lossy(acc).contains(needle) {
                 return true;
             }
@@ -64,10 +88,15 @@ fn surco_binary_runs_in_real_pty_handles_keys_and_exits_cleanly() {
     };
 
     // Wait until the initial Studio frame is visible on the PTY master before
-    // sending any keystrokes (ConPTY translates ?1049h internally on Windows,
-    // so synchronizing on rendered content works identically on every OS).
+    // sending any keystrokes.
     assert!(
-        wait_until("Surco Studio", Duration::from_secs(8), &mut captured),
+        wait_until(
+            "Surco Studio",
+            Duration::from_secs(8),
+            &mut captured,
+            &mut dsr_cursor,
+            &mut writer,
+        ),
         "timed out waiting for initial Studio frame; captured: {:?}",
         String::from_utf8_lossy(&captured)
     );
@@ -76,7 +105,13 @@ fn surco_binary_runs_in_real_pty_handles_keys_and_exits_cleanly() {
     writer.write_all(b"\t?").expect("write tab+help");
     writer.flush().expect("flush");
     assert!(
-        wait_until("Surco Studio Help", Duration::from_secs(8), &mut captured),
+        wait_until(
+            "Surco Studio Help",
+            Duration::from_secs(8),
+            &mut captured,
+            &mut dsr_cursor,
+            &mut writer,
+        ),
         "timed out waiting for help overlay; captured: {:?}",
         String::from_utf8_lossy(&captured)
     );
@@ -93,6 +128,7 @@ fn surco_binary_runs_in_real_pty_handles_keys_and_exits_cleanly() {
     let status = loop {
         while let Ok(chunk) = rx.try_recv() {
             captured.extend_from_slice(&chunk);
+            respond_dsr(&captured, &mut dsr_cursor, &mut writer);
         }
         if let Some(status) = child.try_wait().expect("poll child") {
             break status;
