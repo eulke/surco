@@ -5087,7 +5087,7 @@ dependencies = [
 
 [[package]]
 name = "surco-catalog"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "surco-core",
  "surco-tokens",
@@ -5095,7 +5095,7 @@ dependencies = [
 
 [[package]]
 name = "surco-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "strsim",
  "surco-tokens",
@@ -5105,7 +5105,7 @@ dependencies = [
 
 [[package]]
 name = "surco-desktop"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "accesskit",
  "async-channel",
@@ -5120,7 +5120,7 @@ dependencies = [
 
 [[package]]
 name = "surco-tokens"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "svg_fmt"

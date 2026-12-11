@@ -30,7 +30,7 @@ default-members = [
 exclude = ["crates/surco-desktop"]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100"
 license = "Apache-2.0"
@@ -41,15 +41,15 @@ categories = ["command-line-interface", "gui"]
 publish = false
 
 [workspace.dependencies]
-surco-tokens = { path = "crates/surco-tokens", version = "0.2.0" }
-surco-core = { path = "crates/surco-core", version = "0.2.0" }
-surco-tty = { path = "crates/surco-tty", version = "0.2.0" }
-surco-cli = { path = "crates/surco-cli", version = "0.2.0" }
-surco-tui = { path = "crates/surco-tui", version = "0.2.0" }
-surco-markdown = { path = "crates/surco-markdown", version = "0.2.0" }
-surco-web = { path = "crates/surco-web", version = "0.2.0" }
-surco-catalog = { path = "crates/surco-catalog", version = "0.2.0" }
-surco-test = { path = "crates/surco-test", version = "0.2.0" }
+surco-tokens = { path = "crates/surco-tokens", version = "0.3.0" }
+surco-core = { path = "crates/surco-core", version = "0.3.0" }
+surco-tty = { path = "crates/surco-tty", version = "0.3.0" }
+surco-cli = { path = "crates/surco-cli", version = "0.3.0" }
+surco-tui = { path = "crates/surco-tui", version = "0.3.0" }
+surco-markdown = { path = "crates/surco-markdown", version = "0.3.0" }
+surco-web = { path = "crates/surco-web", version = "0.3.0" }
+surco-catalog = { path = "crates/surco-catalog", version = "0.3.0" }
+surco-test = { path = "crates/surco-test", version = "0.3.0" }
 
 # Shared external dependencies.
 unicode-width = "0.2"

@@ -2,6 +2,15 @@
 
 All notable changes to Surco are documented in this file. Tags never move; before `1.0.0`, breaking changes are listed first in each release section.
 
+## [0.3.0] - 2026-12-11
+
+### Added
+- feat(desktop): complete host lifecycle with async Mailbox wake, pulse timer, menus, geometry, and live TrayHandle
+- feat(controls): add rich interactive form controls and stable PartId scoping
+
+### Fixed
+- fix(web): load bundle assets from root for SPA deep routes and type chars individually in browser_live
+
 ## [0.2.1] - 2026-12-10
 
 ### Fixed
