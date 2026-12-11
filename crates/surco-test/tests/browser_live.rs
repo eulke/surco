@@ -215,7 +215,7 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
     // Select chips (`role="radio"`), Dropdown `<select>`, Toggle switch, and inline Field.
     driver
         .goto(&format!(
-            "{}/story/applications/interactive-form",
+            "{}story/applications/interactive-form",
             server.url()
         ))
         .expect("navigate to interactive-form story");
@@ -278,7 +278,9 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
     driver
         .click_selector("[data-part=\"main/doc/tag/input\"]")
         .expect("click tag field");
-    driver.send_key("v0.3.0").expect("type tag value");
+    for ch in "v0.3.0".chars() {
+        driver.send_key(&ch.to_string()).expect("type tag char");
+    }
     driver
         .wait_for(
             "document.querySelector('[data-part=\"main/doc/tag/input\"]')?.value === 'v0.3.0'",
