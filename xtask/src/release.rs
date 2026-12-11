@@ -373,11 +373,44 @@ pub fn replace_manifest_version(
     Ok(out)
 }
 
+/// Updates `version = "..."` on internal path dependencies (`path = "crates/..."`)
+/// inside `[workspace.dependencies]` so minor/major bumps keep intra-workspace
+/// version requirements aligned with `[workspace.package].version`.
+#[must_use]
+pub fn replace_workspace_dep_versions(manifest: &str, new_ver: &str) -> String {
+    let mut out = String::with_capacity(manifest.len());
+    let mut in_workspace_deps = false;
+
+    for line in manifest.split_inclusive('\n') {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+            in_workspace_deps = trimmed == "[workspace.dependencies]";
+        }
+        if in_workspace_deps
+            && line.contains("path = \"crates/")
+            && let Some(ver_pos) = line.find("version = \"")
+        {
+            let value_start = ver_pos + "version = \"".len();
+            if let Some(rel_end) = line[value_start..].find('"') {
+                let value_end = value_start + rel_end;
+                out.push_str(&line[..value_start]);
+                out.push_str(new_ver);
+                out.push_str(&line[value_end..]);
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+
+    out
+}
+
 fn update_workspace_versions(root: &Path, bare_version: &str) -> Result<(), String> {
     let root_toml_path = root.join("Cargo.toml");
     let root_toml =
         fs::read_to_string(&root_toml_path).map_err(|e| format!("read Cargo.toml: {e}"))?;
     let updated_root = replace_manifest_version(&root_toml, "[workspace.package]", bare_version)?;
+    let updated_root = replace_workspace_dep_versions(&updated_root, bare_version);
     fs::write(&root_toml_path, updated_root).map_err(|e| format!("write Cargo.toml: {e}"))?;
 
     let desktop_toml_path = root.join("crates/surco-desktop/Cargo.toml");
@@ -478,5 +511,15 @@ mod tests {
             replace_manifest_version(sample, "[workspace.package]", "0.2.0").expect("replace");
         assert!(out.contains("version = \"0.2.0\""));
         assert!(out.contains("foo = { version = \"1.0\" }"));
+    }
+
+    #[test]
+    fn replaces_internal_workspace_dep_versions_only() {
+        let sample = "[workspace.dependencies]\nsurco-tokens = { path = \"crates/surco-tokens\", version = \"0.2.0\" }\nclap = { version = \"4\", default-features = false }\n";
+        let out = replace_workspace_dep_versions(sample, "0.3.0");
+        assert!(
+            out.contains("surco-tokens = { path = \"crates/surco-tokens\", version = \"0.3.0\" }")
+        );
+        assert!(out.contains("clap = { version = \"4\", default-features = false }"));
     }
 }
