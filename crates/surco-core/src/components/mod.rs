@@ -49,7 +49,7 @@ pub use composition::{
     SummaryStrip, Tree, TreeNode,
 };
 pub use concern::Concern;
-pub use controls::{Select, TextArea, Toggle};
+pub use controls::{Select, SelectStyle, TextArea, Toggle};
 pub use diffstat::{COLUMNS, Diffstat, FileRow, MoreFiles};
 pub use document::{Fold, Heading, Lead, Lines, Marked, Note, Prose, Rows, Section, Title};
 pub use excerpt::{Excerpt, QUOTED, Whole};

@@ -339,7 +339,7 @@ pub fn check_catalog(root: &Path) -> Result<(), String> {
                         .split(|c: char| !c.is_alphanumeric() && c != '_')
                         .next()
                         .unwrap_or("");
-                    if !name.is_empty() && name != "MemoPiece" {
+                    if !name.is_empty() && name != "MemoPiece" && name != "NamedPiece" {
                         stock_pieces.insert(name.to_string());
                     }
                 }

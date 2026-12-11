@@ -294,6 +294,7 @@ pub struct TypedRow {
     pub prompt: String,
     pub before: String,
     pub after: String,
+    pub selection: Option<Selection>,
 }
 
 impl TypedRow {
@@ -303,6 +304,7 @@ impl TypedRow {
             prompt: prompt.into(),
             before: String::new(),
             after: String::new(),
+            selection: None,
         }
     }
 
@@ -313,6 +315,7 @@ impl TypedRow {
             prompt: prompt.into(),
             before: before.to_string(),
             after: after.to_string(),
+            selection: Some(field.selection()),
         }
     }
 
@@ -326,6 +329,13 @@ impl TypedRow {
     pub fn after(mut self, after: impl Into<String>) -> Self {
         self.after = after.into();
         self
+    }
+
+    #[must_use]
+    pub fn selection(&self) -> Selection {
+        let len = self.before.len() + self.after.len();
+        self.selection
+            .unwrap_or_else(|| Selection::collapsed(self.before.len().min(len)))
     }
 
     #[must_use]
@@ -641,7 +651,7 @@ impl Piece for Card {
                     part: to.part("say"),
                     label: asks.clone(),
                     value: val.clone(),
-                    selection: Selection::collapsed(typed.before.len().min(val.len())),
+                    selection: typed.selection(),
                     hint: asks.clone(),
                     multiline: false,
                 });
@@ -666,7 +676,7 @@ impl Piece for Card {
                             part: to.part(&format!("round-{i}")),
                             label: r.asked.clone(),
                             value: val.clone(),
-                            selection: Selection::collapsed(typed.before.len().min(val.len())),
+                            selection: typed.selection(),
                             hint: String::new(),
                             multiline: false,
                         });

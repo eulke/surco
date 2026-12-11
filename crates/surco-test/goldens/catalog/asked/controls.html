@@ -87,8 +87,17 @@ a{color:var(--s-running);text-underline-offset:0.15em}
 .s-btn.s-primary{border-color:var(--s-needs);background:var(--s-tint)}
 .s-pick{padding:var(--s-space-xs) var(--s-space-sm);border-radius:var(--s-radius-xs)}
 .s-pick[aria-selected="true"]{background:var(--s-sel)}
-.s-field,.s-select,.s-toggle{display:flex;flex-direction:column;gap:var(--s-space-xs)}
-.s-toggle{flex-direction:row;align-items:center}
+.s-field,.s-select{display:flex;flex-direction:column;gap:var(--s-space-xs)}
+.s-select-chips{display:flex;flex-wrap:wrap;gap:var(--s-space-xs)}
+.s-chip{display:inline-flex;align-items:center;padding:var(--s-space-xs) var(--s-space-sm);border:1px solid var(--s-rule);border-radius:var(--s-radius-full);background:var(--s-panel);color:var(--s-ink);font:inherit;cursor:pointer;transition:background-color var(--s-motion-fast),border-color var(--s-motion-fast)}
+.s-chip:hover{border-color:var(--s-needs)}
+.s-chip[aria-checked="true"]{background:var(--s-sel);border-color:var(--s-needs);color:var(--s-strong);font-weight:600}
+.s-toggle{display:inline-flex;flex-direction:row;flex-wrap:wrap;align-items:center;gap:var(--s-space-sm);cursor:pointer}
+.s-toggle label{cursor:pointer}
+.s-toggle input[type="checkbox"][role="switch"]{appearance:none;-webkit-appearance:none;position:relative;flex:0 0 auto;width:2.25rem;height:1.25rem;margin:0;border-radius:var(--s-radius-full);background:var(--s-wash);border:1px solid var(--s-rule);cursor:pointer;transition:background-color var(--s-motion-fast),border-color var(--s-motion-fast)}
+.s-toggle input[type="checkbox"][role="switch"]::after{content:"";position:absolute;top:0.125rem;left:0.125rem;width:0.875rem;height:0.875rem;border-radius:var(--s-radius-full);background:var(--s-muted);transition:transform var(--s-motion-fast),background-color var(--s-motion-fast)}
+.s-toggle input[type="checkbox"][role="switch"]:checked{background:var(--s-done);border-color:var(--s-done)}
+.s-toggle input[type="checkbox"][role="switch"]:checked::after{transform:translateX(1rem);background:var(--s-pill-ink)}
 .s-field input,.s-field textarea,.s-select select{font:inherit;color:var(--s-ink);background:var(--s-panel);border:1px solid var(--s-rule);border-radius:var(--s-radius-sm);padding:var(--s-space-xs) var(--s-space-sm)}
 .s-copy{display:flex;align-items:center;justify-content:space-between;gap:var(--s-space-sm);background:var(--s-code);border:1px solid var(--s-rule);border-radius:var(--s-radius-sm);padding:var(--s-space-xs) var(--s-space-sm)}
 .s-code{margin:0;border:1px solid var(--s-rule);border-radius:var(--s-radius-sm);background:var(--s-code);overflow:hidden}
@@ -126,13 +135,13 @@ a{color:var(--s-running);text-underline-offset:0.15em}
 .s-canvas-port{cursor:crosshair;fill:var(--s-focus)}
 .s-canvas-rubber{stroke:var(--s-focus);stroke-width:2;stroke-dasharray:4 4;fill:none;pointer-events:none}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation-duration:0.001ms !important;transition-duration:0.001ms !important;scroll-behavior:auto !important}}
-@media (forced-colors:active){:focus-visible{outline:2px solid Highlight}.s-panel,.s-btn,.s-fold,.s-code,.s-copy,.s-pill,.s-dialog,.s-popover{border-color:CanvasText;background:Canvas;color:CanvasText}.s-pick[aria-selected="true"]{background:Highlight;color:HighlightText}}
+@media (forced-colors:active){:focus-visible{outline:2px solid Highlight}.s-panel,.s-btn,.s-fold,.s-code,.s-copy,.s-pill,.s-dialog,.s-popover,.s-chip{border-color:CanvasText;background:Canvas;color:CanvasText}.s-pick[aria-selected="true"],.s-chip[aria-checked="true"]{background:Highlight;color:HighlightText;border-color:Highlight}.s-toggle input[type="checkbox"][role="switch"]{forced-color-adjust:none;background:Canvas;border-color:CanvasText}.s-toggle input[type="checkbox"][role="switch"]::after{background:CanvasText}.s-toggle input[type="checkbox"][role="switch"]:checked{background:Highlight;border-color:Highlight}.s-toggle input[type="checkbox"][role="switch"]:checked::after{background:HighlightText}}
 
 </style>
 </head>
 <body>
 <div class="s-page no-toc no-aside"><main class="s-doc"><div class="s-stack s-axis-v s-gap-md"><label class="s-field"><span class="s-type-label">Commit notes</span><textarea data-part="p0/textarea" placeholder="">Initial draft
-Second line</textarea></label><label class="s-select"><span class="s-type-label">Target</span><select data-part="p1/select"><option value="dev">Development</option><option value="staging" selected>Staging</option><option value="prod">Production</option></select></label><label class="s-toggle"><input type="checkbox" role="switch" data-part="p2/toggle" checked><span>Enable verbose logs</span><span class="s-type-caption">writes structured trace rows</span></label></div></main></div>
+Second line</textarea></label><label class="s-select"><span class="s-type-label">Target</span><select data-part="p1/select"><option value="dev">Development</option><option value="staging" selected>Staging</option><option value="prod">Production</option></select></label><label class="s-toggle"><input type="checkbox" role="switch" aria-checked="true" data-part="p2/toggle" checked><span>Enable verbose logs</span><span class="s-type-caption">writes structured trace rows</span></label></div></main></div>
 <script>document.querySelectorAll('.cmd').forEach(function (button) {
   var said = button.querySelector('.act');
   var word = said ? said.textContent : 'copy';

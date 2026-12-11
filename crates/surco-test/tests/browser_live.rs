@@ -210,4 +210,96 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
         );
         let _ = driver.cdp("Input.insertText", r#"{"text":"日本語"}"#);
     }
+
+    // Exercise live InteractiveFormApp controls with real mouse clicks:
+    // Select chips (`role="radio"`), Dropdown `<select>`, Toggle switch, and inline Field.
+    driver
+        .goto(&format!(
+            "{}/story/applications/interactive-form",
+            server.url()
+        ))
+        .expect("navigate to interactive-form story");
+    driver
+        .wait_for(
+            "document.querySelector('[data-part=\"chrome-bar\"]') !== null",
+            Duration::from_secs(10),
+        )
+        .expect("studio loaded interactive-form story");
+    // Enter interactive application mode.
+    let _ = driver.eval(
+        "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true;",
+    );
+    driver
+        .wait_for(
+            "document.querySelector('[data-select-chip=\"1\"][data-value=\"beta\"]') !== null",
+            Duration::from_secs(10),
+        )
+        .expect("interactive-form chips rendered");
+
+    // 1. Real mouse click on SelectStyle::Chips ("beta" chip), then ArrowRight roving focus to "nightly".
+    driver
+        .click_selector("[data-select-chip=\"1\"][data-value=\"beta\"]")
+        .expect("click beta chip");
+    driver
+        .wait_for(
+            "document.querySelector('[data-select-chip=\"1\"][data-value=\"beta\"]')?.getAttribute('aria-checked') === 'true'",
+            Duration::from_secs(5),
+        )
+        .expect("beta chip selected via real click");
+    let chip_arrow_res = driver
+        .eval(
+            r#"
+            const beta = document.querySelector('[data-select-chip="1"][data-value="beta"]');
+            if (!beta) return 'missing';
+            beta.focus();
+            beta.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+            const nightly = document.querySelector('[data-select-chip="1"][data-value="nightly"]');
+            return (nightly?.getAttribute('aria-checked') || 'none') + ':' + (document.activeElement === nightly);
+            "#,
+        )
+        .expect("roving arrow key on chips");
+    assert!(
+        chip_arrow_res.contains("true:true"),
+        "ArrowRight on chips must check and move DOM focus to nightly: {chip_arrow_res}"
+    );
+
+    // 2. Real mouse click on Toggle switch.
+    driver
+        .click_selector("[data-part=\"main/doc/dry-run/toggle\"]")
+        .expect("click dry-run toggle");
+    driver
+        .wait_for(
+            "document.querySelector('[data-part=\"main/doc/dry-run/toggle\"]')?.checked === true",
+            Duration::from_secs(5),
+        )
+        .expect("dry-run toggle switched on");
+
+    // 3. Real click + text entry on inline Field (`Input::Focus` + `Input::Edit`).
+    driver
+        .click_selector("[data-part=\"main/doc/tag/input\"]")
+        .expect("click tag field");
+    driver.send_key("v0.3.0").expect("type tag value");
+    driver
+        .wait_for(
+            "document.querySelector('[data-part=\"main/doc/tag/input\"]')?.value === 'v0.3.0'",
+            Duration::from_secs(5),
+        )
+        .expect("tag field received live typed value");
+
+    // 4. Dropdown `<select>` selection change syncs cleanly without clobbering.
+    let dropdown_res = driver
+        .eval(
+            r#"
+            const sel = document.querySelector('[data-part="main/doc/target/select"]');
+            if (!sel) return 'missing';
+            sel.value = 'prod';
+            sel.dispatchEvent(new Event('change', { bubbles: true }));
+            return sel.value + ':' + sel.getAttribute('data-selected');
+            "#,
+        )
+        .expect("select dropdown option");
+    assert!(
+        dropdown_res.contains("prod:prod"),
+        "dropdown failed to sync: {dropdown_res}"
+    );
 }

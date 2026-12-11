@@ -131,6 +131,55 @@ impl Piece for MemoPiece {
     }
 }
 
+/// Internal scope-naming piece created by [`Doc::with_named`].
+#[derive(Clone)]
+struct NamedPiece {
+    id: String,
+    inner: Arc<dyn Held>,
+}
+
+impl fmt::Debug for NamedPiece {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NamedPiece")
+            .field("id", &self.id)
+            .field("inner", &self.inner)
+            .finish()
+    }
+}
+
+impl PartialEq for NamedPiece {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+            && (Arc::ptr_eq(&self.inner, &other.inner) || self.inner.eq_held(&*other.inner))
+    }
+}
+
+impl Piece for NamedPiece {
+    fn cells(&self, to: &Cells) -> Vec<Line> {
+        self.inner.cells(to)
+    }
+
+    fn markup(&self, to: &Markup) -> String {
+        self.inner.markup(to)
+    }
+
+    fn boxes(&self, to: &Boxes) -> Element {
+        self.inner.boxes(&to.within(&self.id))
+    }
+
+    fn stands(&self) -> Stands {
+        self.inner.stands()
+    }
+
+    fn cuts_without_wrapping(&self) -> bool {
+        self.inner.cuts_without_wrapping()
+    }
+
+    fn lays_region(&self) -> Option<&dyn LaysRegion> {
+        self.inner.lays_region()
+    }
+}
+
 #[derive(Clone)]
 struct Entry {
     piece: Arc<dyn Held>,
@@ -174,6 +223,27 @@ impl Doc {
         self
     }
 
+    /// Appends `piece` visible at [`Depth::Glance`] under an explicit stable
+    /// [`crate::PartId`] scope segment (`id`), independent of sibling order.
+    #[must_use]
+    pub fn with_named<P: Piece + PartialEq>(mut self, id: impl Into<String>, piece: P) -> Self {
+        self.push_named_at(id, piece, Depth::Glance);
+        self
+    }
+
+    /// Appends `piece` visible from `depth` onward under an explicit stable
+    /// [`crate::PartId`] scope segment (`id`).
+    #[must_use]
+    pub fn with_named_at<P: Piece + PartialEq>(
+        mut self,
+        id: impl Into<String>,
+        piece: P,
+        depth: Depth,
+    ) -> Self {
+        self.push_named_at(id, piece, depth);
+        self
+    }
+
     /// Appends `piece` visible from `depth` onward.
     #[must_use]
     pub fn with_at<P: Piece + PartialEq>(mut self, piece: P, depth: Depth) -> Self {
@@ -211,6 +281,27 @@ impl Doc {
     /// Pushes `piece` visible at [`Depth::Glance`].
     pub fn push<P: Piece + PartialEq>(&mut self, piece: P) {
         self.push_at(piece, Depth::Glance);
+    }
+
+    /// Pushes `piece` visible at [`Depth::Glance`] under stable scope `id`.
+    pub fn push_named<P: Piece + PartialEq>(&mut self, id: impl Into<String>, piece: P) {
+        self.push_named_at(id, piece, Depth::Glance);
+    }
+
+    /// Pushes `piece` visible from `depth` onward under stable scope `id`.
+    pub fn push_named_at<P: Piece + PartialEq>(
+        &mut self,
+        id: impl Into<String>,
+        piece: P,
+        depth: Depth,
+    ) {
+        self.push_at(
+            NamedPiece {
+                id: id.into(),
+                inner: Arc::new(piece),
+            },
+            depth,
+        );
     }
 
     /// Pushes `piece` visible from `depth` onward.
@@ -367,7 +458,7 @@ impl Doc {
     pub fn boxes(&self, to: &Boxes) -> Element {
         let mut children = Vec::with_capacity(self.entries.len());
         for (idx, entry) in self.entries.iter().enumerate() {
-            if entry.piece.as_any().is::<MemoPiece>() {
+            if entry.piece.as_any().is::<MemoPiece>() || entry.piece.as_any().is::<NamedPiece>() {
                 children.push(entry.piece.boxes(to));
             } else {
                 let seg = format!("p{idx}");
@@ -463,5 +554,61 @@ mod tests {
         assert_eq!(doc.at_depth(Depth::Glance).len(), 1);
         assert_eq!(doc.at_depth(Depth::Full).len(), 2);
         assert_eq!(doc.at_depth(Depth::Dig).len(), 3);
+    }
+
+    #[test]
+    fn with_named_produces_stable_part_ids_independent_of_sibling_order() {
+        use crate::components::{Section, Select, Toggle};
+
+        let ctx = Boxes::default();
+        let before = Doc::new()
+            .with_named("target", Select::new("Target", [("a", "A"), ("b", "B")]))
+            .with_named("dry-run", Toggle::new("Dry run", false));
+        let after = Doc::new()
+            .with(DummyA("inserted header".into()))
+            .with(DummyB("inserted subtitle".into()))
+            .with_named("dry-run", Toggle::new("Dry run", false))
+            .with_named("target", Select::new("Target", [("a", "A"), ("b", "B")]));
+
+        let before_outline = before.boxes(&ctx).outline();
+        let after_outline = after.boxes(&ctx).outline();
+        assert!(
+            before_outline.contains(r#"part="target/select""#),
+            "{before_outline}"
+        );
+        assert!(
+            after_outline.contains(r#"part="target/select""#),
+            "{after_outline}"
+        );
+        assert!(
+            before_outline.contains(r#"part="dry-run/toggle""#),
+            "{before_outline}"
+        );
+        assert!(
+            after_outline.contains(r#"part="dry-run/toggle""#),
+            "{after_outline}"
+        );
+
+        // cells(), markup(), and stands() delegate identically to unnamed pieces.
+        let unnamed = Doc::new()
+            .with(DummyA("first".into()))
+            .with(DummyB("hangs".into()));
+        let named = Doc::new()
+            .with_named("a", DummyA("first".into()))
+            .with_named("b", DummyB("hangs".into()));
+        assert_eq!(unnamed.cells(&Cells::plain()), named.cells(&Cells::plain()));
+        assert_eq!(
+            unnamed.markup(&Markup::forge()),
+            named.markup(&Markup::forge())
+        );
+
+        // Section::with_named scopes child pieces stably under `body/<id>`.
+        let sec = Section::new(Line::new().plain("Settings"))
+            .with_named("mode", Toggle::new("Strict", true).part("sw"));
+        let sec_outline = sec.boxes(&ctx).outline();
+        assert!(
+            sec_outline.contains(r#"part="body/mode/sw""#),
+            "{sec_outline}"
+        );
     }
 }

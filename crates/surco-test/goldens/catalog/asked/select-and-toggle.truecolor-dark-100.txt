@@ -1,0 +1,9 @@
+  ␛[38;2;148;143;134mChannel  ␛[0m␛[38;2;148;143;134mStable␛[0m␛[38;2;101;96;105m · ␛[0m␛[38;2;148;143;134m▸ ␛[0m␛[1;38;2;255;255;255mBeta␛[0m␛[38;2;101;96;105m · ␛[0m␛[38;2;148;143;134mNightly␛[0m
+  ␛[38;2;148;143;134mChoose the release cadence␛[0m
+
+  ␛[38;2;148;143;134mRegion  ␛[0m␛[38;2;148;143;134m(Choose a deployment region)␛[0m␛[38;2;101;96;105m · ␛[0m␛[38;2;148;143;134mUS East␛[0m␛[38;2;101;96;105m · ␛[0m␛[38;2;148;143;134mEU West␛[0m␛[38;2;101;96;105m · ␛[0m␛[38;2;148;143;134mAP South␛[0m
+  ␛[38;2;148;143;134mRequired before publishing␛[0m
+
+  ␛[38;2;143;206;155m[✓]␛[0m Dry run␛[38;2;101;96;105m · ␛[0m␛[38;2;148;143;134mpreview changes without modifying remote state␛[0m
+
+  ␛[38;2;148;143;134m[ ]␛[0m Verbose diagnostics␛[38;2;101;96;105m · ␛[0m␛[38;2;148;143;134minclude full timing trace␛[0m

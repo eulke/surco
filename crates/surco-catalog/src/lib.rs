@@ -23,7 +23,7 @@ pub mod state;
 pub mod story;
 pub mod studio;
 
-pub use apps::{CanvasApp, Catalog200App};
+pub use apps::{CanvasApp, Catalog200App, InteractiveFormApp};
 pub use drawing::large_benchmark_chart;
 pub use story::{
     BoxedPrompt, ErasedApp, ErasedPerformer, ErasedPrompt, Family, NoopErasedPerformer, PureApp,

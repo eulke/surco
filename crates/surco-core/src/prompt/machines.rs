@@ -71,7 +71,17 @@ impl Asks for WordChoicePrompt {
     }
 
     fn focus(&self) -> Option<PartId> {
-        Some(PartId::new(format!("p0/w{}", self.choice.chosen_word())))
+        if self.choice.words.is_empty() {
+            return None;
+        }
+        let base = match self.choice.part.as_deref().filter(|s| !s.is_empty()) {
+            Some(seg) => format!("p0/{seg}"),
+            None => "p0".to_string(),
+        };
+        Some(PartId::new(format!(
+            "{base}/w{}",
+            self.choice.chosen_word()
+        )))
     }
 }
 
@@ -255,20 +265,31 @@ impl Asks for SelectPrompt {
             .select
             .options
             .iter()
-            .position(|(v, _)| v == &self.select.selected)
-            .unwrap_or(0);
+            .position(|(v, _)| v == &self.select.selected);
         match input {
             Asked::Key(Stroke::Left | Stroke::Up) if len > 0 => {
-                let next = (cur + len - 1) % len;
+                let next = match cur {
+                    Some(i) => (i + len - 1) % len,
+                    None => len - 1,
+                };
                 self.select.selected = self.select.options[next].0.clone();
                 Press::Stay
             }
             Asked::Key(Stroke::Right | Stroke::Down) if len > 0 => {
-                let next = (cur + 1) % len;
+                let next = match cur {
+                    Some(i) => (i + 1) % len,
+                    None => 0,
+                };
                 self.select.selected = self.select.options[next].0.clone();
                 Press::Stay
             }
-            Asked::Key(Stroke::Enter) => Press::Answer(self.select.selected.clone()),
+            Asked::Key(Stroke::Enter) => {
+                if cur.is_none() && !self.select.options.is_empty() {
+                    Press::Stay
+                } else {
+                    Press::Answer(self.select.selected.clone())
+                }
+            }
             Asked::Key(Stroke::Decline) => Press::Decline,
             Asked::Key(Stroke::Interrupt) => Press::Interrupt,
             Asked::Select { value, .. } => {
@@ -287,7 +308,13 @@ impl Asks for SelectPrompt {
     }
 
     fn focus(&self) -> Option<PartId> {
-        Some(PartId::new("p0/select"))
+        let seg = self
+            .select
+            .part
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("select");
+        Some(PartId::new(format!("p0/{seg}")))
     }
 }
 
@@ -331,7 +358,13 @@ impl Asks for TogglePrompt {
     }
 
     fn focus(&self) -> Option<PartId> {
-        Some(PartId::new("p0/toggle"))
+        let seg = self
+            .toggle
+            .part
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("toggle");
+        Some(PartId::new(format!("p0/{seg}")))
     }
 }
 

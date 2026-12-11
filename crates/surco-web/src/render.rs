@@ -5,7 +5,7 @@ use std::fmt::Write;
 
 use surco_core::boxes::{
     Axis, BarSegment, BoxCodeLine, ChartDatum, ChartKind, CodeLineRole, ColumnAlign, Element,
-    GroupRole, PanelFrame, PartId, PlacedDrawing, TreeBranch,
+    GroupRole, PanelFrame, PartId, PlacedDrawing, SelectStyle, TreeBranch,
 };
 use surco_core::components::screen::ScreenBoxes;
 use surco_core::{Glyphs, Line, Mark, Span, Target};
@@ -398,26 +398,94 @@ impl Ctx {
                 label,
                 selected,
                 options,
+                style,
+                hint,
+                placeholder,
             } => {
-                let mut opts = String::new();
-                for opt in options {
-                    let sel = if opt.value == *selected {
-                        " selected"
-                    } else {
-                        ""
-                    };
-                    let _ = write!(
-                        opts,
-                        r#"<option value="{}"{sel}>{}</option>"#,
-                        esc(&opt.value),
-                        esc(&opt.label)
-                    );
+                let has_selection =
+                    !selected.is_empty() && options.iter().any(|o| o.value == *selected);
+                match style {
+                    SelectStyle::Chips => {
+                        let mut chips = String::new();
+                        for (idx, opt) in options.iter().enumerate() {
+                            let is_sel = has_selection && opt.value == *selected;
+                            let tab_index = if is_sel || (!has_selection && idx == 0) {
+                                "0"
+                            } else {
+                                "-1"
+                            };
+                            let _ = write!(
+                                chips,
+                                r#"<button type="button" class="s-chip" role="radio" tabindex="{tab_index}" aria-checked="{is_sel}" data-select-chip="1" data-part="{}" data-value="{}">{}</button>"#,
+                                esc(part.as_str()),
+                                esc(&opt.value),
+                                esc(&opt.label)
+                            );
+                        }
+                        let placeholder_html = if !has_selection {
+                            placeholder
+                                .as_deref()
+                                .filter(|p| !p.is_empty())
+                                .map(|p| {
+                                    format!(
+                                        r#"<span class="s-type-caption s-select-placeholder">{}</span>"#,
+                                        esc(p)
+                                    )
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        let hint_html = hint
+                            .as_deref()
+                            .filter(|h| !h.is_empty())
+                            .map(|h| format!(r#"<span class="s-type-caption">{}</span>"#, esc(h)))
+                            .unwrap_or_default();
+                        format!(
+                            r#"<div class="s-select"><span class="s-type-label">{}</span><div class="s-select-chips" role="radiogroup" aria-label="{}" data-part="{}">{chips}</div>{placeholder_html}{hint_html}</div>"#,
+                            esc(label),
+                            esc(label),
+                            esc(part.as_str())
+                        )
+                    }
+                    SelectStyle::Dropdown => {
+                        let mut opts = String::new();
+                        if !has_selection {
+                            let p = placeholder
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("—");
+                            let _ = write!(
+                                opts,
+                                r#"<option value="" disabled selected>{}</option>"#,
+                                esc(p)
+                            );
+                        }
+                        for opt in options {
+                            let sel = if has_selection && opt.value == *selected {
+                                " selected"
+                            } else {
+                                ""
+                            };
+                            let _ = write!(
+                                opts,
+                                r#"<option value="{}"{sel}>{}</option>"#,
+                                esc(&opt.value),
+                                esc(&opt.label)
+                            );
+                        }
+                        let hint_html = hint
+                            .as_deref()
+                            .filter(|h| !h.is_empty())
+                            .map(|h| format!(r#"<span class="s-type-caption">{}</span>"#, esc(h)))
+                            .unwrap_or_default();
+                        format!(
+                            r#"<label class="s-select"><span class="s-type-label">{}</span><select data-part="{}">{opts}</select>{hint_html}</label>"#,
+                            esc(label),
+                            esc(part.as_str())
+                        )
+                    }
                 }
-                format!(
-                    r#"<label class="s-select"><span class="s-type-label">{}</span><select data-part="{}">{opts}</select></label>"#,
-                    esc(label),
-                    esc(part.as_str())
-                )
             }
             Element::Toggle {
                 part,
@@ -426,13 +494,14 @@ impl Ctx {
                 checked,
             } => {
                 let chk = if *checked { " checked" } else { "" };
+                let aria_checked = if *checked { "true" } else { "false" };
                 let hint_html = hint
                     .as_deref()
                     .filter(|h| !h.is_empty())
                     .map(|h| format!(r#"<span class="s-type-caption">{}</span>"#, esc(h)))
                     .unwrap_or_default();
                 format!(
-                    r#"<label class="s-toggle"><input type="checkbox" role="switch" data-part="{}"{chk}><span>{}</span>{hint_html}</label>"#,
+                    r#"<label class="s-toggle"><input type="checkbox" role="switch" aria-checked="{aria_checked}" data-part="{}"{chk}><span>{}</span>{hint_html}</label>"#,
                     esc(part.as_str()),
                     esc(label)
                 )

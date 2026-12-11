@@ -7,11 +7,10 @@ use crate::boxes::{Boxes, Element};
 use crate::cells::Cells;
 use crate::components::card::TypedRow;
 use crate::diagram::Shape;
-use crate::glyphs::{EdgeKind, Glyphs};
+use crate::glyphs::EdgeKind;
 use crate::line::Line;
 use crate::markup::{self, Markup};
-use crate::piece::{LaysRegion, Paned, Piece, Within, find_caret};
-use crate::prompt::Selection;
+use crate::piece::{LaysRegion, Paned, Piece, Within, find_caret, window_rows};
 use crate::width::clusters;
 
 const INSIDE: usize = 1;
@@ -25,6 +24,8 @@ pub struct TypedAnswer {
     pub typed: TypedRow,
     pub placeholder: Option<String>,
     pub hint: Option<String>,
+    pub focused: bool,
+    pub part: Option<String>,
 }
 
 impl TypedAnswer {
@@ -35,6 +36,8 @@ impl TypedAnswer {
             typed,
             placeholder: None,
             hint: None,
+            focused: true,
+            part: None,
         }
     }
 
@@ -47,6 +50,21 @@ impl TypedAnswer {
     #[must_use]
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
+        self
+    }
+
+    /// Sets whether this field holds the terminal caret (defaults to `true`).
+    #[must_use]
+    pub fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+
+    /// Sets an explicit local [`crate::PartId`] segment for this control
+    /// (defaults to `"field"` when unset).
+    #[must_use]
+    pub fn part(mut self, id: impl Into<String>) -> Self {
+        self.part = Some(id.into());
         self
     }
 }
@@ -161,7 +179,12 @@ fn fitting<'a>(
 impl Piece for TypedAnswer {
     fn cells(&self, to: &Cells) -> Vec<Line> {
         let cells = to.width.cells();
-        let typed_lines = draw_typed_box(&self.typed, cells, to, self.placeholder.as_deref());
+        let mut typed_lines = draw_typed_box(&self.typed, cells, to, self.placeholder.as_deref());
+        if !self.focused {
+            for line in &mut typed_lines {
+                *line = line.clone().without_caret();
+            }
+        }
         let mut lines = match cells {
             0 => vec![Line::new()],
             _ => to.rows_within(&self.asked),
@@ -198,12 +221,17 @@ impl Piece for TypedAnswer {
 
     fn boxes(&self, to: &Boxes) -> Element {
         let value = self.typed.text();
-        let head = self.typed.before.len().min(value.len());
+        let selection = self.typed.selection();
+        let seg = self
+            .part
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("field");
         let mut children = vec![Element::Field {
-            part: to.part("field"),
+            part: to.part(seg),
             label: self.asked.text(),
             value,
-            selection: Selection::collapsed(head),
+            selection,
             hint: self.placeholder.clone().unwrap_or_default(),
             multiline: false,
         }];
@@ -222,22 +250,40 @@ impl Piece for TypedAnswer {
     }
 
     fn lays_region(&self) -> Option<&dyn LaysRegion> {
-        Some(self)
+        self.focused.then_some(self)
     }
 }
 
 impl LaysRegion for TypedAnswer {
     fn lay(&self, to: &Cells, within: &Within<'_>) -> Paned {
-        let lines = self.cells(to);
-        let kept: Vec<Line> = lines.into_iter().take(within.rows).collect();
-        let caret = find_caret(&kept);
-        Paned {
-            lines: kept,
-            caret,
-            laid: Default::default(),
+        let mut combined = Vec::new();
+        if !within.above.is_empty() {
+            combined.extend(within.above.cells_with_rhythm(to, within.close));
+            if !within.close && !combined.is_empty() {
+                combined.push(Line::new());
+            }
         }
+        let self_lines = self.cells(to);
+        let caret_row = find_caret(&self_lines).map(|(r, _)| combined.len() + r);
+        combined.extend(self_lines);
+        if !within.under.is_empty() {
+            let under = within.under.cells_with_rhythm(to, within.close);
+            if !under.is_empty() {
+                if !within.close && !combined.is_empty() {
+                    combined.push(Line::new());
+                }
+                combined.extend(under);
+            }
+        }
+        if within.above.is_empty() && within.under.is_empty() {
+            let kept: Vec<Line> = combined.into_iter().take(within.rows).collect();
+            let caret = find_caret(&kept);
+            return Paned {
+                lines: kept,
+                caret,
+                laid: Default::default(),
+            };
+        }
+        window_rows(to, &combined, within.rows, within.sight, caret_row)
     }
 }
-
-#[allow(dead_code)]
-fn _keep_glyphs(_: Glyphs) {}

@@ -8,10 +8,17 @@ Every piece implements three deterministic, pure drawings:
 
 - `cells(&self, to: &Cells) -> Vec<Line>`: terminal rows using `to.glyphs`, `to.width`, `to.motion`, and `to.letters`. Call `to.text(...)`, `to.wrap_text(...)`, or `to.cut(...)` so ASCII folding and display-cell widths stay exact.
 - `markup(&self, to: &Markup) -> String`: GitHub-Flavored Markdown respecting `to.diagrams` (`Mermaid` vs `Outline`), `to.folds` (`Details` vs `Titled`), `to.code` (`Leaves`), and `to.heading`.
-- `boxes(&self, to: &Boxes) -> Element`: unitless semantic box tree with scoped `PartId` paths (`to.part("segment")`, `to.within("child")`) and optional `Doc::memo(id, revision, || ...)` caching.
+- `boxes(&self, to: &Boxes) -> Element`: unitless semantic box tree with scoped `PartId` paths (`to.part("segment")`, `to.within("child")`), stable order-independent piece scopes (`Doc::with_named(id, piece)` and `Section::with_named(id, piece)`), explicit control segments (`.part(id)` on `Select`, `Toggle`, `TypedAnswer`, `TextArea`, and `WordChoice`), and optional `Doc::memo(id, revision, || ...)` caching.
+
+## Interactive form controls
+
+- `Select`: supports `SelectStyle::Dropdown` (default) and `SelectStyle::Chips` (`role="radiogroup"` / clickable chips), `.unselected()` for unanswered state, `.placeholder(...)`, `.hint(...)`, and `.part(...)`.
+- `Toggle`: renders a switch track + thumb on web and desktop (`role="switch"` / `accesskit::Role::Switch`), optional `.hint(...)`, and `.part(...)`.
+- `TypedAnswer`: supports `.focused(bool)` (omitting the terminal caret when unfocused so multiple inline fields coexist cleanly in one `Doc`) and `.part(...)`.
+- `Form`: supports `FormValue::Typed`, `FormValue::Listed`, `FormValue::Words`, `FormValue::Select(Select)`, and `FormValue::Toggle(Toggle)`.
 
 Optional hooks:
-- `stands(&self) -> Stands`: controls inter-piece spacing rhythm in `Doc::cells` (`Alone`, `Heads`, `Joins`).
+- `stands(&self) -> Stands`: controls inter-piece spacing rhythm in `Doc::cells` (`Apart`, `Under`, `Heads`).
 - `lays_region(&self) -> Option<&dyn LaysRegion>`: opt in to viewport-height-aware layout inside a `Screen` region.
 
 ## Implementing `LaysRegion`

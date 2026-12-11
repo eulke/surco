@@ -1,0 +1,9 @@
+  Channel  Stable ; * Beta ; Nightly
+  Choose the release cadence
+
+  Region  (Choose a deployment region) ; US East ; EU West ; AP South
+  Required before publishing
+
+  [x] Dry run ; preview changes without modifying remote state
+
+  [ ] Verbose diagnostics ; include full timing trace

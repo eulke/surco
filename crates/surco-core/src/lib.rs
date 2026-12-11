@@ -45,7 +45,7 @@ pub use app::{
 pub use boxes::{
     Align, Axis, BarSegment, BoxCodeLine, BoxSight, Boxes, ChartDatum, ChartKind, CodeLineRole,
     ColumnAlign, Element, GroupRole, MemoCache, PanelFrame, PartId, PlacedBox, PlacedDrawing,
-    PlacedEdge, SelectOption, TableColumn, TreeBranch,
+    PlacedEdge, SelectOption, SelectStyle, TableColumn, TreeBranch,
 };
 pub use canvas::{Canvas, CanvasAsk, CanvasInput};
 pub use cells::{Cells, Letters, Width};

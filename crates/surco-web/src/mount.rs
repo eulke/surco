@@ -30,7 +30,7 @@ use web_sys::{
 };
 
 use crate::style::adaptive_stylesheet;
-use crate::vdom::{HostUiState, VElement, VNode, build_screen_vdom, decode_stroke};
+use crate::vdom::{HostUiState, VNode, build_screen_vdom, decode_stroke, vnode_contains_part};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const FRAME_RING_CAP: usize = 1000;
@@ -93,6 +93,8 @@ struct HostState<A: App, P: Performs<A>> {
     last_vdom: Option<VNode>,
     last_title: String,
     composing_part: Option<String>,
+    last_screen_focus: Option<String>,
+    last_focused_part: Option<String>,
     overlay_open: bool,
     overlay_return_part: Option<String>,
     notify_action: Option<NotifyAction>,
@@ -223,7 +225,7 @@ where
 
         if let Some(prev) = self.last_vdom.take() {
             if let Some(first_child) = self.root.first_child() {
-                patch_dom_node(
+                let _ = patch_dom_node(
                     &self.document,
                     &self.root,
                     &first_child,
@@ -242,6 +244,18 @@ where
             }
         }
         self.last_vdom = Some(next_vdom);
+
+        // Keep DOM focus synchronized with the checked radio chip when focus
+        // is already inside a `SelectStyle::Chips` radiogroup.
+        if let Some(active) = self.document.active_element()
+            && active.has_attribute("data-select-chip")
+            && active.get_attribute("aria-checked").as_deref() != Some("true")
+            && let Ok(Some(group)) = active.closest("[role='radiogroup']")
+            && let Ok(Some(checked)) = group.query_selector("[role='radio'][aria-checked='true']")
+            && let Ok(html) = checked.dyn_into::<HtmlElement>()
+        {
+            focus_no_scroll(&html);
+        }
 
         // Manage `<dialog>` modal/drawer open state, Popover anchor positioning, and focus restoration.
         self.sync_overlay(next_overlay, focus_target.as_deref());
@@ -309,19 +323,37 @@ where
             } else if let Some(target) = focus_target {
                 self.focus_part(target);
             }
-        } else if let Some(target) = focus_target
-            && self.active_part_id().is_none()
-        {
-            self.focus_part(target);
+        } else {
+            let focus_changed = self.last_screen_focus.as_deref() != focus_target;
+            self.last_screen_focus = focus_target.map(str::to_string);
+            if focus_changed
+                && let Some(target) = focus_target
+                && self.active_part_id().as_deref() != Some(target)
+            {
+                self.focus_part(target);
+            }
         }
     }
 
-    fn focus_part(&self, part: &str) {
+    fn focus_part(&mut self, part: &str) {
         let sel = format!("[data-part='{}']", css_escape(part));
-        if let Ok(Some(el)) = self.root.query_selector(&sel)
-            && let Ok(html) = el.dyn_into::<HtmlElement>()
-        {
-            focus_no_scroll(&html);
+        if let Ok(Some(el)) = self.root.query_selector(&sel) {
+            if el.get_attribute("role").as_deref() == Some("radiogroup")
+                && let Ok(Some(radio)) = el
+                    .query_selector("[role='radio'][aria-checked='true']")
+                    .ok()
+                    .flatten()
+                    .map_or_else(|| el.query_selector("[role='radio']"), |r| Ok(Some(r)))
+                && let Ok(html) = radio.dyn_into::<HtmlElement>()
+            {
+                self.last_focused_part = Some(part.to_string());
+                focus_no_scroll(&html);
+                return;
+            }
+            if let Ok(html) = el.dyn_into::<HtmlElement>() {
+                self.last_focused_part = Some(part.to_string());
+                focus_no_scroll(&html);
+            }
         }
     }
 
@@ -426,6 +458,8 @@ where
         last_vdom: None,
         last_title: String::new(),
         composing_part: None,
+        last_screen_focus: None,
+        last_focused_part: None,
         overlay_open: false,
         overlay_return_part: None,
         notify_action: None,
@@ -481,18 +515,91 @@ where
             if ke.is_composing() || st.composing_part.is_some() {
                 return;
             }
-            let in_text_control = ke
-                .target()
-                .and_then(|t| t.dyn_into::<DomElement>().ok())
-                .is_some_and(|el| {
-                    let tag = el.tag_name();
-                    tag == "INPUT" || tag == "TEXTAREA" || tag == "SELECT"
-                });
+            let target_el = ke.target().and_then(|t| t.dyn_into::<DomElement>().ok());
             let Some(stroke) = map_keyboard_event(&ke) else {
                 return;
             };
-            if in_text_control && !is_field_escape_stroke(stroke) {
-                return;
+            if let Some(el) = &target_el {
+                if el.has_attribute("data-select-chip")
+                    && let Some(part) = el.get_attribute("data-part")
+                {
+                    if matches!(
+                        stroke,
+                        Stroke::Right | Stroke::Down | Stroke::Left | Stroke::Up
+                    ) && let Ok(Some(group)) = el.closest("[role='radiogroup']")
+                        && let Ok(chips) = group.query_selector_all("[data-select-chip]")
+                    {
+                        let len = chips.length();
+                        if len > 0 {
+                            let mut cur_idx = None;
+                            for i in 0..len {
+                                if let Some(n) = chips.item(i)
+                                    && n.is_same_node(Some(el.as_ref()))
+                                {
+                                    cur_idx = Some(i);
+                                    break;
+                                }
+                            }
+                            if let Some(idx) = cur_idx {
+                                let forward = matches!(stroke, Stroke::Right | Stroke::Down);
+                                let next_idx = if forward {
+                                    (idx + 1) % len
+                                } else {
+                                    (idx + len - 1) % len
+                                };
+                                if let Some(next_node) = chips.item(next_idx)
+                                    && let Ok(next_el) = next_node.dyn_into::<DomElement>()
+                                    && let Some(val) = next_el.get_attribute("data-value")
+                                {
+                                    ke.prevent_default();
+                                    if let Ok(html) = next_el.dyn_into::<HtmlElement>() {
+                                        focus_no_scroll(&html);
+                                    }
+                                    st.dispatch(
+                                        Input::Select {
+                                            field: PartId::new(part),
+                                            value: val,
+                                        },
+                                        Some(ts),
+                                    );
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    let is_space = stroke == Stroke::Char(' ');
+                    let is_unchecked_enter = stroke == Stroke::Enter
+                        && el.get_attribute("aria-checked").as_deref() != Some("true");
+                    if (is_space || is_unchecked_enter)
+                        && let Some(value) = el.get_attribute("data-value")
+                    {
+                        ke.prevent_default();
+                        st.dispatch(
+                            Input::Select {
+                                field: PartId::new(part),
+                                value,
+                            },
+                            Some(ts),
+                        );
+                        return;
+                    }
+                }
+                if el.has_attribute("data-field") {
+                    let tag = el.tag_name();
+                    if tag == "TEXTAREA" {
+                        if !is_textarea_escape_stroke(stroke) {
+                            return;
+                        }
+                    } else if !is_field_escape_stroke(stroke) {
+                        return;
+                    }
+                } else if el.has_attribute("data-toggle") {
+                    if stroke == Stroke::Char(' ') {
+                        return;
+                    }
+                } else if el.has_attribute("data-select") && !is_select_escape_stroke(stroke) {
+                    return;
+                }
             }
             ke.prevent_default();
             st.dispatch(Input::Key(stroke), Some(ts));
@@ -544,6 +651,20 @@ where
                 && let Some(stroke) = decode_stroke(&raw)
             {
                 st.dispatch(Input::Key(stroke), Some(ts));
+                return;
+            }
+
+            if let Ok(Some(chip)) = target.closest("[data-select-chip]")
+                && let Some(part) = chip.get_attribute("data-part")
+                && let Some(value) = chip.get_attribute("data-value")
+            {
+                st.dispatch(
+                    Input::Select {
+                        field: PartId::new(part),
+                        value,
+                    },
+                    Some(ts),
+                );
                 return;
             }
 
@@ -693,6 +814,47 @@ where
                     },
                     Some(ts),
                 );
+            }
+        }
+    })?);
+
+    // Emit `Input::Focus(PartId)` when focus enters an interactive `[data-part]` control.
+    closures.push(attach_listener(&root_target, "focusin", {
+        let state = Rc::clone(&state);
+        move |ev: Event| {
+            let ts = ev.time_stamp();
+            let Some(target) = ev.target().and_then(|t| t.dyn_into::<DomElement>().ok()) else {
+                return;
+            };
+            let Ok(Some(ctrl)) = target.closest(
+                "[data-field],[data-select],[data-select-chip],[data-toggle],[data-pick],[data-stroke],[data-canvas]",
+            ) else {
+                return;
+            };
+            let Some(part) = ctrl.get_attribute("data-part") else {
+                return;
+            };
+            let Ok(mut st) = state.try_borrow_mut() else {
+                return;
+            };
+            if st.last_focused_part.as_deref() != Some(part.as_str()) {
+                st.last_focused_part = Some(part.clone());
+                st.dispatch(Input::Focus(PartId::new(part)), Some(ts));
+            }
+        }
+    })?);
+
+    closures.push(attach_listener(&root_target, "focusout", {
+        let state = Rc::clone(&state);
+        move |ev: Event| {
+            if let Ok(mut st) = state.try_borrow_mut() {
+                st.last_focused_part = None;
+                if let Some(target) = ev.target().and_then(|t| t.dyn_into::<DomElement>().ok())
+                    && let Some(part) = target.get_attribute("data-part")
+                    && st.composing_part.as_deref() == Some(part.as_str())
+                {
+                    st.composing_part = None;
+                }
             }
         }
     })?);
@@ -1072,6 +1234,17 @@ where
     Ok(cb)
 }
 
+fn utf16_to_utf8(text: &str, utf16_idx: usize) -> usize {
+    let mut units = 0usize;
+    for (byte, ch) in text.char_indices() {
+        if units >= utf16_idx {
+            return byte;
+        }
+        units += ch.len_utf16();
+    }
+    text.len()
+}
+
 fn read_field_state(el: &DomElement) -> Option<(String, String, Selection)> {
     let part = el.get_attribute("data-part")?;
     if let Ok(inp) = el.clone().dyn_into::<HtmlInputElement>() {
@@ -1079,35 +1252,43 @@ fn read_field_state(el: &DomElement) -> Option<(String, String, Selection)> {
             return None;
         }
         let val = inp.value();
-        let start = inp
+        let start_u16 = inp
             .selection_start()
             .ok()
             .flatten()
-            .unwrap_or(val.len() as u32) as usize;
-        let end = inp.selection_end().ok().flatten().unwrap_or(start as u32) as usize;
+            .map_or_else(|| val.encode_utf16().count(), |n| n as usize);
+        let end_u16 = inp
+            .selection_end()
+            .ok()
+            .flatten()
+            .map_or(start_u16, |n| n as usize);
         return Some((
             part,
-            val,
+            val.clone(),
             Selection {
-                anchor: start,
-                head: end,
+                anchor: utf16_to_utf8(&val, start_u16),
+                head: utf16_to_utf8(&val, end_u16),
             },
         ));
     }
     if let Ok(ta) = el.clone().dyn_into::<HtmlTextAreaElement>() {
         let val = ta.value();
-        let start = ta
+        let start_u16 = ta
             .selection_start()
             .ok()
             .flatten()
-            .unwrap_or(val.len() as u32) as usize;
-        let end = ta.selection_end().ok().flatten().unwrap_or(start as u32) as usize;
+            .map_or_else(|| val.encode_utf16().count(), |n| n as usize);
+        let end_u16 = ta
+            .selection_end()
+            .ok()
+            .flatten()
+            .map_or(start_u16, |n| n as usize);
         return Some((
             part,
-            val,
+            val.clone(),
             Selection {
-                anchor: start,
-                head: end,
+                anchor: utf16_to_utf8(&val, start_u16),
+                head: utf16_to_utf8(&val, end_u16),
             },
         ));
     }
@@ -1118,6 +1299,25 @@ fn is_field_escape_stroke(stroke: Stroke) -> bool {
     matches!(
         stroke,
         Stroke::Decline | Stroke::Enter | Stroke::Tab | Stroke::BackTab | Stroke::Interrupt
+    )
+}
+
+fn is_select_escape_stroke(stroke: Stroke) -> bool {
+    matches!(
+        stroke,
+        Stroke::Decline | Stroke::Tab | Stroke::BackTab | Stroke::Interrupt
+    )
+}
+
+fn is_textarea_escape_stroke(stroke: Stroke) -> bool {
+    matches!(
+        stroke,
+        Stroke::Decline
+            | Stroke::Tab
+            | Stroke::BackTab
+            | Stroke::Interrupt
+            | Stroke::Chord(Mods { control: true, .. }, Key::Enter)
+            | Stroke::Chord(Mods { command: true, .. }, Key::Enter)
     )
 }
 
@@ -1225,8 +1425,18 @@ fn create_dom_node(document: &Document, vnode: &VNode) -> Result<Node, JsValue> 
                 let child_node = create_dom_node(document, child)?;
                 let _ = dom.append_child(&child_node);
             }
+            sync_select_value(&dom, &el.attrs);
             Ok(dom.into())
         }
+    }
+}
+
+fn sync_select_value(dom: &DomElement, attrs: &[(String, String)]) {
+    if let Some((_, want)) = attrs.iter().find(|(k, _)| k == "data-selected")
+        && let Ok(sel) = dom.clone().dyn_into::<HtmlSelectElement>()
+        && sel.value() != *want
+    {
+        sel.set_value(want);
     }
 }
 
@@ -1259,26 +1469,21 @@ fn sync_attrs(
             }
             continue;
         }
-        if k == "checked"
-            && let Ok(inp) = dom.clone().dyn_into::<HtmlInputElement>()
-        {
-            inp.set_checked(true);
-        }
-        if k == "data-selected"
-            && let Ok(sel) = dom.clone().dyn_into::<HtmlSelectElement>()
-            && sel.value() != *v
-        {
-            sel.set_value(v);
-        }
         if dom.get_attribute(k).as_deref() != Some(v.as_str()) {
             let _ = dom.set_attribute(k, v);
         }
     }
-    if old_attrs.iter().any(|(k, _)| k == "checked")
-        && !new_attrs.iter().any(|(k, _)| k == "checked")
+    // Always sync controlled checkbox/switch `.checked` so rejected or programmatic
+    // updates never drift from VDOM state.
+    if new_attrs
+        .iter()
+        .any(|(k, v)| k == "type" && v == "checkbox")
         && let Ok(inp) = dom.clone().dyn_into::<HtmlInputElement>()
     {
-        inp.set_checked(false);
+        let want_checked = new_attrs.iter().any(|(k, _)| k == "checked");
+        if inp.checked() != want_checked {
+            inp.set_checked(want_checked);
+        }
     }
 }
 
@@ -1290,19 +1495,20 @@ fn patch_dom_node(
     new: &VNode,
     focused_part: Option<&str>,
     composing_part: Option<&str>,
-) {
+) -> Node {
     match (old, new) {
         (VNode::Text(old_t), VNode::Text(new_t)) => {
             if old_t != new_t {
                 dom_node.set_text_content(Some(new_t));
             }
+            dom_node.clone()
         }
         (VNode::Element(old_el), VNode::Element(new_el))
             if old_el.tag == new_el.tag && old_el.svg == new_el.svg =>
         {
             // O(1) Memo skip.
             if old_el.memo.is_some() && old_el.memo == new_el.memo {
-                return;
+                return dom_node.clone();
             }
             if let Ok(dom_el) = dom_node.clone().dyn_into::<DomElement>() {
                 let is_composing =
@@ -1310,7 +1516,7 @@ fn patch_dom_node(
                 sync_attrs(&dom_el, &old_el.attrs, &new_el.attrs, is_composing);
                 // Do not replace textarea text child while composing or equal.
                 if new_el.tag == "textarea" {
-                    return;
+                    return dom_node.clone();
                 }
                 patch_dom_children(
                     document,
@@ -1320,13 +1526,25 @@ fn patch_dom_node(
                     focused_part,
                     composing_part,
                 );
+                sync_select_value(&dom_el, &new_el.attrs);
             }
+            dom_node.clone()
         }
         _ => {
             if let Ok(created) = create_dom_node(document, new) {
                 let _ = parent.replace_child(&created, dom_node);
+                created
+            } else {
+                dom_node.clone()
             }
         }
+    }
+}
+
+fn vnode_reconciliation_key(node: &VNode) -> Option<&str> {
+    match node {
+        VNode::Element(el) => el.reconciliation_key(),
+        VNode::Text(_) => None,
     }
 }
 
@@ -1343,8 +1561,8 @@ fn patch_dom_children(
     let mut unkeyed: Vec<(Node, &VNode)> = Vec::new();
     for (idx, old_v) in old_children.iter().enumerate() {
         if let Some(node) = existing_list.item(idx as u32) {
-            if let VNode::Element(VElement { part: Some(p), .. }) = old_v {
-                keyed.insert(p.clone(), (node, old_v));
+            if let Some(k) = vnode_reconciliation_key(old_v) {
+                keyed.insert(k.to_string(), (node, old_v));
             } else {
                 unkeyed.push((node, old_v));
             }
@@ -1354,10 +1572,10 @@ fn patch_dom_children(
     let mut desired: Vec<(Node, bool)> = Vec::with_capacity(new_children.len());
 
     for new_v in new_children {
-        if let VNode::Element(VElement { part: Some(p), .. }) = new_v {
-            let is_focused = focused_part == Some(p.as_str());
-            if let Some((dom_node, old_v)) = keyed.remove(p) {
-                patch_dom_node(
+        let is_focused = focused_part.is_some_and(|fp| vnode_contains_part(new_v, fp));
+        if let Some(k) = vnode_reconciliation_key(new_v) {
+            if let Some((dom_node, old_v)) = keyed.remove(k) {
+                let live = patch_dom_node(
                     document,
                     parent,
                     &dom_node,
@@ -1366,12 +1584,12 @@ fn patch_dom_children(
                     focused_part,
                     composing_part,
                 );
-                desired.push((dom_node, is_focused));
+                desired.push((live, is_focused));
             } else if let Ok(created) = create_dom_node(document, new_v) {
                 desired.push((created, is_focused));
             }
         } else if let Some((dom_node, old_v)) = unkeyed_iter.next() {
-            patch_dom_node(
+            let live = patch_dom_node(
                 document,
                 parent,
                 &dom_node,
@@ -1380,9 +1598,9 @@ fn patch_dom_children(
                 focused_part,
                 composing_part,
             );
-            desired.push((dom_node, false));
+            desired.push((live, is_focused));
         } else if let Ok(created) = create_dom_node(document, new_v) {
-            desired.push((created, false));
+            desired.push((created, is_focused));
         }
     }
 
@@ -1395,12 +1613,19 @@ fn patch_dom_children(
     }
 
     // Order children in the live DOM WITHOUT ever moving the focused node:
-    // anchor around the focused child if present, inserting siblings before/after it.
+    // anchor around the focused child if present, inserting only misplaced siblings.
     if let Some(focus_pos) = desired.iter().position(|(_, f)| *f) {
         let anchor = desired[focus_pos].0.clone();
-        // Ensure nodes before `focus_pos` sit immediately before `anchor` in order.
-        for (node, _) in &desired[..focus_pos] {
-            let _ = parent.insert_before(node, Some(&anchor));
+        // Walk backwards from `anchor` so already-ordered preceding siblings stay untouched.
+        let mut next_ref = anchor.clone();
+        for (node, _) in desired[..focus_pos].iter().rev() {
+            let already_here = next_ref
+                .previous_sibling()
+                .is_some_and(|p| p.is_same_node(Some(node)));
+            if !already_here {
+                let _ = parent.insert_before(node, Some(&next_ref));
+            }
+            next_ref = node.clone();
         }
         // Ensure nodes after `focus_pos` sit after `anchor` in order.
         let mut cursor = anchor.next_sibling();

@@ -3,8 +3,11 @@
 //! navigation history, Ask::Notify, Input::Drop, Canvas pick & port-drag
 //! Connect, and 2,000-row virtualized list performance.
 
-use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
-use surco_catalog::{CanvasApp, Catalog200App, StudioApp};
+use gpui::{
+    ClipboardItem, Entity, EntityInputHandler, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext, point, px,
+};
+use surco_catalog::{CanvasApp, Catalog200App, InteractiveFormApp, StudioApp};
 use surco_core::{Dropped, Input, NoopPerformer, PartId, Posture, Route, Stroke};
 use surco_desktop::{DesktopHost, TrayAction};
 use surco_tokens::Theme;
@@ -183,5 +186,244 @@ fn catalog_200_row_screen_renders_and_handles_scroll_keys_fast(cx: &mut TestAppC
     host.read_with(cx, |h, _| {
         let stats = h.frame_stats();
         assert!(stats.count >= 2, "expected frame samples recorded");
+    });
+}
+
+#[gpui::test]
+fn interactive_form_chips_dropdown_toggle_and_field_editing_work(cx: &mut TestAppContext) {
+    let (host, cx) = cx.add_window_view(|_, cx| {
+        DesktopHost::new(
+            InteractiveFormApp::new(),
+            NoopPerformer,
+            Theme::dark(),
+            Theme::light(),
+            cx,
+        )
+    });
+    cx.update(|window, cx| {
+        let focus = host.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+
+    // 1. Click exact SelectStyle::Chips option 2 ("nightly") then option 1 ("beta") — never blind cycling.
+    let chip_nightly = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/channel/select/opt-2")
+            .expect("nightly chip bounds")
+            .center()
+    });
+    cx.simulate_mouse_down(chip_nightly, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().channel, "nightly");
+    });
+
+    let chip_beta = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/channel/select/opt-1")
+            .expect("beta chip bounds")
+            .center()
+    });
+    cx.simulate_mouse_down(chip_beta, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().channel, "beta");
+    });
+
+    // 2. Click SelectStyle::Dropdown trigger to open option menu, select exact option 2 ("prod"),
+    //    verify menu closes; open again and verify Escape closes cleanly.
+    let dropdown_trigger = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/target/select")
+            .expect("dropdown trigger bounds")
+            .center()
+    });
+    cx.simulate_mouse_down(dropdown_trigger, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    let opt_prod = host.read_with(cx, |h, _| {
+        assert_eq!(h.open_select.as_deref(), Some("main/doc/target/select"));
+        h.bounds_of("main/doc/target/select/opt-2")
+            .expect("dropdown option prod bounds")
+            .center()
+    });
+    cx.simulate_mouse_down(opt_prod, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().target, "prod");
+        assert!(
+            h.open_select.is_none(),
+            "dropdown must close after selection"
+        );
+    });
+
+    // Reopen dropdown and select option via keyboard Down + Enter, then reopen and dismiss via Escape.
+    cx.simulate_mouse_down(dropdown_trigger, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.open_select.as_deref(), Some("main/doc/target/select"));
+        assert_eq!(
+            h.turns.app().last_focused,
+            Some(PartId::new("main/doc/target/select"))
+        );
+    });
+    cx.simulate_keystrokes("down enter");
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().target, "dev");
+        assert!(h.open_select.is_none());
+    });
+
+    cx.simulate_mouse_down(dropdown_trigger, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.open_select.as_deref(), Some("main/doc/target/select"));
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(h.open_select.is_none(), "Escape must close open dropdown");
+    });
+
+    // 3. Click Toggle switch on and back off.
+    let toggle_center = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/dry-run/toggle")
+            .expect("toggle bounds")
+            .center()
+    });
+    cx.simulate_mouse_down(toggle_center, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(h.turns.app().dry_run, "toggle should flip on");
+    });
+    cx.simulate_mouse_down(toggle_center, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(!h.turns.app().dry_run, "toggle should flip off");
+    });
+
+    // 4. Click inline Field -> emits Input::Focus, types, edits with Left/Right/Home/End/Backspace/Delete,
+    //    pastes with Cmd+V, preserves IME preedit buffer across render, and blurs on outside click.
+    let tag_center = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/tag/input")
+            .expect("tag field bounds")
+            .center()
+    });
+    cx.simulate_mouse_down(tag_center, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.active_field.as_deref(), Some("main/doc/tag/input"));
+        assert_eq!(
+            h.turns.app().last_focused,
+            Some(PartId::new("main/doc/tag/input"))
+        );
+    });
+
+    cx.simulate_input("v0.3.x");
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().tag.value(), "v0.3.x");
+    });
+
+    // Backspace removes 'x', type '0', Home + Right + Delete + Left + type '0'.
+    cx.simulate_keystrokes("backspace");
+    cx.simulate_input("0");
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().tag.value(), "v0.3.0");
+    });
+
+    cx.simulate_keystrokes("home right delete");
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().tag.value(), "v.3.0");
+    });
+
+    // Insert back '0', jump to End, and paste "-rc1" via Cmd+V.
+    cx.simulate_input("0");
+    cx.simulate_keystrokes("end");
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(ClipboardItem::new_string("-rc1".to_string()));
+    });
+    cx.simulate_keystrokes("cmd-v");
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().tag.value(), "v0.3.0-rc1");
+    });
+
+    // IME composition invariant: starting composition and re-rendering must NOT overwrite preedit buffer.
+    host.update_in(cx, |h, win, cx| {
+        h.replace_and_mark_text_in_range(None, "日", None, win, cx);
+    });
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(h.composing_range.is_some());
+        assert_eq!(
+            h.field_values.get("main/doc/tag/input").map(String::as_str),
+            Some("v0.3.0-rc1日")
+        );
+    });
+    // Empty preedit cancel must clear composing_range without wedging the field.
+    host.update_in(cx, |h, win, cx| {
+        h.replace_and_mark_text_in_range(None, "", None, win, cx);
+    });
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(
+            h.composing_range.is_none(),
+            "empty preedit cancel must clear composing_range"
+        );
+    });
+    // Commit via unmark_text dispatches Input::Edit so preedit is not lost on next render.
+    host.update_in(cx, |h, win, cx| {
+        h.replace_and_mark_text_in_range(None, "本", None, win, cx);
+        h.unmark_text(win, cx);
+    });
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(h.composing_range.is_none());
+        assert_eq!(h.turns.app().tag.value(), "v0.3.0-rc1本");
+    });
+
+    // Cmd+A selection persists across render and Backspace clears the entire field.
+    cx.simulate_keystrokes("cmd-a");
+    cx.run_until_parked();
+    cx.simulate_keystrokes("backspace");
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().tag.value(),
+            "",
+            "Cmd+A followed by Backspace must clear the full field"
+        );
+    });
+    cx.simulate_input("v0.3.0");
+    cx.run_until_parked();
+
+    // Click outside any field (top-left corner of window) -> blurs active_field:
+    // stray typing must NOT edit the blurred field, while single-key shortcut 'r' works!
+    cx.simulate_mouse_down(point(px(4.0), px(4.0)), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(
+            h.active_field.is_none(),
+            "clicking outside fields must clear active_field"
+        );
+    });
+    cx.simulate_keystrokes("x");
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().tag.value(),
+            "v0.3.0",
+            "typing after outside-click blur must not mutate the blurred field"
+        );
+    });
+    cx.simulate_keystrokes("r");
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().reset_count,
+            1,
+            "single-key shortcut 'r' must work after blurring field"
+        );
+        assert!(h.turns.app().tag.value().is_empty());
     });
 }
