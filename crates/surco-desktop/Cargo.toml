@@ -19,6 +19,9 @@ surco-tokens = { path = "../surco-tokens" }
 surco-core = { path = "../surco-core" }
 surco-catalog = { path = "../surco-catalog" }
 accesskit = "0.24"
+async-channel = "2.5"
+futures-lite = "2.6"
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "72729192efec27c9f1072f5fba3c272dc38ee2fa", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
