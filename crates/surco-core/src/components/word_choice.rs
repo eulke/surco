@@ -15,6 +15,7 @@ pub struct WordChoice {
     pub words: Vec<String>,
     pub chosen: usize,
     pub focused: bool,
+    pub part: Option<String>,
 }
 
 impl WordChoice {
@@ -24,6 +25,7 @@ impl WordChoice {
             words: words.into_iter().collect(),
             chosen: 0,
             focused: false,
+            part: None,
         }
     }
 
@@ -36,6 +38,14 @@ impl WordChoice {
     #[must_use]
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
+        self
+    }
+
+    /// Sets an explicit local [`crate::PartId`] scope segment for this control's
+    /// option picks (`w0`, `w1`, ...).
+    #[must_use]
+    pub fn part(mut self, id: impl Into<String>) -> Self {
+        self.part = Some(id.into());
         self
     }
 
@@ -92,12 +102,16 @@ impl Piece for WordChoice {
 
     fn boxes(&self, to: &Boxes) -> Element {
         let chosen = self.chosen_word();
+        let scope = match self.part.as_deref().filter(|s| !s.is_empty()) {
+            Some(seg) => to.within(seg),
+            None => to.clone(),
+        };
         let items = self
             .words
             .iter()
             .enumerate()
             .map(|(idx, word)| Element::Pick {
-                part: to.part(&format!("w{idx}")),
+                part: scope.part(&format!("w{idx}")),
                 label: word.clone(),
                 selected: idx == chosen,
                 content: Box::new(Element::Text {

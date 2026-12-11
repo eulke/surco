@@ -14,7 +14,8 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use surco_core::boxes::{
-    Axis, BoxSight, ColumnAlign, Element, GroupRole, PanelFrame, PlacedDrawing, TreeBranch,
+    Axis, BoxSight, ColumnAlign, Element, GroupRole, PanelFrame, PlacedDrawing, SelectStyle,
+    TreeBranch,
 };
 use surco_core::components::{OverlayBoxes, OverlayKind, ScreenBoxes};
 use surco_core::glyphs::Glyphs;
@@ -60,6 +61,7 @@ pub struct VElement {
     pub tag: &'static str,
     pub svg: bool,
     pub part: Option<String>,
+    pub key: Option<String>,
     pub memo: Option<(String, u64)>,
     pub attrs: Vec<(String, String)>,
     pub children: Vec<VNode>,
@@ -71,6 +73,7 @@ impl VElement {
             tag,
             svg: false,
             part: None,
+            key: None,
             memo: None,
             attrs: Vec::new(),
             children: Vec::new(),
@@ -82,6 +85,7 @@ impl VElement {
             tag,
             svg: true,
             part: None,
+            key: None,
             memo: None,
             attrs: Vec::new(),
             children: Vec::new(),
@@ -98,6 +102,18 @@ impl VElement {
         self.attrs.push(("data-part".to_string(), s.clone()));
         self.part = Some(s);
         self
+    }
+
+    /// Sets an internal reconciliation key without emitting a DOM `data-part` attribute.
+    fn key(mut self, id: impl Into<String>) -> Self {
+        self.key = Some(id.into());
+        self
+    }
+
+    /// Reconciliation key for keyed sibling diffing (`key` overrides `part`).
+    #[must_use]
+    pub fn reconciliation_key(&self) -> Option<&str> {
+        self.key.as_deref().or(self.part.as_deref())
     }
 
     fn child(mut self, node: VNode) -> Self {
@@ -422,6 +438,9 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
                 cls.push_str(" s-wrap");
             }
             let mut el = VElement::new("div").attr("class", cls);
+            if let Some(Element::Field { part, .. }) = children.first() {
+                el = el.key(format!("{}/stack", part.as_str()));
+            }
             for child in children {
                 el = el.child(build_element_vdom(child, ui));
             }
@@ -987,10 +1006,10 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
             multiline,
             ..
         } => {
-            let input_id = format!("sf-{}", part.as_str().replace('/', "-"));
+            let input_id = part_dom_id("sf", part.as_str());
             let mut wrap = VElement::new("div")
                 .attr("class", "s-field")
-                .part(format!("{}/wrap", part.as_str()));
+                .key(format!("{}/wrap", part.as_str()));
             wrap = wrap.child(
                 VElement::new("label")
                     .attr("for", input_id.as_str())
@@ -1022,33 +1041,123 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
             label,
             selected,
             options,
+            style,
+            hint,
+            placeholder,
         } => {
-            let id = format!("ss-{}", part.as_str().replace('/', "-"));
-            let mut sel = VElement::new("select")
-                .attr("id", id.as_str())
-                .attr("data-select", "1")
-                .attr("data-selected", selected.as_str())
-                .part(part.as_str());
-            for opt in options {
-                let mut o = VElement::new("option")
-                    .attr("value", opt.value.as_str())
-                    .text(opt.label.as_str());
-                if opt.value == *selected {
-                    o = o.attr("selected", "");
+            let has_selection =
+                !selected.is_empty() && options.iter().any(|o| o.value == *selected);
+            match style {
+                SelectStyle::Chips => {
+                    let mut group = VElement::new("div")
+                        .attr("class", "s-select-chips")
+                        .attr("role", "radiogroup")
+                        .attr("aria-label", label.as_str())
+                        .part(part.as_str());
+                    for (idx, opt) in options.iter().enumerate() {
+                        let is_sel = has_selection && opt.value == *selected;
+                        let tab_index = if is_sel || (!has_selection && idx == 0) {
+                            "0"
+                        } else {
+                            "-1"
+                        };
+                        let btn = VElement::new("button")
+                            .attr("type", "button")
+                            .attr("class", "s-chip")
+                            .attr("role", "radio")
+                            .attr("tabindex", tab_index)
+                            .attr("aria-checked", if is_sel { "true" } else { "false" })
+                            .attr("data-select-chip", "1")
+                            .attr("data-part", part.as_str())
+                            .attr("data-value", opt.value.as_str())
+                            .text(opt.label.as_str());
+                        group = group.child(btn.into_node());
+                    }
+                    let mut wrap = VElement::new("div")
+                        .attr("class", "s-select")
+                        .key(format!("{}/wrap", part.as_str()))
+                        .child(
+                            VElement::new("span")
+                                .attr("class", "s-type-label")
+                                .text(label.as_str())
+                                .into_node(),
+                        )
+                        .child(group.into_node());
+                    if !has_selection
+                        && let Some(p) = placeholder.as_deref().filter(|s| !s.is_empty())
+                    {
+                        wrap = wrap.child(
+                            VElement::new("span")
+                                .attr("class", "s-type-caption s-select-placeholder")
+                                .text(p)
+                                .into_node(),
+                        );
+                    }
+                    if let Some(h) = hint.as_deref().filter(|s| !s.is_empty()) {
+                        wrap = wrap.child(
+                            VElement::new("span")
+                                .attr("class", "s-type-caption")
+                                .text(h)
+                                .into_node(),
+                        );
+                    }
+                    wrap.into_node()
                 }
-                sel = sel.child(o.into_node());
+                SelectStyle::Dropdown => {
+                    let id = part_dom_id("ss", part.as_str());
+                    let mut sel = VElement::new("select")
+                        .attr("id", id.as_str())
+                        .attr("data-select", "1")
+                        .attr(
+                            "data-selected",
+                            if has_selection { selected.as_str() } else { "" },
+                        )
+                        .part(part.as_str());
+                    if !has_selection {
+                        let p = placeholder
+                            .as_deref()
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or("—");
+                        sel = sel.child(
+                            VElement::new("option")
+                                .attr("value", "")
+                                .attr("disabled", "")
+                                .attr("selected", "")
+                                .text(p)
+                                .into_node(),
+                        );
+                    }
+                    for opt in options {
+                        let mut o = VElement::new("option")
+                            .attr("value", opt.value.as_str())
+                            .text(opt.label.as_str());
+                        if has_selection && opt.value == *selected {
+                            o = o.attr("selected", "");
+                        }
+                        sel = sel.child(o.into_node());
+                    }
+                    let mut wrap = VElement::new("div")
+                        .attr("class", "s-select")
+                        .key(format!("{}/wrap", part.as_str()))
+                        .child(
+                            VElement::new("label")
+                                .attr("for", id)
+                                .attr("class", "s-type-label")
+                                .text(label.as_str())
+                                .into_node(),
+                        )
+                        .child(sel.into_node());
+                    if let Some(h) = hint.as_deref().filter(|s| !s.is_empty()) {
+                        wrap = wrap.child(
+                            VElement::new("span")
+                                .attr("class", "s-type-caption")
+                                .text(h)
+                                .into_node(),
+                        );
+                    }
+                    wrap.into_node()
+                }
             }
-            VElement::new("div")
-                .attr("class", "s-select")
-                .child(
-                    VElement::new("label")
-                        .attr("for", id)
-                        .attr("class", "s-type-label")
-                        .text(label.as_str())
-                        .into_node(),
-                )
-                .child(sel.into_node())
-                .into_node()
         }
         Element::Toggle {
             part,
@@ -1056,7 +1165,7 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
             hint,
             checked,
         } => {
-            let id = format!("st-{}", part.as_str().replace('/', "-"));
+            let id = part_dom_id("st", part.as_str());
             let mut inp = VElement::new("input")
                 .attr("type", "checkbox")
                 .attr("role", "switch")
@@ -1069,6 +1178,7 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
             }
             let mut wrap = VElement::new("div")
                 .attr("class", "s-toggle")
+                .key(format!("{}/wrap", part.as_str()))
                 .child(inp.into_node())
                 .child(
                     VElement::new("label")
@@ -1076,11 +1186,11 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
                         .text(label.as_str())
                         .into_node(),
                 );
-            if let Some(h) = hint {
+            if let Some(h) = hint.as_deref().filter(|s| !s.is_empty()) {
                 wrap = wrap.child(
                     VElement::new("span")
                         .attr("class", "s-type-caption")
-                        .text(h.as_str())
+                        .text(h)
                         .into_node(),
                 );
             }
@@ -1448,6 +1558,7 @@ pub fn patch_vnode(
                 return;
             }
             cur_el.part = next_el.part.clone();
+            cur_el.key = next_el.key.clone();
             cur_el.memo = next_el.memo.clone();
             if cur_el.attrs != next_el.attrs {
                 cur_el.attrs = next_el.attrs.clone();
@@ -1460,10 +1571,7 @@ pub fn patch_vnode(
             );
         }
         (cur, next_node) => {
-            if let VNode::Element(el) = cur
-                && focused_part.is_some()
-                && el.part.as_deref() == focused_part
-            {
+            if focused_part.is_some_and(|fp| vnode_contains_part(cur, fp)) {
                 metrics.focused_node_moved = true;
             }
             *cur = next_node.clone();
@@ -1472,9 +1580,28 @@ pub fn patch_vnode(
     }
 }
 
-fn node_part(node: &VNode) -> Option<&str> {
+fn part_dom_id(prefix: &str, part: &str) -> String {
+    format!("{prefix}-{}", part.replace('-', "--").replace('/', "-"))
+}
+
+/// Returns `true` if `node` or any descendant carries `part` as its `PartId`.
+#[must_use]
+pub fn vnode_contains_part(node: &VNode, target: &str) -> bool {
     match node {
-        VNode::Element(el) => el.part.as_deref(),
+        VNode::Text(_) => false,
+        VNode::Element(el) => {
+            el.part.as_deref() == Some(target)
+                || el
+                    .children
+                    .iter()
+                    .any(|child| vnode_contains_part(child, target))
+        }
+    }
+}
+
+fn node_key(node: &VNode) -> Option<&str> {
+    match node {
+        VNode::Element(el) => el.reconciliation_key(),
         VNode::Text(_) => None,
     }
 }
@@ -1489,8 +1616,8 @@ fn patch_children(
     let mut keyed: HashMap<String, VNode> = HashMap::new();
     let mut unkeyed: Vec<VNode> = Vec::new();
     for child in current.drain(..) {
-        if let Some(p) = node_part(&child) {
-            keyed.insert(p.to_string(), child);
+        if let Some(k) = node_key(&child) {
+            keyed.insert(k.to_string(), child);
         } else {
             unkeyed.push(child);
         }
@@ -1499,8 +1626,8 @@ fn patch_children(
     let mut rebuilt = Vec::with_capacity(next.len());
 
     for target in next {
-        if let Some(p) = node_part(target) {
-            if let Some(mut existing) = keyed.remove(p) {
+        if let Some(k) = node_key(target) {
+            if let Some(mut existing) = keyed.remove(k) {
                 patch_vnode(&mut existing, target, focused_part, metrics);
                 rebuilt.push(existing);
             } else {
@@ -1582,6 +1709,124 @@ mod tests {
         assert!(
             !metrics.focused_node_moved,
             "focused node must not be replaced"
+        );
+    }
+
+    #[test]
+    fn select_chips_dropdown_and_toggle_vdom_patch_cleanly() {
+        use surco_core::components::{Select, SelectStyle, Toggle};
+
+        let boxes_ctx = Boxes::default();
+        let ui = HostUiState::default();
+
+        let doc_a = Doc::new()
+            .with_named(
+                "channel",
+                Select::new("Channel", [("stable", "Stable"), ("beta", "Beta")])
+                    .style(SelectStyle::Chips)
+                    .unselected()
+                    .placeholder("Choose channel")
+                    .hint("Release cadence"),
+            )
+            .with_named(
+                "target",
+                Select::new("Target", [("dev", "Development"), ("prod", "Production")])
+                    .style(SelectStyle::Dropdown)
+                    .unselected()
+                    .placeholder("Choose target")
+                    .hint("Environment"),
+            )
+            .with_named("dry", Toggle::new("Dry run", false).hint("safe preview"));
+
+        let doc_b = Doc::new()
+            .with_named(
+                "channel",
+                Select::new("Channel", [("stable", "Stable"), ("beta", "Beta")])
+                    .style(SelectStyle::Chips)
+                    .selected("beta")
+                    .placeholder("Choose channel")
+                    .hint("Release cadence"),
+            )
+            .with_named(
+                "target",
+                Select::new("Target", [("dev", "Development"), ("prod", "Production")])
+                    .style(SelectStyle::Dropdown)
+                    .selected("prod")
+                    .placeholder("Choose target")
+                    .hint("Environment"),
+            )
+            .with_named("dry", Toggle::new("Dry run", true).hint("safe preview"));
+
+        let mut tree = build_element_vdom(&doc_a.boxes(&boxes_ctx), &ui);
+        let target = build_element_vdom(&doc_b.boxes(&boxes_ctx), &ui);
+
+        // Verify initial Chips radiogroup & Dropdown placeholder attributes.
+        let VNode::Element(root) = &tree else {
+            panic!("expected stack element");
+        };
+        let VNode::Element(chips_wrap) = &root.children[0] else {
+            panic!("expected chips wrapper");
+        };
+        let VNode::Element(radiogroup) = &chips_wrap.children[1] else {
+            panic!("expected radiogroup");
+        };
+        assert_eq!(radiogroup.attr_value("role"), Some("radiogroup"));
+        assert_eq!(radiogroup.attr_value("data-part"), Some("channel/select"));
+        assert_eq!(radiogroup.children.len(), 2);
+        let VNode::Element(chip0) = &radiogroup.children[0] else {
+            panic!("expected chip button");
+        };
+        assert_eq!(chip0.tag, "button");
+        assert_eq!(chip0.attr_value("role"), Some("radio"));
+        assert_eq!(chip0.attr_value("aria-checked"), Some("false"));
+        assert_eq!(chip0.attr_value("data-select-chip"), Some("1"));
+        assert_eq!(chip0.attr_value("data-part"), Some("channel/select"));
+        assert_eq!(chip0.attr_value("data-value"), Some("stable"));
+
+        let mut metrics = PatchMetrics::default();
+        patch_vnode(&mut tree, &target, Some("channel/select"), &mut metrics);
+        assert_eq!(tree, target);
+        assert!(!metrics.focused_node_moved);
+    }
+
+    #[test]
+    fn inserting_sibling_above_named_controls_preserves_keyed_nodes_and_focus() {
+        use surco_core::Line;
+        use surco_core::components::{Select, SelectStyle, Toggle, TypedAnswer, TypedRow};
+
+        let boxes_ctx = Boxes::default();
+        let ui = HostUiState::default();
+
+        let make_controls = |with_banner: bool| {
+            let mut doc = Doc::new();
+            if with_banner {
+                doc = doc.with(Prose::new("Inserted validation banner"));
+            }
+            doc.with_named(
+                "channel",
+                Select::new("Channel", [("stable", "Stable"), ("beta", "Beta")])
+                    .style(SelectStyle::Chips),
+            )
+            .with_named("dry", Toggle::new("Dry run", false))
+            .with_named(
+                "tag",
+                TypedAnswer::new(Line::new().plain("Tag"), TypedRow::new("> ").before("v0.3"))
+                    .hint("semantic version"),
+            )
+        };
+
+        let mut tree = build_element_vdom(&make_controls(false).boxes(&boxes_ctx), &ui);
+        let target = build_element_vdom(&make_controls(true).boxes(&boxes_ctx), &ui);
+        let mut metrics = PatchMetrics::default();
+        patch_vnode(&mut tree, &target, Some("tag/field"), &mut metrics);
+        assert_eq!(tree, target);
+        assert_eq!(
+            metrics.nodes_replaced, 1,
+            "only the newly inserted banner should be created; keyed Select/Toggle/TypedAnswer must patch in-place"
+        );
+        assert!(
+            !metrics.focused_node_moved,
+            "focused field wrapper must never be replaced"
         );
     }
 }

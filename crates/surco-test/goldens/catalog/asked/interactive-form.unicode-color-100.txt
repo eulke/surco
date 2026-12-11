@@ -1,0 +1,18 @@
+  ␛[1mRelease configuration␛[0m
+  ␛[1mRelease tag␛[0m
+  ␛[2m╭────────────────────────────────────────────────────────────────────────────────────────────────╮␛[0m
+  ␛[2m│␛[0m ␛[1mv0.3.0␛[0m                                                                                         ␛[2m│␛[0m
+  ␛[2m╰────────────────────────────────────────────────────────────────────────────────────────────────╯␛[0m
+  ␛[2msemantic version tag␛[0m
+  ␛[1mRelease summary␛[0m
+  ␛[2m╭────────────────────────────────────────────────────────────────────────────────────────────────╮␛[0m
+  ␛[2m│␛[0m ␛[2mshort summary␛[0m                                                                                  ␛[2m│␛[0m
+  ␛[2m╰────────────────────────────────────────────────────────────────────────────────────────────────╯␛[0m
+
+␛[1mDeployment controls␛[0m
+  ␛[2mTrack  ␛[0m␛[2m▸ ␛[0m␛[1mStable␛[0m␛[2m · ␛[0m␛[2mBeta␛[0m␛[2m · ␛[0m␛[2mNightly␛[0m
+  ␛[2mdistribution track␛[0m
+
+  ␛[2mEnvironment  ␛[0m␛[2m(Select environment)␛[0m␛[2m · ␛[0m␛[2mDevelopment␛[0m␛[2m · ␛[0m␛[2mStaging␛[0m␛[2m · ␛[0m␛[2mProduction␛[0m
+
+  ␛[32m[✓]␛[0m Confirm before deploy␛[2m · ␛[0m␛[2mprompt on final step␛[0m

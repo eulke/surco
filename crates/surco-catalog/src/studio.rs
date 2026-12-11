@@ -438,7 +438,14 @@ impl App for StudioApp {
         // When an embedded application story is running live, show its screen directly.
         if let ActiveMode::App { app } = &self.mode {
             let mut inner = app.view(on);
-            inner.legend = inner.legend.key(Stroke::Decline, "catalog");
+            if !inner
+                .legend
+                .0
+                .iter()
+                .any(|b| b.keys.primary_stroke() == Some(Stroke::Decline))
+            {
+                inner.legend = inner.legend.key(Stroke::Decline, "catalog");
+            }
             return inner;
         }
 

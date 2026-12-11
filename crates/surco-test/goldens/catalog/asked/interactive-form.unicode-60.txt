@@ -1,0 +1,18 @@
+  Release configuration
+  Release tag
+  ╭────────────────────────────────────────────────────────╮
+  │ v0.3.0                                                 │
+  ╰────────────────────────────────────────────────────────╯
+  semantic version tag
+  Release summary
+  ╭────────────────────────────────────────────────────────╮
+  │ short summary                                          │
+  ╰────────────────────────────────────────────────────────╯
+
+Deployment controls
+  Track  ▸ Stable · Beta · Nightly
+  distribution track
+
+  Environment  (Select environment) · Development · Staging…
+
+  [✓] Confirm before deploy · prompt on final step

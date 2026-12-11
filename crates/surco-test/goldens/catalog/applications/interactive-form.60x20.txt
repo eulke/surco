@@ -1,0 +1,20 @@
+surco › forms
+────────────────────────────────────────────────────────────
+Interactive Form
+… 2 above
+
+  Target  Development · ▸ Staging · Production
+  Deployment environment
+
+  [✓] Dry run · Preview changes without writing
+
+Release tag
+╭──────────────────────────────────────────────────────────╮
+│ v0.3.0                                                   │
+╰──────────────────────────────────────────────────────────╯
+
+Summary
+╭──────────────────────────────────────────────────────────╮
+│ Short release summary                                    │
+╰──────────────────────────────────────────────────────────╯
+tab next · enter confirm · esc blur

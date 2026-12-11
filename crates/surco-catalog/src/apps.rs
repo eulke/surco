@@ -3,13 +3,14 @@
 
 use surco_core::canvas::{Canvas, CanvasInput};
 use surco_core::components::{
-    ChoiceRow, Feed, FeedRow, Headline, Horizon, KeyList, Legend, Overlay, OverlayKind, Prose,
-    Region, Rows, Select, Side, SideWidth, Toggle,
+    ChoiceRow, Feed, FeedRow, Headline, Horizon, KeyList, Legend, Noted, Overlay, OverlayKind,
+    Prose, Region, Rows, Select, SelectStyle, Side, SideWidth, Toggle, TypedAnswer, TypedRow,
 };
 use surco_core::diagram::{Direction, Edge, Flowchart, Node};
 use surco_core::{
-    App, Asked, ChoiceListPrompt, Doc, Input, Leaving, Line, Mark, Screen, SelectPrompt, Sight,
-    Step, Stroke, TogglePrompt, Tone, TypedAnswerPrompt, View, WordChoicePrompt,
+    App, Asked, ChoiceListPrompt, Doc, Input, Leaving, Line, Mark, PartId, Posture, Screen,
+    SelectPrompt, Sight, Step, Stroke, TextField, TogglePrompt, Tone, TypedAnswerPrompt, View,
+    WordChoicePrompt,
 };
 
 use crate::story::{
@@ -207,6 +208,39 @@ pub fn stories() -> Vec<Story> {
                         Input::Key(Stroke::Tab),
                         Input::Key(Stroke::Right),
                         Input::Key(Stroke::Char('c')),
+                    ]
+                },
+            },
+        },
+        Story {
+            id: "applications/interactive-form",
+            title: "Interactive multi-control form application",
+            family: Family::Applications,
+            source: "InteractiveFormApp with stable PartIds across Select (Chips & Dropdown), Toggle, and TypedAnswer",
+            pieces: &["Select", "Toggle", "TypedAnswer", "Legend"],
+            exempt_facts: &[],
+            kind: StoryKind::Application {
+                build: || {
+                    (
+                        Box::new(PureApp(InteractiveFormApp::new())) as Box<dyn ErasedApp>,
+                        Box::new(NoopErasedPerformer) as Box<dyn ErasedPerformer>,
+                    )
+                },
+                script: || {
+                    vec![
+                        Input::Select {
+                            field: PartId::new("main/doc/channel/select"),
+                            value: "beta".to_string(),
+                        },
+                        Input::Select {
+                            field: PartId::new("main/doc/target/select"),
+                            value: "staging".to_string(),
+                        },
+                        Input::Toggle {
+                            field: PartId::new("main/doc/dry-run/toggle"),
+                            checked: true,
+                        },
+                        Input::Key(Stroke::Tab),
                     ]
                 },
             },
@@ -429,5 +463,305 @@ impl App for CanvasApp {
 
     fn room_needed(&self, least: (usize, usize), has: (usize, usize)) -> Doc {
         Doc::new().with(Prose::new(surco_core::words::room_needed(least, has)))
+    }
+}
+
+/// Interactive multi-control form application demonstrating stable `PartId`
+/// scoping (`Doc::with_named`) across `Select` (`Chips` and `Dropdown`),
+/// `Toggle`, and inline `TypedAnswer` fields on terminal, web, and desktop.
+#[derive(Debug, Clone)]
+pub struct InteractiveFormApp {
+    pub channel: String,
+    pub target: String,
+    pub dry_run: bool,
+    pub tag: TextField,
+    pub summary: TextField,
+    pub active: usize,
+    pub posture: Posture,
+    pub reset_count: usize,
+    pub confirmed: bool,
+    pub last_focused: Option<PartId>,
+}
+
+impl Default for InteractiveFormApp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl InteractiveFormApp {
+    pub const CHANNELS: [(&'static str, &'static str); 3] = [
+        ("stable", "Stable"),
+        ("beta", "Beta"),
+        ("nightly", "Nightly"),
+    ];
+    pub const TARGETS: [(&'static str, &'static str); 3] = [
+        ("dev", "Development"),
+        ("staging", "Staging"),
+        ("prod", "Production"),
+    ];
+
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            channel: String::new(),
+            target: String::new(),
+            dry_run: false,
+            tag: TextField::default(),
+            summary: TextField::default(),
+            active: 0,
+            posture: Posture::Terminal,
+            reset_count: 0,
+            confirmed: false,
+            last_focused: None,
+        }
+    }
+
+    fn cycle_option(current: &str, opts: &[(&str, &str)], forward: bool) -> String {
+        let len = opts.len();
+        if len == 0 {
+            return String::new();
+        }
+        let next = match opts.iter().position(|(v, _)| *v == current) {
+            Some(i) if forward => (i + 1) % len,
+            Some(i) => (i + len - 1) % len,
+            None if forward => 0,
+            None => len - 1,
+        };
+        opts[next].0.to_string()
+    }
+
+    fn active_part(&self) -> PartId {
+        match self.active {
+            0 => PartId::new("main/doc/channel/select"),
+            1 => PartId::new("main/doc/target/select"),
+            2 => PartId::new("main/doc/dry-run/toggle"),
+            3 => PartId::new("main/doc/tag/input"),
+            _ => PartId::new("main/doc/summary/input"),
+        }
+    }
+}
+
+impl App for InteractiveFormApp {
+    type News = ();
+    type Effect = ();
+
+    fn update(&mut self, input: Input<()>) -> Step<()> {
+        match input {
+            Input::Posture(posture) => {
+                self.posture = posture;
+                Step::handled()
+            }
+            Input::Select { field, value } => match field.as_str() {
+                "main/doc/channel/select" if Self::CHANNELS.iter().any(|(v, _)| *v == value) => {
+                    self.channel = value;
+                    self.active = 0;
+                    Step::handled()
+                }
+                "main/doc/target/select" if Self::TARGETS.iter().any(|(v, _)| *v == value) => {
+                    self.target = value;
+                    self.active = 1;
+                    Step::handled()
+                }
+                _ => Step::ignored(),
+            },
+            Input::Toggle { field, checked } => {
+                if field.as_str() == "main/doc/dry-run/toggle" {
+                    self.dry_run = checked;
+                    self.active = 2;
+                    Step::handled()
+                } else {
+                    Step::ignored()
+                }
+            }
+            Input::Edit {
+                field,
+                value,
+                selection,
+            } => match field.as_str() {
+                "main/doc/tag/input" => {
+                    self.tag.set(value, selection);
+                    self.active = 3;
+                    Step::handled()
+                }
+                "main/doc/summary/input" => {
+                    self.summary.set(value, selection);
+                    self.active = 4;
+                    Step::handled()
+                }
+                _ => Step::ignored(),
+            },
+            Input::Focus(part) => {
+                self.last_focused = Some(part.clone());
+                match part.as_str() {
+                    "main/doc/channel/select" => self.active = 0,
+                    "main/doc/target/select" => self.active = 1,
+                    "main/doc/dry-run/toggle" => self.active = 2,
+                    "main/doc/tag/input" => self.active = 3,
+                    "main/doc/summary/input" => self.active = 4,
+                    _ => {}
+                }
+                Step::handled()
+            }
+            Input::Key(Stroke::Tab) => {
+                self.active = (self.active + 1) % 5;
+                Step::handled()
+            }
+            Input::Key(Stroke::BackTab) => {
+                self.active = (self.active + 4) % 5;
+                Step::handled()
+            }
+            Input::Key(Stroke::Enter) => {
+                self.confirmed = true;
+                Step::handled()
+            }
+            Input::Key(Stroke::Decline) => {
+                if self.active >= 3 {
+                    self.active = 0;
+                    Step::handled()
+                } else {
+                    Step::leave(Leaving::Done)
+                }
+            }
+            Input::Key(Stroke::Interrupt) => Step::leave(Leaving::Interrupted),
+            Input::Key(Stroke::Char('q'))
+                if self.posture != Posture::Terminal || self.active < 3 =>
+            {
+                Step::leave(Leaving::Done)
+            }
+            Input::Key(Stroke::Char('r'))
+                if self.posture != Posture::Terminal || self.active < 3 =>
+            {
+                self.channel.clear();
+                self.target.clear();
+                self.dry_run = false;
+                self.tag = TextField::default();
+                self.summary = TextField::default();
+                self.confirmed = false;
+                self.reset_count += 1;
+                Step::handled()
+            }
+            Input::Key(Stroke::Left | Stroke::Right) if self.active == 0 => {
+                let fwd = matches!(input, Input::Key(Stroke::Right));
+                self.channel = Self::cycle_option(&self.channel, &Self::CHANNELS, fwd);
+                Step::handled()
+            }
+            Input::Key(Stroke::Left | Stroke::Right) if self.active == 1 => {
+                let fwd = matches!(input, Input::Key(Stroke::Right));
+                self.target = Self::cycle_option(&self.target, &Self::TARGETS, fwd);
+                Step::handled()
+            }
+            Input::Key(Stroke::Char(' ')) if self.active == 2 => {
+                self.dry_run = !self.dry_run;
+                Step::handled()
+            }
+            Input::Key(stroke) if self.posture == Posture::Terminal && self.active == 3 => {
+                let _ = self.tag.press(stroke);
+                Step::handled()
+            }
+            Input::Key(stroke) if self.posture == Posture::Terminal && self.active == 4 => {
+                let _ = self.summary.press(stroke);
+                Step::handled()
+            }
+            Input::Paste(text) if self.posture == Posture::Terminal && self.active == 3 => {
+                self.tag.paste(&text);
+                Step::handled()
+            }
+            Input::Paste(text) if self.posture == Posture::Terminal && self.active == 4 => {
+                self.summary.paste(&text);
+                Step::handled()
+            }
+            Input::Pulse(_) | Input::Laid(_) | Input::Fits(_) => Step::handled(),
+            _ => Step::ignored(),
+        }
+    }
+
+    fn view(&self, _on: &View) -> Screen {
+        let mut channel_sel = Select::new("Channel", Self::CHANNELS)
+            .style(SelectStyle::Chips)
+            .placeholder("Choose channel")
+            .hint("Release cadence")
+            .focused(self.active == 0);
+        if self.channel.is_empty() {
+            channel_sel = channel_sel.unselected();
+        } else {
+            channel_sel = channel_sel.selected(&self.channel);
+        }
+
+        let mut target_sel = Select::new("Target", Self::TARGETS)
+            .style(SelectStyle::Dropdown)
+            .placeholder("Select target")
+            .hint("Deployment environment")
+            .focused(self.active == 1);
+        if self.target.is_empty() {
+            target_sel = target_sel.unselected();
+        } else {
+            target_sel = target_sel.selected(&self.target);
+        }
+
+        let toggle = Toggle::new("Dry run", self.dry_run)
+            .hint("Preview changes without writing")
+            .focused(self.active == 2);
+
+        let tag_field = TypedAnswer::new(
+            Line::new().push(Tone::Strong, "Release tag"),
+            TypedRow::from_field("> ", &self.tag),
+        )
+        .placeholder("v0.3.0")
+        .focused(self.active == 3)
+        .part("input");
+
+        let summary_field = TypedAnswer::new(
+            Line::new().push(Tone::Strong, "Summary"),
+            TypedRow::from_field("> ", &self.summary),
+        )
+        .placeholder("Short release summary")
+        .focused(self.active == 4)
+        .part("input");
+
+        let doc = Doc::new()
+            .with_named("channel", channel_sel)
+            .with_named("target", target_sel)
+            .with_named("dry-run", toggle)
+            .with_named("tag", tag_field)
+            .with_named("summary", summary_field);
+
+        let legend = if self.active >= 3 {
+            Legend::new()
+                .key(Stroke::Tab, "next")
+                .key(Stroke::Enter, "confirm")
+                .key(Stroke::Decline, "blur")
+        } else {
+            Legend::new()
+                .key(Stroke::Tab, "next")
+                .key(Stroke::Enter, "confirm")
+                .key(Stroke::Char('r'), "reset")
+                .key(Stroke::Char('q'), "quit")
+        };
+
+        let mut screen = Screen::new(
+            Region::new(doc)
+                .titled(["Interactive Form"])
+                .in_sight(Sight::FollowingPointer),
+        )
+        .title("Interactive Form")
+        .trail(["surco", "forms"])
+        .legend(legend)
+        .focus(Some(self.active_part()));
+
+        if self.confirmed {
+            screen = screen.noted(Noted::new(
+                Mark::Done,
+                format!(
+                    "confirmed: channel={} target={} dry_run={} tag={}",
+                    self.channel,
+                    self.target,
+                    self.dry_run,
+                    self.tag.value()
+                ),
+            ));
+        }
+
+        screen
     }
 }

@@ -1,0 +1,9 @@
+  ␛[2mChannel  ␛[0m␛[2mStable␛[0m␛[2m · ␛[0m␛[2m▸ ␛[0m␛[1mBeta␛[0m␛[2m · ␛[0m␛[2mNightly␛[0m
+  ␛[2mChoose the release cadence␛[0m
+
+  ␛[2mRegion  ␛[0m␛[2m(Choose a deployment region)␛[0m␛[2m · ␛[0m␛[2mUS East␛[0m␛[2m · ␛[0m␛[2mEU West␛[0m␛[2m · ␛[0m␛[2mAP South␛[0m
+  ␛[2mRequired before publishing␛[0m
+
+  ␛[32m[✓]␛[0m Dry run␛[2m · ␛[0m␛[2mpreview changes without modifying remote state␛[0m
+
+  ␛[2m[ ]␛[0m Verbose diagnostics␛[2m · ␛[0m␛[2minclude full timing trace␛[0m

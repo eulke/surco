@@ -77,11 +77,11 @@ pub fn build_bundle(config: &WebBuild) -> Result<WebBuildReport, String> {
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
 <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'\">\n\
 <title>{title}</title>\n\
-<link rel=\"stylesheet\" href=\"./surco.css\">\n\
+<link rel=\"stylesheet\" href=\"/surco.css\">\n\
 </head>\n\
 <body>\n\
 <div id=\"surco-root\">Loading…</div>\n\
-<script type=\"module\" src=\"./boot.js\"></script>\n\
+<script type=\"module\" src=\"/boot.js\"></script>\n\
 </body>\n\
 </html>\n",
         title = crate::esc(&config.title),

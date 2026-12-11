@@ -14,7 +14,6 @@ use crate::glyphs::{Glyphs, Mark};
 use crate::line::Line;
 use crate::markup::Markup;
 use crate::piece::{LaysRegion, Paned, Piece, Within, find_caret};
-use crate::prompt::Selection;
 use crate::width::INDENT;
 
 const GAP: usize = 2;
@@ -317,7 +316,7 @@ impl Piece for Survey {
                         part: to.part(&format!("l{li}/r{ri}/typed")),
                         label: typed.label.clone(),
                         value: val.clone(),
-                        selection: Selection::collapsed(typed.typed.before.len().min(val.len())),
+                        selection: typed.typed.selection(),
                         hint: typed.hint.clone().unwrap_or_default(),
                         multiline: false,
                     });

@@ -8,8 +8,8 @@ Each host renders `Doc`, `Asks`, or `App` in one medium without duplicating comp
 |---|---|---|---|---|---|
 | Entry point | `Terminal::draw`, `hold`, `LiveRegion` | `surco_tui::run` | `page`, `description`, `chat` | `Page::new(title).draw` / `surco_web::mount` | `surco_desktop::run` |
 | `Posture` | `Terminal` | `Terminal` (`chrome: None`) | Static | `Web` (before first `Pulse`) | `Desktop` (before first `Pulse`) |
-| Keys | Parsed by `surco-tty` into `Stroke` | Parsed by `surco-tty` into `Stroke` | Static | Window `keydown` -> `Stroke` (bypassed while typing/composing in fields) | GPUI `KeyDownEvent` -> `Stroke` (`EntityInputHandler` owns field text/IME) |
-| Paste | Bracketed paste as `Asked::Paste` | Bracketed paste as `Input::Paste` | Static | Native field paste / `Input::Edit` | `Cmd/Ctrl+V` -> `Input::Paste` |
+| Keys | Parsed by `surco-tty` into `Stroke` | Parsed by `surco-tty` into `Stroke` | Static | Window `keydown` -> `Stroke` (bypassed while typing/composing in fields; `focusin` -> `Input::Focus`) | GPUI `KeyDownEvent` -> `Stroke` (`EntityInputHandler` + grapheme-safe `TextField`/`TextAreaState` editing, caret, click focus/blur) |
+| Paste | Bracketed paste as `Asked::Paste` | Bracketed paste as `Input::Paste` | Static | Native field paste / `Input::Edit` | `Cmd/Ctrl+V` -> `Input::Edit` (active field) or `Input::Paste` |
 | Pointer & Canvas | Off (native selection preserved) | Off (native selection preserved) | N/A | Root click/pointer/wheel/pinch; local port-drag rubber-band -> `CanvasInput::Connect` | GPUI click/drag/wheel; hit-tested boxes & ports; local rubber-band -> `CanvasInput::Connect` |
 | Navigation | N/A | In-app state | Links | History API (`pushState`/`replaceState`/`popstate`) <-> `Ask::Navigate`/`Input::Navigate` | In-app history stack (`Cmd+[`/`Cmd+]`) <-> `Ask::Navigate`/`Input::Navigate` |
 | `Input::Drop` | N/A | N/A | N/A | `dragover`/`drop` on `[data-part]` (`Dropped::Text`, `Dropped::File`) | `DesktopHost::deliver_drop` (`Dropped::Text`, `Dropped::File`, `Dropped::Path`) |
@@ -40,7 +40,8 @@ Each host renders `Doc`, `Asks`, or `App` in one medium without duplicating comp
 - `Page::new(title).draw(&doc)` produces a zero-network HTML5 document with a SHA-256 CSP script hash (`script-src 'sha256-...'`), automatic heading TOC when at least two headings are present, and inline SVG diagrams.
 - `surco_web::mount(app, performer, root)` runs any `App` on `wasm32-unknown-unknown`:
   - Patches the live DOM keyed by `data-part`, skipping unchanged `Element::Memo` subtrees in `O(1)` and moving siblings around any focused or composing element without detaching it.
-  - Preserves native browser Undo (`Cmd/Ctrl+Z`) and Safari IME carets by never rewriting `input.value` when unchanged or during active composition (`compositionstart`..`compositionend`).
+  - Preserves native browser Undo (`Cmd/Ctrl+Z`) and Safari IME carets by never rewriting `input.value` when unchanged or during active composition (`compositionstart`..`compositionend`), while keeping controlled `<select>` `.value` and `<input type="checkbox" role="switch">` `.checked` strictly synchronized and emitting `Input::Focus` on `focusin`.
+  - Renders `SelectStyle::Chips` as clickable `role="radiogroup"` / `role="radio"` chips, `SelectStyle::Dropdown` as native `<select>` (with disabled empty placeholder when unanswered), and `Toggle` as a token-styled switch track + thumb.
   - Virtualizes long `List`, `Stream`, and `Code` regions around their tracked scroll offset.
   - Records event-to-`requestAnimationFrame` timings in a 1,000-entry ring buffer on `window.__surcoFrameTimes`.
 - Behind the native `build` feature, `surco_web::build_bundle` runs `wasm-bindgen-cli-support` as a library (zero Node), writes `surco.css` and a strict-CSP `index.html`, reports gzipped size, and audits the `.wasm` import section.
@@ -50,5 +51,6 @@ Each host renders `Doc`, `Asks`, or `App` in one medium without duplicating comp
 
 - Isolated in its own sub-workspace (`crates/surco-desktop`, excluded from root `[workspace]`) so GPUI never enters the lockfile of terminal or web consumers.
 - Consumer crates configure `Window`, `WindowGeometry`, `Menu`, and `Tray` without importing any GPUI symbol.
-- Keeps persistent state under `PartId` (focus, scroll offsets, split divider ratios, fold open state, canvas pan/zoom and live port-drag rubber-band preview, field IME composing range) across frame redraws and asynchronous `News`.
+- Keeps persistent state under `PartId` (focus, scroll offsets, split divider ratios, fold open state, open dropdown menus, canvas pan/zoom and live port-drag rubber-band preview, field IME composing range) across frame redraws and asynchronous `News`.
+- Renders `SelectStyle::Chips` as clickable `RadioGroup`/`RadioButton` chip rows, `SelectStyle::Dropdown` as an openable `ComboBox`/`ListBox` menu, `Toggle` as a visual `Switch` track + thumb with optional hints, and `Element::Field` with visible caret, selection highlight, grapheme-safe editing (`Backspace`, `Delete`, `Left`, `Right`, `Home`, `End`, `Cmd/Ctrl+V`), IME preedit preservation, and outside-click blur.
 - Records the last 1,000 frame durations (`DesktopHost::frame_stats()`) and exposes `DesktopHost` directly to GPUI `TestAppContext` headless tests across macOS, Linux, and Windows.

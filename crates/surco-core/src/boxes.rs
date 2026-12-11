@@ -334,6 +334,16 @@ pub struct BoxCodeLine {
     pub under: Option<Box<Element>>,
 }
 
+/// Presentation style for [`Element::Select`] and [`crate::components::Select`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum SelectStyle {
+    /// Compact native dropdown/menu selector.
+    #[default]
+    Dropdown,
+    /// Inline horizontal row of clickable option chips (`role="radiogroup"`).
+    Chips,
+}
+
 /// Option entry inside [`Element::Select`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectOption {
@@ -547,6 +557,9 @@ pub enum Element {
         label: String,
         selected: String,
         options: Vec<SelectOption>,
+        style: SelectStyle,
+        hint: Option<String>,
+        placeholder: Option<String>,
     },
     Toggle {
         part: PartId,
@@ -888,10 +901,23 @@ impl Element {
                 label,
                 selected,
                 options,
+                style,
+                hint,
+                placeholder,
             } => {
+                let mut extras = String::new();
+                if *style != SelectStyle::Dropdown {
+                    let _ = write!(extras, ", style={style:?}");
+                }
+                if let Some(p) = placeholder {
+                    let _ = write!(extras, ", placeholder={p:?}");
+                }
+                if let Some(h) = hint {
+                    let _ = write!(extras, ", hint={h:?}");
+                }
                 let _ = writeln!(
                     out,
-                    "{pad}Select(part={:?}, label={label:?}, selected={selected:?}, options={})",
+                    "{pad}Select(part={:?}, label={label:?}, selected={selected:?}, options={}{extras})",
                     part.as_str(),
                     options.len()
                 );

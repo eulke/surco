@@ -2,8 +2,8 @@
 
 use surco_core::components::{
     Card, CardBadge, ChoiceList, ChoiceRow, Choices, Form, FormFoot, FormRow, FormStep, FormValue,
-    Prose, Select, StatusMark, Survey, SurveyList, SurveyRow, SurveyValue, TextArea, Toggle,
-    TypedAnswer, TypedRow, WordChoice,
+    Prose, Section, Select, SelectStyle, StatusMark, Survey, SurveyList, SurveyRow, SurveyValue,
+    TextArea, Toggle, TypedAnswer, TypedRow, WordChoice,
 };
 use surco_core::{Doc, Line, Mark, Selection, Tone};
 
@@ -46,6 +46,24 @@ pub fn stories() -> Vec<Story> {
             pieces: &["Form", "Survey"],
             exempt_facts: &[],
             kind: StoryKind::Document(form_survey_doc),
+        },
+        Story {
+            id: "asked/select-and-toggle",
+            title: "Select styles and Toggle hints",
+            family: Family::Asked,
+            source: "Select::new(...).style(SelectStyle::Chips), Select::new(...).unselected().placeholder(...), Toggle::new(...)",
+            pieces: &["Select", "Toggle"],
+            exempt_facts: &[],
+            kind: StoryKind::Document(select_toggle_doc),
+        },
+        Story {
+            id: "asked/interactive-form",
+            title: "Multi-control form with stable PartIds",
+            family: Family::Asked,
+            source: "Doc::with_named(...), Section::with_named(...), FormValue::{Select, Toggle}, TypedAnswer::focused",
+            pieces: &["Form", "Select", "Toggle", "TypedAnswer", "Section"],
+            exempt_facts: &[],
+            kind: StoryKind::Document(interactive_form_doc),
         },
     ]
 }
@@ -150,4 +168,108 @@ fn form_survey_doc() -> Doc {
         );
 
     Doc::new().with(form).with(survey)
+}
+
+fn select_toggle_doc() -> Doc {
+    Doc::new()
+        .with_named(
+            "channel",
+            Select::new(
+                "Channel",
+                [
+                    ("stable", "Stable"),
+                    ("beta", "Beta"),
+                    ("nightly", "Nightly"),
+                ],
+            )
+            .style(SelectStyle::Chips)
+            .selected("beta")
+            .hint("Choose the release cadence")
+            .part("picker"),
+        )
+        .with_named(
+            "region",
+            Select::new(
+                "Region",
+                [
+                    ("us-east", "US East"),
+                    ("eu-west", "EU West"),
+                    ("ap-south", "AP South"),
+                ],
+            )
+            .style(SelectStyle::Dropdown)
+            .unselected()
+            .placeholder("Choose a deployment region")
+            .hint("Required before publishing"),
+        )
+        .with_named(
+            "dry-run",
+            Toggle::new("Dry run", true)
+                .hint("preview changes without modifying remote state")
+                .part("switch"),
+        )
+        .with_named(
+            "verbose",
+            Toggle::new("Verbose diagnostics", false).hint("include full timing trace"),
+        )
+}
+
+fn interactive_form_doc() -> Doc {
+    let section = Section::new(Line::new().push(Tone::Strong, "Release configuration"))
+        .with_named(
+            "tag",
+            TypedAnswer::new(
+                Line::new().push(Tone::Strong, "Release tag"),
+                TypedRow::new("> ").before("v0.3.0"),
+            )
+            .placeholder("v0.0.0")
+            .hint("semantic version tag")
+            .focused(false)
+            .part("input"),
+        )
+        .with_named(
+            "summary",
+            TypedAnswer::new(
+                Line::new().push(Tone::Strong, "Release summary"),
+                TypedRow::new("> "),
+            )
+            .placeholder("short summary")
+            .focused(false)
+            .part("input"),
+        );
+
+    let form = Form::new()
+        .asked(Line::new().push(Tone::Strong, "Deployment controls"))
+        .row(FormRow::new(FormValue::Select(
+            Select::new(
+                "Track",
+                [
+                    ("stable", "Stable"),
+                    ("beta", "Beta"),
+                    ("nightly", "Nightly"),
+                ],
+            )
+            .style(SelectStyle::Chips)
+            .selected("stable")
+            .hint("distribution track"),
+        )))
+        .row(FormRow::new(FormValue::Select(
+            Select::new(
+                "Environment",
+                [
+                    ("dev", "Development"),
+                    ("staging", "Staging"),
+                    ("prod", "Production"),
+                ],
+            )
+            .unselected()
+            .placeholder("Select environment"),
+        )))
+        .row(FormRow::new(FormValue::Toggle(
+            Toggle::new("Confirm before deploy", true).hint("prompt on final step"),
+        )));
+
+    Doc::new()
+        .with_named("details", section)
+        .with_named("controls", form)
 }

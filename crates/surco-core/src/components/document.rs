@@ -182,6 +182,13 @@ impl Section {
         self
     }
 
+    /// Appends `piece` under an explicit stable [`crate::PartId`] scope segment.
+    #[must_use]
+    pub fn with_named<P: Piece + PartialEq>(mut self, id: impl Into<String>, piece: P) -> Self {
+        self.body = self.body.with_named(id, piece);
+        self
+    }
+
     #[must_use]
     pub fn with_doc(mut self, doc: Doc) -> Self {
         self.body.extend(doc);

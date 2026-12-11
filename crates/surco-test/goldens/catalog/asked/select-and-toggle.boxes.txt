@@ -1,0 +1,5 @@
+Stack(axis=Vertical, gap=Md, align=Stretch, wrap=false)
+  Select(part="channel/picker", label="Channel", selected="beta", options=3, style=Chips, hint="Choose the release cadence")
+  Select(part="region/select", label="Region", selected="", options=3, placeholder="Choose a deployment region", hint="Required before publishing")
+  Toggle(part="dry-run/switch", label="Dry run", checked=true)
+  Toggle(part="verbose/toggle", label="Verbose diagnostics", checked=false)

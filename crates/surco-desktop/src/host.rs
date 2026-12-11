@@ -21,13 +21,16 @@ use gpui::{
     canvas, div, point, prelude::*, px, quad, size, uniform_list,
 };
 use surco_core::boxes::{
-    Axis, Boxes, Element, GroupRole, PanelFrame, PlacedBox, PlacedDrawing, TreeBranch,
+    Axis, Boxes, Element, GroupRole, PanelFrame, PlacedBox, PlacedDrawing, SelectOption,
+    SelectStyle, TreeBranch,
 };
 use surco_core::canvas::CanvasInput;
-use surco_core::components::{OverlayBoxes, OverlayKind};
+use surco_core::components::{OverlayBoxes, OverlayKind, ScreenBoxes};
 use surco_core::glyphs::Glyphs;
 use surco_core::line::Line;
-use surco_core::prompt::Selection;
+use surco_core::prompt::{
+    Edit, Key, Mods, Selection, Stroke, TextAreaState, TextField, snap_grapheme,
+};
 use surco_core::{
     App, Ask, Chosen, Closing, Dropped, Input, Mailbox, Motion, NotifyAction, PartId, Performs,
     Posture, Route, Tick, Timestamp, Turns, View,
@@ -163,7 +166,12 @@ pub struct DesktopHost<A: App, P: Performs<A>> {
     pub active_field: Option<String>,
     pub field_values: HashMap<String, String>,
     pub field_selections: HashMap<String, Selection>,
+    field_multiline: HashMap<String, bool>,
     pub composing_range: Option<Range<usize>>,
+    /// Currently open `SelectStyle::Dropdown` menu keyed by `PartId`.
+    pub open_select: Option<String>,
+    open_select_index: usize,
+    rendered_selects: HashMap<String, Vec<SelectOption>>,
     /// In-app navigation history (`Ask::Navigate` + `Cmd+[`/`Cmd+]`).
     pub history: Vec<Route>,
     pub history_index: usize,
@@ -172,6 +180,7 @@ pub struct DesktopHost<A: App, P: Performs<A>> {
     /// Overlay focus restoration target.
     overlay_open: bool,
     overlay_return_part: Option<String>,
+    last_screen_focus: Option<PartId>,
     pub focused_part: Option<String>,
     /// Last painted part bounds for tests and accessibility probes.
     pub part_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
@@ -212,12 +221,17 @@ where
             active_field: None,
             field_values: HashMap::new(),
             field_selections: HashMap::new(),
+            field_multiline: HashMap::new(),
             composing_range: None,
+            open_select: None,
+            open_select_index: 0,
+            rendered_selects: HashMap::new(),
             history: vec![Route::replace("/")],
             history_index: 0,
             notification: None,
             overlay_open: false,
             overlay_return_part: None,
+            last_screen_focus: None,
             focused_part: None,
             part_bounds: Rc::default(),
             frame_times: Vec::with_capacity(64),
@@ -356,41 +370,268 @@ where
         }
     }
 
+    fn apply_field_edit(
+        &mut self,
+        field_id: &str,
+        value: String,
+        selection: Selection,
+        window: &mut GpuiWindow,
+        cx: &mut Context<Self>,
+    ) {
+        self.composing_range = None;
+        self.field_values.insert(field_id.to_string(), value.clone());
+        self.field_selections.insert(field_id.to_string(), selection);
+        self.dispatch(
+            Input::Edit {
+                field: PartId::new(field_id.to_string()),
+                value,
+                selection,
+            },
+            Some(window),
+            cx,
+        );
+    }
+
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut GpuiWindow, cx: &mut Context<Self>) {
+        // Handle open Dropdown menu keyboard navigation (Up/Down/Enter/Escape).
+        if let Some(open_id) = self.open_select.clone() {
+            if ev.keystroke.key == "escape" {
+                self.open_select = None;
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if let Some(opts) = self.rendered_selects.get(&open_id).cloned()
+                && !opts.is_empty()
+            {
+                match ev.keystroke.key.as_str() {
+                    "down" => {
+                        self.open_select_index = (self.open_select_index + 1) % opts.len();
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    "up" => {
+                        self.open_select_index =
+                            (self.open_select_index + opts.len() - 1) % opts.len();
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    "enter" => {
+                        let chosen = &opts[self.open_select_index.min(opts.len() - 1)];
+                        let val = chosen.value.clone();
+                        self.open_select = None;
+                        cx.stop_propagation();
+                        self.dispatch(
+                            Input::Select {
+                                field: PartId::new(open_id),
+                                value: val,
+                            },
+                            Some(window),
+                            cx,
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         // Handle Cmd+[ / Cmd+] desktop navigation history.
         if ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.control {
             if ev.keystroke.key == "[" {
+                cx.stop_propagation();
                 self.navigate_back(Some(window), cx);
                 return;
             }
             if ev.keystroke.key == "]" {
+                cx.stop_propagation();
                 self.navigate_forward(Some(window), cx);
                 return;
             }
-            if ev.keystroke.key.eq_ignore_ascii_case("v")
-                && let Some(item) = cx.read_from_clipboard()
-                && let Some(text) = item.text()
-            {
+        }
+
+        // Handle Paste (Cmd+V on macOS, Ctrl+V on Linux/Windows).
+        let primary_mod = (ev.keystroke.modifiers.platform && !ev.keystroke.modifiers.control)
+            || (ev.keystroke.modifiers.control && !ev.keystroke.modifiers.platform);
+        if primary_mod
+            && !ev.keystroke.modifiers.alt
+            && ev.keystroke.key.eq_ignore_ascii_case("v")
+            && let Some(item) = cx.read_from_clipboard()
+            && let Some(text) = item.text()
+        {
+            cx.stop_propagation();
+            if let Some(field_id) = self.active_field.clone() {
+                let is_multiline = self
+                    .field_multiline
+                    .get(&field_id)
+                    .copied()
+                    .unwrap_or(false);
+                let cur_val = self
+                    .field_values
+                    .get(&field_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let cur_sel = self
+                    .field_selections
+                    .get(&field_id)
+                    .copied()
+                    .unwrap_or_else(|| Selection::collapsed(cur_val.len()));
+                if is_multiline {
+                    let mut area = TextAreaState::default();
+                    area.set(&cur_val, cur_sel);
+                    area.paste(&text);
+                    let next_val = area.value().to_string();
+                    let next_sel = area.selection();
+                    self.apply_field_edit(&field_id, next_val, next_sel, window, cx);
+                } else {
+                    let mut tf = TextField::default();
+                    tf.set(&cur_val, cur_sel);
+                    tf.paste(&text);
+                    let next_val = tf.value().to_string();
+                    let next_sel = tf.selection();
+                    self.apply_field_edit(&field_id, next_val, next_sel, window, cx);
+                }
+            } else {
                 self.dispatch(Input::Paste(text), Some(window), cx);
+            }
+            return;
+        }
+
+        if let Some(field_id) = self.active_field.clone() {
+            // While an OS IME composition is active, let the input handler drive commits.
+            if self.composing_range.is_some() {
+                return;
+            }
+
+            // Select All (Cmd+A / Ctrl+A) inside active field.
+            if primary_mod
+                && !ev.keystroke.modifiers.alt
+                && !ev.keystroke.modifiers.shift
+                && ev.keystroke.key.eq_ignore_ascii_case("a")
+            {
+                cx.stop_propagation();
+                let cur_val = self
+                    .field_values
+                    .get(&field_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let len = cur_val.len();
+                self.apply_field_edit(
+                    &field_id,
+                    cur_val,
+                    Selection {
+                        anchor: 0,
+                        head: len,
+                    },
+                    window,
+                    cx,
+                );
+                return;
+            }
+
+            // Leave plain printable keys to GPUI's EntityInputHandler so OS IME and
+            // simulated text input deliver characters through `replace_text_in_range`.
+            if !ev.keystroke.modifiers.control
+                && !ev.keystroke.modifiers.platform
+                && !ev.keystroke.modifiers.alt
+                && ev.keystroke.key_char.is_some()
+                && !matches!(
+                    ev.keystroke.key.as_str(),
+                    "enter" | "escape" | "tab" | "backspace" | "delete"
+                )
+            {
+                return;
+            }
+
+            let Some(stroke) = map_keystroke(&ev.keystroke) else {
+                return;
+            };
+            let is_multiline = self
+                .field_multiline
+                .get(&field_id)
+                .copied()
+                .unwrap_or(false);
+
+            // Escape hatches forward directly to the application as `Input::Key`.
+            let escapes_field = matches!(
+                stroke,
+                Stroke::Decline | Stroke::Tab | Stroke::BackTab | Stroke::Interrupt
+            ) || (!is_multiline && stroke == Stroke::Enter)
+                || (is_multiline
+                    && matches!(
+                        stroke,
+                        Stroke::Chord(Mods { control: true, .. }, Key::Enter)
+                            | Stroke::Chord(Mods { command: true, .. }, Key::Enter)
+                    ));
+            if escapes_field {
+                cx.stop_propagation();
+                self.dispatch(Input::Key(stroke), Some(window), cx);
+                return;
+            }
+
+            // Grapheme-safe local editing for Backspace, Delete, Left, Right, Home, End, etc.
+            let is_field_edit_stroke = matches!(
+                stroke,
+                Stroke::Backspace
+                    | Stroke::Delete
+                    | Stroke::Left
+                    | Stroke::Right
+                    | Stroke::Home
+                    | Stroke::End
+            ) || (is_multiline
+                && matches!(stroke, Stroke::Enter | Stroke::Up | Stroke::Down))
+                || matches!(
+                    stroke,
+                    Stroke::Chord(
+                        _,
+                        Key::Left
+                            | Key::Right
+                            | Key::Home
+                            | Key::End
+                            | Key::Backspace
+                            | Key::Delete
+                    )
+                )
+                || (is_multiline
+                    && matches!(stroke, Stroke::Chord(_, Key::Up | Key::Down)));
+
+            if is_field_edit_stroke {
+                cx.stop_propagation();
+                let cur_val = self
+                    .field_values
+                    .get(&field_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let cur_sel = self
+                    .field_selections
+                    .get(&field_id)
+                    .copied()
+                    .unwrap_or_else(|| Selection::collapsed(cur_val.len()));
+                if is_multiline {
+                    let mut area = TextAreaState::default();
+                    area.set(&cur_val, cur_sel);
+                    if area.press(stroke) {
+                        let next_val = area.value().to_string();
+                        let next_sel = area.selection();
+                        self.apply_field_edit(&field_id, next_val, next_sel, window, cx);
+                    }
+                } else {
+                    let mut tf = TextField::default();
+                    tf.set(&cur_val, cur_sel);
+                    if matches!(tf.press(stroke), Edit::Editing) {
+                        let next_val = tf.value().to_string();
+                        let next_sel = tf.selection();
+                        self.apply_field_edit(&field_id, next_val, next_sel, window, cx);
+                    }
+                }
                 return;
             }
         }
 
-        // Leave plain printable keys to GPUI's EntityInputHandler when a field is active.
-        if self.active_field.is_some()
-            && !ev.keystroke.modifiers.control
-            && !ev.keystroke.modifiers.platform
-            && !ev.keystroke.modifiers.alt
-            && ev.keystroke.key_char.is_some()
-            && !matches!(
-                ev.keystroke.key.as_str(),
-                "enter" | "escape" | "tab" | "backspace" | "delete"
-            )
-        {
-            return;
-        }
-
         if let Some(stroke) = map_keystroke(&ev.keystroke) {
+            cx.stop_propagation();
             self.dispatch(Input::Key(stroke), Some(window), cx);
         }
     }
@@ -659,6 +900,10 @@ where
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, _, win, cx| {
+                                    cx.stop_propagation();
+                                    this.active_field = None;
+                                    this.composing_range = None;
+                                    this.open_select = None;
                                     this.dispatch(Input::Pick(click_part.clone()), Some(win), cx);
                                 }),
                             ),
@@ -862,6 +1107,10 @@ where
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.active_field = None;
+                                this.composing_range = None;
+                                this.open_select = None;
                                 let cur = this
                                     .fold_open
                                     .get(&toggle_key)
@@ -1027,6 +1276,10 @@ where
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, win, cx| {
+                            cx.stop_propagation();
+                            this.active_field = None;
+                            this.composing_range = None;
+                            this.open_select = None;
                             this.focused_part = Some(pid.clone());
                             this.dispatch(Input::Key(s), Some(win), cx);
                         }),
@@ -1054,6 +1307,10 @@ where
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, win, cx| {
+                            cx.stop_propagation();
+                            this.active_field = None;
+                            this.composing_range = None;
+                            this.open_select = None;
                             this.focused_part = Some(pid.as_str().to_string());
                             this.dispatch(Input::Pick(pid.clone()), Some(win), cx);
                         }),
@@ -1071,49 +1328,81 @@ where
                 value,
                 selection,
                 hint,
-                ..
+                multiline,
             } => {
                 let pid = part.as_str().to_string();
-                self.field_values.insert(pid.clone(), value.clone());
-                self.field_selections.insert(pid.clone(), *selection);
-                if self.active_field.is_none() {
-                    self.active_field = Some(pid.clone());
+                let is_active = self.active_field.as_deref() == Some(pid.as_str());
+                let is_composing_this = is_active && self.composing_range.is_some();
+                // IME composition invariant: never overwrite the live preedit buffer
+                // during render while composition is active on this field.
+                if !is_composing_this {
+                    let prev_same_value =
+                        self.field_values.get(&pid).map(String::as_str) == Some(value.as_str());
+                    let prev_sel = self.field_selections.get(&pid).copied();
+                    self.field_values.insert(pid.clone(), value.clone());
+                    let preserve_non_empty_sel = is_active
+                        && prev_same_value
+                        && selection.is_empty()
+                        && prev_sel
+                            .is_some_and(|ps| !ps.is_empty() && ps.head == selection.head);
+                    if !preserve_non_empty_sel {
+                        self.field_selections.insert(pid.clone(), *selection);
+                    }
                 }
-                let shown = if value.is_empty() {
-                    hint.clone()
-                } else {
-                    value.clone()
-                };
-                let text_col = if value.is_empty() {
-                    hsla(theme.tones.muted)
-                } else {
-                    hsla(theme.tones.strong)
-                };
+                let live_value = self
+                    .field_values
+                    .get(&pid)
+                    .cloned()
+                    .unwrap_or_else(|| value.clone());
+                let live_selection = self
+                    .field_selections
+                    .get(&pid)
+                    .copied()
+                    .unwrap_or(*selection);
+
+                let content_el = render_field_content(
+                    &live_value,
+                    live_selection,
+                    hint,
+                    *multiline,
+                    is_active,
+                    &theme,
+                );
                 let click_pid = pid.clone();
                 let mut field_box = div()
                     .id(SharedString::from(pid.clone()))
-                    .role(AkRole::TextInput)
+                    .role(if *multiline {
+                        AkRole::MultilineTextInput
+                    } else {
+                        AkRole::TextInput
+                    })
                     .aria_label(label.clone())
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
                     .p(px(6.0))
+                    .min_h(px(if *multiline { 72.0 } else { 42.0 }))
                     .bg(hsla(theme.page.panel))
                     .border_1()
-                    .border_color(hsla(
-                        if self.active_field.as_deref() == Some(pid.as_str()) {
-                            theme.page.focus
-                        } else {
-                            theme.page.rule
-                        },
-                    ))
+                    .border_color(hsla(if is_active {
+                        theme.page.focus
+                    } else {
+                        theme.page.rule
+                    }))
                     .rounded(px(4.0))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, win, cx| {
+                            cx.stop_propagation();
+                            this.open_select = None;
+                            this.composing_range = None;
                             this.active_field = Some(click_pid.clone());
                             this.focused_part = Some(click_pid.clone());
-                            cx.notify();
+                            this.dispatch(
+                                Input::Focus(PartId::new(click_pid.clone())),
+                                Some(win),
+                                cx,
+                            );
                         }),
                     )
                     .child(
@@ -1122,8 +1411,29 @@ where
                             .text_color(hsla(theme.tones.muted))
                             .child(label.clone()),
                     )
-                    .child(div().text_color(text_col).child(shown));
-                field_box = self.track_bounds(&pid, field_box);
+                    .child(content_el);
+                let map = Rc::clone(&self.part_bounds);
+                let key = pid.clone();
+                let focus_for_ime = self.focus.clone();
+                let entity_for_ime = cx.entity();
+                field_box = field_box.relative().child(
+                    canvas(
+                        move |bounds, _, _| {
+                            map.borrow_mut().insert(key.clone(), bounds);
+                        },
+                        move |bounds, _, window, cx| {
+                            if is_active {
+                                window.handle_input(
+                                    &focus_for_ime,
+                                    ElementInputHandler::new(bounds, entity_for_ime.clone()),
+                                    cx,
+                                );
+                            }
+                        },
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
                 field_box.into_any_element()
             }
             Element::Select {
@@ -1131,68 +1441,333 @@ where
                 label,
                 selected,
                 options,
+                style,
+                hint,
+                placeholder,
             } => {
-                let pid = part.clone();
                 let pid_str = part.as_str().to_string();
-                let opts = options.clone();
-                let cur = selected.clone();
-                let shown_label = options
-                    .iter()
-                    .find(|o| o.value == *selected)
-                    .map_or_else(|| selected.clone(), |o| o.label.clone());
-                let mut sel = div()
-                    .id(SharedString::from(pid_str.clone()))
-                    .role(AkRole::ComboBox)
-                    .aria_label(label.clone())
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(hsla(theme.page.rule))
-                    .bg(hsla(theme.page.panel))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, win, cx| {
-                            if !opts.is_empty() {
-                                let idx = opts.iter().position(|o| o.value == cur).unwrap_or(0);
-                                let next = &opts[(idx + 1) % opts.len()];
-                                this.dispatch(
-                                    Input::Select {
-                                        field: pid.clone(),
-                                        value: next.value.clone(),
-                                    },
-                                    Some(win),
-                                    cx,
-                                );
+                let has_selection =
+                    !selected.is_empty() && options.iter().any(|o| o.value == *selected);
+                let mut wrap = div().flex().flex_col().gap(px(4.0)).child(
+                    div()
+                        .text_size(px(role_px(&theme, TypeRole::Label)))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(hsla(theme.page.ink))
+                        .child(label.clone()),
+                );
+
+                match style {
+                    SelectStyle::Chips => {
+                        let is_focused = self.focused_part.as_deref() == Some(pid_str.as_str());
+                        let mut group = div()
+                            .id(SharedString::from(pid_str.clone()))
+                            .role(AkRole::RadioGroup)
+                            .aria_label(label.clone())
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .p(px(2.0))
+                            .rounded(px(6.0));
+                        if is_focused {
+                            group = group.border_1().border_color(hsla(theme.page.focus));
+                        }
+                        for (idx, opt) in options.iter().enumerate() {
+                            let is_sel = has_selection && opt.value == *selected;
+                            let chip_pid = format!("{pid_str}/opt-{idx}");
+                            let click_part = part.clone();
+                            let click_pid_str = pid_str.clone();
+                            let click_val = opt.value.clone();
+                            let mut chip = div()
+                                .id(SharedString::from(chip_pid.clone()))
+                                .role(AkRole::RadioButton)
+                                .aria_label(opt.label.clone())
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(999.0))
+                                .border_1()
+                                .border_color(hsla(if is_sel {
+                                    theme.page.focus
+                                } else {
+                                    theme.page.rule
+                                }))
+                                .bg(hsla(if is_sel {
+                                    theme.fills.selection
+                                } else {
+                                    theme.page.panel
+                                }))
+                                .text_color(hsla(if is_sel {
+                                    theme.tones.strong
+                                } else {
+                                    theme.page.ink
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, _, win, cx| {
+                                        cx.stop_propagation();
+                                        this.active_field = None;
+                                        this.composing_range = None;
+                                        this.open_select = None;
+                                        this.focused_part = Some(click_pid_str.clone());
+                                        this.dispatch(
+                                            Input::Select {
+                                                field: click_part.clone(),
+                                                value: click_val.clone(),
+                                            },
+                                            Some(win),
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .child(opt.label.clone());
+                            if is_sel {
+                                chip = chip.font_weight(FontWeight::SEMIBOLD);
                             }
-                        }),
-                    )
-                    .child(format!("{label}: {shown_label} ▾"));
-                sel = self.track_bounds(&pid_str, sel);
-                sel.into_any_element()
+                            chip = self.track_bounds(&chip_pid, chip);
+                            group = group.child(chip);
+                        }
+                        group = self.track_bounds(&pid_str, group);
+                        wrap = wrap.child(group);
+                        if !has_selection
+                            && let Some(p) = placeholder.as_deref().filter(|s| !s.is_empty())
+                        {
+                            wrap = wrap.child(
+                                div()
+                                    .text_size(px(role_px(&theme, TypeRole::Caption)))
+                                    .text_color(hsla(theme.tones.muted))
+                                    .child(p.to_string()),
+                            );
+                        }
+                    }
+                    SelectStyle::Dropdown => {
+                        let is_open = self.open_select.as_deref() == Some(pid_str.as_str());
+                        let is_focused = self.focused_part.as_deref() == Some(pid_str.as_str());
+                        let selected_idx = options
+                            .iter()
+                            .position(|o| has_selection && o.value == *selected)
+                            .unwrap_or(0);
+                        let shown_label = if has_selection {
+                            options
+                                .iter()
+                                .find(|o| o.value == *selected)
+                                .map_or_else(|| selected.clone(), |o| o.label.clone())
+                        } else {
+                            placeholder
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or("—")
+                                .to_string()
+                        };
+                        let chevron = if is_open { "▴" } else { "▾" };
+                        let toggle_pid = pid_str.clone();
+                        let mut trigger = div()
+                            .id(SharedString::from(pid_str.clone()))
+                            .role(AkRole::ComboBox)
+                            .aria_label(label.clone())
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(hsla(if is_open || is_focused {
+                                theme.page.focus
+                            } else {
+                                theme.page.rule
+                            }))
+                            .bg(hsla(theme.page.panel))
+                            .text_color(hsla(if has_selection {
+                                theme.page.ink
+                            } else {
+                                theme.tones.muted
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, win, cx| {
+                                    cx.stop_propagation();
+                                    this.active_field = None;
+                                    this.composing_range = None;
+                                    this.focused_part = Some(toggle_pid.clone());
+                                    if this.open_select.as_deref() == Some(toggle_pid.as_str()) {
+                                        this.open_select = None;
+                                    } else {
+                                        this.open_select = Some(toggle_pid.clone());
+                                        this.open_select_index = selected_idx;
+                                    }
+                                    this.dispatch(
+                                        Input::Focus(PartId::new(toggle_pid.clone())),
+                                        Some(win),
+                                        cx,
+                                    );
+                                }),
+                            )
+                            .child(shown_label)
+                            .child(
+                                div()
+                                    .text_color(hsla(theme.tones.muted))
+                                    .child(chevron),
+                            );
+                        trigger = self.track_bounds(&pid_str, trigger);
+                        wrap = wrap.child(trigger);
+
+                        if is_open {
+                            let mut menu = div()
+                                .id(SharedString::from(format!("{pid_str}/menu")))
+                                .role(AkRole::ListBox)
+                                .aria_label(format!("{label} options"))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .p(px(4.0))
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(hsla(theme.page.focus))
+                                .bg(hsla(theme.page.panel));
+                            for (idx, opt) in options.iter().enumerate() {
+                                let is_sel = has_selection && opt.value == *selected;
+                                let is_highlighted = idx == self.open_select_index;
+                                let opt_pid = format!("{pid_str}/opt-{idx}");
+                                let click_part = part.clone();
+                                let click_pid_str = pid_str.clone();
+                                let click_val = opt.value.clone();
+                                let mut row = div()
+                                    .id(SharedString::from(opt_pid.clone()))
+                                    .role(AkRole::ListBoxOption)
+                                    .aria_label(opt.label.clone())
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .rounded(px(3.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, win, cx| {
+                                            cx.stop_propagation();
+                                            this.active_field = None;
+                                            this.composing_range = None;
+                                            this.open_select = None;
+                                            this.focused_part = Some(click_pid_str.clone());
+                                            this.dispatch(
+                                                Input::Select {
+                                                    field: click_part.clone(),
+                                                    value: click_val.clone(),
+                                                },
+                                                Some(win),
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .child(opt.label.clone());
+                                if is_sel || is_highlighted {
+                                    row = row
+                                        .bg(hsla(theme.fills.selection))
+                                        .text_color(hsla(theme.tones.strong));
+                                }
+                                if is_sel {
+                                    row = row.font_weight(FontWeight::SEMIBOLD);
+                                }
+                                row = self.track_bounds(&opt_pid, row);
+                                menu = menu.child(row);
+                            }
+                            wrap = wrap.child(menu);
+                        }
+                    }
+                }
+
+                if let Some(h) = hint.as_deref().filter(|s| !s.is_empty()) {
+                    wrap = wrap.child(
+                        div()
+                            .text_size(px(role_px(&theme, TypeRole::Caption)))
+                            .text_color(hsla(theme.tones.muted))
+                            .child(h.to_string()),
+                    );
+                }
+                wrap.into_any_element()
             }
             Element::Toggle {
                 part,
                 label,
+                hint,
                 checked,
-                ..
             } => {
                 let pid = part.clone();
                 let pid_str = part.as_str().to_string();
                 let next_checked = !*checked;
-                let mark = if *checked { "●" } else { "○" };
+                let thumb = div()
+                    .w(px(14.0))
+                    .h(px(14.0))
+                    .rounded(px(999.0))
+                    .bg(hsla(if *checked {
+                        theme.fills.pill_ink
+                    } else {
+                        theme.tones.muted
+                    }));
+                let mut track = div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .w(px(36.0))
+                    .h(px(20.0))
+                    .p(px(2.0))
+                    .rounded(px(999.0))
+                    .border_1()
+                    .border_color(hsla(if *checked {
+                        theme.tones.done
+                    } else {
+                        theme.page.rule
+                    }))
+                    .bg(hsla(if *checked {
+                        theme.tones.done
+                    } else {
+                        theme.page.wash
+                    }));
+                track = if *checked {
+                    track.justify_end()
+                } else {
+                    track.justify_start()
+                };
+                track = track.child(thumb);
+
+                let mut text_col = div().flex().flex_col().gap(px(2.0)).child(
+                    div()
+                        .text_color(hsla(theme.page.ink))
+                        .child(label.clone()),
+                );
+                if let Some(h) = hint.as_deref().filter(|s| !s.is_empty()) {
+                    text_col = text_col.child(
+                        div()
+                            .text_size(px(role_px(&theme, TypeRole::Caption)))
+                            .text_color(hsla(theme.tones.muted))
+                            .child(h.to_string()),
+                    );
+                }
+
+                let is_focused = self.focused_part.as_deref() == Some(pid_str.as_str());
+                let click_pid_str = pid_str.clone();
                 let mut tog = div()
                     .id(SharedString::from(pid_str.clone()))
                     .role(AkRole::Switch)
                     .aria_label(label.clone())
-                    .px(px(8.0))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.0))
+                    .px(px(6.0))
                     .py(px(4.0))
-                    .rounded(px(4.0))
-                    .border_1()
-                    .border_color(hsla(theme.page.rule))
+                    .rounded(px(4.0));
+                if is_focused {
+                    tog = tog.border_1().border_color(hsla(theme.page.focus));
+                }
+                tog = tog
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _, win, cx| {
+                            cx.stop_propagation();
+                            this.active_field = None;
+                            this.composing_range = None;
+                            this.open_select = None;
+                            this.focused_part = Some(click_pid_str.clone());
                             this.dispatch(
                                 Input::Toggle {
                                     field: pid.clone(),
@@ -1203,7 +1778,8 @@ where
                             );
                         }),
                     )
-                    .child(format!("{mark} {label}"));
+                    .child(track)
+                    .child(text_col);
                 tog = self.track_bounds(&pid_str, tog);
                 tog.into_any_element()
             }
@@ -1221,7 +1797,11 @@ where
                     .rounded(px(4.0))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |_, _, _, cx| {
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.active_field = None;
+                            this.composing_range = None;
+                            this.open_select = None;
                             cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
                         }),
                     )
@@ -1235,12 +1815,16 @@ where
     fn track_bounds(&self, part: &str, el: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
         let map = Rc::clone(&self.part_bounds);
         let key = part.to_string();
-        el.child(canvas(
-            move |bounds, _, _| {
-                map.borrow_mut().insert(key.clone(), bounds);
-            },
-            |_, _, _, _| {},
-        ))
+        el.relative().child(
+            canvas(
+                move |bounds, _, _| {
+                    map.borrow_mut().insert(key.clone(), bounds);
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
     }
 
     fn render_canvas_widget(
@@ -1480,8 +2064,9 @@ where
     ) -> Option<String> {
         let field = self.active_field.as_ref()?;
         let text = self.field_values.get(field)?;
-        let start = utf16_to_utf8(text, range_utf16.start);
-        let end = utf16_to_utf8(text, range_utf16.end);
+        let a = utf16_to_utf8(text, range_utf16.start);
+        let b = utf16_to_utf8(text, range_utf16.end);
+        let (start, end) = (a.min(b), a.max(b));
         *adjusted_range = Some(utf8_to_utf16(text, start)..utf8_to_utf16(text, end));
         Some(text[start..end].to_string())
     }
@@ -1515,8 +2100,26 @@ where
         self.composing_range.clone()
     }
 
-    fn unmark_text(&mut self, _window: &mut GpuiWindow, _cx: &mut Context<Self>) {
-        self.composing_range = None;
+    fn unmark_text(&mut self, window: &mut GpuiWindow, cx: &mut Context<Self>) {
+        if self.composing_range.take().is_some()
+            && let Some(field) = self.active_field.clone()
+        {
+            let value = self.field_values.get(&field).cloned().unwrap_or_default();
+            let selection = self
+                .field_selections
+                .get(&field)
+                .copied()
+                .unwrap_or_else(|| Selection::collapsed(value.len()));
+            self.dispatch(
+                Input::Edit {
+                    field: PartId::new(field),
+                    value,
+                    selection,
+                },
+                Some(window),
+                cx,
+            );
+        }
     }
 
     fn replace_text_in_range(
@@ -1529,18 +2132,38 @@ where
         let Some(field) = self.active_field.clone() else {
             return;
         };
+        let is_multiline = self
+            .field_multiline
+            .get(&field)
+            .copied()
+            .unwrap_or(false);
         let mut text = self.field_values.get(&field).cloned().unwrap_or_default();
         let sel = self
             .field_selections
             .get(&field)
             .copied()
             .unwrap_or_else(|| Selection::collapsed(text.len()));
-        let (start, end) = match range_utf16 {
+        let (a, b) = match range_utf16 {
             Some(r) => (utf16_to_utf8(&text, r.start), utf16_to_utf8(&text, r.end)),
-            None => (sel.anchor.min(sel.head), sel.anchor.max(sel.head)),
+            None => match self.composing_range.take() {
+                Some(mark) => (
+                    utf16_to_utf8(&text, mark.start),
+                    utf16_to_utf8(&text, mark.end),
+                ),
+                None => (
+                    snap_grapheme(&text, sel.anchor.min(sel.head)),
+                    snap_grapheme(&text, sel.anchor.max(sel.head)),
+                ),
+            },
         };
-        text.replace_range(start..end, new_text);
-        let caret = start + new_text.len();
+        let (start, end) = (a.min(b), a.max(b));
+        let inserted = if is_multiline {
+            new_text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            new_text.replace("\r\n", "\n").replace(['\r', '\n'], " ")
+        };
+        text.replace_range(start..end, &inserted);
+        let caret = snap_grapheme(&text, start + inserted.len());
         self.composing_range = None;
         self.field_values.insert(field.clone(), text.clone());
         self.field_selections
@@ -1568,16 +2191,32 @@ where
             return;
         };
         let mut text = self.field_values.get(&field).cloned().unwrap_or_default();
-        let (start, end) = match range_utf16 {
+        let sel = self
+            .field_selections
+            .get(&field)
+            .copied()
+            .unwrap_or_else(|| Selection::collapsed(text.len()));
+        let (a, b) = match range_utf16 {
             Some(r) => (utf16_to_utf8(&text, r.start), utf16_to_utf8(&text, r.end)),
-            None => (text.len(), text.len()),
+            None => match &self.composing_range {
+                Some(mark) => (
+                    utf16_to_utf8(&text, mark.start),
+                    utf16_to_utf8(&text, mark.end),
+                ),
+                None => (
+                    snap_grapheme(&text, sel.anchor.min(sel.head)),
+                    snap_grapheme(&text, sel.anchor.max(sel.head)),
+                ),
+            },
         };
+        let (start, end) = (a.min(b), a.max(b));
         text.replace_range(start..end, new_text);
         let mark_start = utf8_to_utf16(&text, start);
         let mark_end = utf8_to_utf16(&text, start + new_text.len());
-        self.composing_range = Some(mark_start..mark_end);
-        let caret = new_selected_range_utf16
-            .map_or(start + new_text.len(), |r| utf16_to_utf8(&text, r.end));
+        self.composing_range = (!new_text.is_empty()).then_some(mark_start..mark_end);
+        let caret = new_selected_range_utf16.map_or(start + new_text.len(), |r| {
+            snap_grapheme(&text, start + utf16_to_utf8(new_text, r.end))
+        });
         self.field_values.insert(field.clone(), text);
         self.field_selections
             .insert(field, Selection::collapsed(caret));
@@ -1616,24 +2255,54 @@ where
         let screen_boxes = screen.boxes(&self.boxes_ctx);
         let theme = self.theme;
 
+        // Track rendered fields/selects and honor programmatic `Screen.focus` changes.
+        let (fields_map, selects_map) = collect_screen_controls(&screen_boxes);
+        self.field_multiline = fields_map;
+        self.rendered_selects = selects_map;
+        if screen_boxes.focus != self.last_screen_focus {
+            self.last_screen_focus = screen_boxes.focus.clone();
+            if let Some(target) = &screen_boxes.focus {
+                let pid = target.as_str().to_string();
+                self.focused_part = Some(pid.clone());
+                if self.field_multiline.contains_key(&pid) {
+                    self.active_field = Some(pid);
+                    self.composing_range = None;
+                } else {
+                    self.active_field = None;
+                    self.composing_range = None;
+                }
+            } else {
+                self.active_field = None;
+                self.composing_range = None;
+            }
+        }
+        if let Some(active) = &self.active_field
+            && !self.field_multiline.contains_key(active)
+        {
+            self.active_field = None;
+            self.composing_range = None;
+        }
+        if let Some(open) = &self.open_select
+            && !self.rendered_selects.contains_key(open)
+        {
+            self.open_select = None;
+        }
+
         // Track overlay open/close for strict focus restoration.
         if screen_boxes.overlay.is_some() && !self.overlay_open {
             self.overlay_open = true;
+            self.open_select = None;
+            self.active_field = None;
+            self.composing_range = None;
             self.overlay_return_part = self.focused_part.clone();
         } else if screen_boxes.overlay.is_none() && self.overlay_open {
             self.overlay_open = false;
             if let Some(saved) = self.overlay_return_part.take() {
+                if self.field_multiline.contains_key(&saved) {
+                    self.active_field = Some(saved.clone());
+                }
                 self.focused_part = Some(saved);
             }
-        }
-
-        // Register EntityInputHandler when a field is active.
-        if self.active_field.is_some() {
-            window.handle_input(
-                &self.focus,
-                ElementInputHandler::new(Bounds::default(), cx.entity()),
-                cx,
-            );
         }
 
         let mut header = div()
@@ -1712,6 +2381,17 @@ where
             .text_color(hsla(theme.page.ink))
             .text_size(px(BODY_PX))
             .track_focus(&self.focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    let cleared_field = this.active_field.take().is_some();
+                    let cleared_select = this.open_select.take().is_some();
+                    this.composing_range = None;
+                    if cleared_field || cleared_select {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_key_down(cx.listener(Self::on_key_down))
             .child(header)
             .child(workspace)
@@ -1748,6 +2428,255 @@ where
         self.record_frame(frame_start.elapsed());
         root
     }
+}
+
+fn collect_screen_controls(
+    screen: &ScreenBoxes,
+) -> (HashMap<String, bool>, HashMap<String, Vec<SelectOption>>) {
+    let mut fields = HashMap::new();
+    let mut selects = HashMap::new();
+    if let Some(el) = &screen.chrome {
+        collect_element_controls(el, &mut fields, &mut selects);
+    }
+    if let Some(el) = &screen.about {
+        collect_element_controls(el, &mut fields, &mut selects);
+    }
+    collect_element_controls(&screen.main, &mut fields, &mut selects);
+    if let Some(el) = &screen.side {
+        collect_element_controls(el, &mut fields, &mut selects);
+    }
+    if let Some(el) = &screen.meter {
+        collect_element_controls(el, &mut fields, &mut selects);
+    }
+    if let Some(el) = &screen.notice {
+        collect_element_controls(el, &mut fields, &mut selects);
+    }
+    if let Some(el) = &screen.legend {
+        collect_element_controls(el, &mut fields, &mut selects);
+    }
+    if let Some(el) = &screen.anywhere {
+        collect_element_controls(el, &mut fields, &mut selects);
+    }
+    if let Some(ov) = &screen.overlay {
+        collect_element_controls(&ov.body, &mut fields, &mut selects);
+        if let Some(leg) = &ov.legend {
+            collect_element_controls(leg, &mut fields, &mut selects);
+        }
+    }
+    (fields, selects)
+}
+
+fn collect_element_controls(
+    el: &Element,
+    fields: &mut HashMap<String, bool>,
+    selects: &mut HashMap<String, Vec<SelectOption>>,
+) {
+    match el {
+        Element::Field {
+            part, multiline, ..
+        } => {
+            fields.insert(part.as_str().to_string(), *multiline);
+        }
+        Element::Select {
+            part,
+            options,
+            style: SelectStyle::Dropdown,
+            ..
+        } => {
+            selects.insert(part.as_str().to_string(), options.clone());
+        }
+        Element::Stack { children, .. } | Element::Grid { children, .. } => {
+            for c in children {
+                collect_element_controls(c, fields, selects);
+            }
+        }
+        Element::Panel { child, .. }
+        | Element::Group { child, .. }
+        | Element::Scroll { child, .. } => collect_element_controls(child, fields, selects),
+        Element::Fold { body, .. } => collect_element_controls(body, fields, selects),
+        Element::List { items, .. } => {
+            for i in items {
+                collect_element_controls(i, fields, selects);
+            }
+        }
+        Element::Stream { rows, .. } => {
+            for r in rows {
+                collect_element_controls(r, fields, selects);
+            }
+        }
+        Element::Split {
+            primary, secondary, ..
+        } => {
+            collect_element_controls(primary, fields, selects);
+            collect_element_controls(secondary, fields, selects);
+        }
+        Element::Pick { content, .. } => collect_element_controls(content, fields, selects),
+        Element::Code { lines, .. } => {
+            for l in lines {
+                if let Some(under) = &l.under {
+                    collect_element_controls(under, fields, selects);
+                }
+            }
+        }
+        Element::Memo { child, .. } => collect_element_controls(child, fields, selects),
+        Element::Text { .. }
+        | Element::Table { .. }
+        | Element::Rule { .. }
+        | Element::Pill { .. }
+        | Element::Status { .. }
+        | Element::Bar { .. }
+        | Element::Spark { .. }
+        | Element::SummaryStrip { .. }
+        | Element::Chart { .. }
+        | Element::Tree { .. }
+        | Element::Drawing { .. }
+        | Element::Art { .. }
+        | Element::Button { .. }
+        | Element::Select { .. }
+        | Element::Toggle { .. }
+        | Element::Copy { .. }
+        | Element::Canvas { .. } => {}
+    }
+}
+
+fn caret_bar(theme: &Theme) -> AnyElement {
+    div()
+        .w(px(2.0))
+        .h(px(BODY_PX * 1.15))
+        .bg(hsla(theme.page.focus))
+        .into_any_element()
+}
+
+fn render_field_line(
+    line_str: &str,
+    sel_local: Option<(usize, usize)>,
+    caret_local: Option<usize>,
+    theme: &Theme,
+) -> AnyElement {
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .min_h(px(BODY_PX * 1.2));
+    if let Some((s0, s1)) = sel_local
+        && s1 > s0
+    {
+        let s0 = snap_grapheme(line_str, s0);
+        let s1 = snap_grapheme(line_str, s1);
+        if s0 > 0 {
+            row = row.child(
+                div()
+                    .text_color(hsla(theme.tones.strong))
+                    .child(line_str[..s0].to_string()),
+            );
+        }
+        if caret_local == Some(s0) {
+            row = row.child(caret_bar(theme));
+        }
+        row = row.child(
+            div()
+                .bg(hsla(theme.fills.selection))
+                .text_color(hsla(theme.tones.strong))
+                .child(line_str[s0..s1].to_string()),
+        );
+        if caret_local == Some(s1) {
+            row = row.child(caret_bar(theme));
+        }
+        if s1 < line_str.len() {
+            row = row.child(
+                div()
+                    .text_color(hsla(theme.tones.strong))
+                    .child(line_str[s1..].to_string()),
+            );
+        }
+        return row.into_any_element();
+    }
+
+    if let Some(pos) = caret_local {
+        let pos = snap_grapheme(line_str, pos);
+        if pos > 0 {
+            row = row.child(
+                div()
+                    .text_color(hsla(theme.tones.strong))
+                    .child(line_str[..pos].to_string()),
+            );
+        }
+        row = row.child(caret_bar(theme));
+        if pos < line_str.len() {
+            row = row.child(
+                div()
+                    .text_color(hsla(theme.tones.strong))
+                    .child(line_str[pos..].to_string()),
+            );
+        }
+    } else if !line_str.is_empty() {
+        row = row.child(
+            div()
+                .text_color(hsla(theme.tones.strong))
+                .child(line_str.to_string()),
+        );
+    }
+    row.into_any_element()
+}
+
+fn render_field_content(
+    value: &str,
+    selection: Selection,
+    hint: &str,
+    multiline: bool,
+    focused: bool,
+    theme: &Theme,
+) -> AnyElement {
+    if value.is_empty() {
+        let mut row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .min_h(px(BODY_PX * 1.2));
+        if focused {
+            row = row.child(caret_bar(theme));
+        }
+        if !hint.is_empty() {
+            row = row.child(
+                div()
+                    .text_color(hsla(theme.tones.muted))
+                    .child(hint.to_string()),
+            );
+        }
+        return row.into_any_element();
+    }
+
+    let (sel_start, sel_end) = selection.range();
+    let head = snap_grapheme(value, selection.head);
+
+    if !multiline {
+        let sel_local = (focused && sel_end > sel_start).then_some((sel_start, sel_end));
+        let caret_local = focused.then_some(head);
+        return render_field_line(value, sel_local, caret_local, theme);
+    }
+
+    let mut col = div().flex().flex_col().gap(px(2.0));
+    let mut byte_cursor = 0usize;
+    for line_str in value.split('\n') {
+        let line_start = byte_cursor;
+        let line_end = line_start + line_str.len();
+        byte_cursor = line_end + 1;
+        let sel_local = if focused && sel_end > sel_start && sel_end > line_start && sel_start < line_end {
+            Some((
+                sel_start.saturating_sub(line_start).min(line_str.len()),
+                sel_end.saturating_sub(line_start).min(line_str.len()),
+            ))
+        } else {
+            None
+        };
+        let caret_local = if focused && head >= line_start && head <= line_end {
+            Some(head - line_start)
+        } else {
+            None
+        };
+        col = col.child(render_field_line(line_str, sel_local, caret_local, theme));
+    }
+    col.into_any_element()
 }
 
 fn render_line(line: &Line, theme: &Theme, font_px: f32, bold: bool) -> AnyElement {
@@ -1966,13 +2895,13 @@ where
                             stats.max.as_micros(),
                         );
                     }
-                    let _ = cx.update(|cx| cx.quit());
+                    cx.update(|cx| cx.quit());
                 }
             }
             Err(err) => {
                 eprintln!("surco-desktop open_window failed: {err:#}");
                 if hold_ms.is_some() {
-                    let _ = cx.update(|cx| cx.quit());
+                    cx.update(|cx| cx.quit());
                 }
             }
         })
