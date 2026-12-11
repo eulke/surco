@@ -78,7 +78,7 @@ impl App for Counter {
 | Markdown & chat | `surco-markdown` | Files, PRs, chat | All + `wasm32` | `page`, budget-aware `description`, and fence/table-safe `chat` chunking. |
 | Static HTML / SVG | `surco-web` | Standalone pages | All + `wasm32` | `rem` scale, `:focus-visible`, `forced-colors`, `prefers-reduced-motion`, SHA-256 CSP script hash. |
 | Browser application | `surco-web` | `wasm32-unknown-unknown` | Chrome & Firefox (Linux), Safari (macOS) | Keyed DOM patcher with `O(1)` `Memo` skipping, windowed virtualization, Undo/IME preservation, zero Node build (`wasm-bindgen-cli-support`), `< 400 KiB` gzipped Studio module. |
-| Native desktop window | `surco-desktop` | macOS, Linux, Windows | macOS, Linux, Windows | GPUI window + AccessKit roles/labels, isolated sub-workspace so GPUI never leaks into terminal/web lockfiles. No trackpad pinch gesture (zoom uses Cmd/Ctrl+wheel); release builds on macOS/Windows compile shaders ahead (Xcode / `fxc.exe`), while dev builds default to `runtime-shaders`. |
+| Native desktop window | `surco-desktop` | macOS, Linux, Windows | macOS, Linux, Windows | GPUI window + AccessKit roles/labels, async `Mailbox` wake, zero-idle `App::pulse()`, dynamic title, display-clamped geometry, live appearance switching, graceful close, GPUI menu bar actions (native macOS menu bar), and live cross-platform `TrayHandle` (macOS/Windows native + pure-Rust Linux StatusNotifierItem); isolated sub-workspace so GPUI never leaks into terminal/web lockfiles. No trackpad pinch gesture (zoom uses Cmd/Ctrl+wheel); release builds on macOS/Windows compile shaders ahead (Xcode / `fxc.exe`), while dev builds default to `runtime-shaders`. |
 
 ## Studio & export
 

@@ -1,11 +1,13 @@
 //! Host-independent desktop window, menu, tray, and frame-timing types.
 //!
-//! Consumer crates configure a native window through [`Window`], [`Menu`], and
-//! [`Tray`] without ever naming GPUI types.
+//! Consumer crates configure a native window through [`Window`], [`Menu`],
+//! [`Tray`], and [`TrayHandle`] without ever naming GPUI types.
 
-use std::sync::Arc;
+use std::fmt;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_channel::{Receiver, Sender, bounded};
 use surco_core::{Mark, Route, Stroke};
 use surco_tokens::Theme;
 
@@ -114,6 +116,82 @@ impl Tray {
     }
 }
 
+struct TrayHandleInner {
+    current: Tray,
+    watchers: Vec<Sender<()>>,
+}
+
+/// Thread-safe handle for updating a desktop window's live system tray at runtime.
+///
+/// Cloneable and `Send + Sync` so background performers or worker threads can call
+/// [`TrayHandle::update`] at any time to refresh the native tray mark/icon,
+/// tooltip, and menu items without holding a reference to the UI thread.
+#[derive(Clone)]
+pub struct TrayHandle {
+    inner: Arc<Mutex<TrayHandleInner>>,
+}
+
+impl fmt::Debug for TrayHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TrayHandle")
+            .field("current", &self.current())
+            .finish()
+    }
+}
+
+impl TrayHandle {
+    /// Creates a new [`TrayHandle`] initialized with `initial`.
+    #[must_use]
+    pub fn new(initial: Tray) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(TrayHandleInner {
+                current: initial,
+                watchers: Vec::new(),
+            })),
+        }
+    }
+
+    /// Replaces the active [`Tray`] specification and immediately wakes any
+    /// attached desktop host so the native tray icon, tooltip, and menu update.
+    pub fn update(&self, tray: Tray) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.current == tray {
+            return;
+        }
+        guard.current = tray;
+        guard.watchers.retain(|tx| !tx.is_closed());
+        for tx in &guard.watchers {
+            let _ = tx.try_send(());
+        }
+    }
+
+    /// Returns a snapshot of the current [`Tray`] specification.
+    #[must_use]
+    pub fn current(&self) -> Tray {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .current
+            .clone()
+    }
+
+    /// Atomically snapshots the current [`Tray`] and registers a coalescing wake
+    /// channel under the same lock so no concurrent [`Self::update`] can be missed.
+    pub(crate) fn subscribe_with_current(&self) -> (Tray, Receiver<()>) {
+        let (tx, rx) = bounded(1);
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.watchers.retain(|w| !w.is_closed());
+        guard.watchers.push(tx);
+        (guard.current.clone(), rx)
+    }
+}
+
 /// Summary percentiles computed over the host's last 1,000 painted frames.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FrameStats {
@@ -153,6 +231,7 @@ pub struct Window {
     pub on_geometry: Option<Arc<dyn Fn(WindowGeometry) + Send + Sync>>,
     pub menus: Vec<Menu>,
     pub tray: Option<Tray>,
+    pub tray_handle: Option<TrayHandle>,
 }
 
 impl Window {
@@ -167,6 +246,7 @@ impl Window {
             on_geometry: None,
             menus: Vec::new(),
             tray: None,
+            tray_handle: None,
         }
     }
 
@@ -198,6 +278,25 @@ impl Window {
     #[must_use]
     pub fn tray(mut self, tray: Tray) -> Self {
         self.tray = Some(tray);
+        self.tray_handle = None;
         self
+    }
+
+    /// Attaches a live [`TrayHandle`] whose updates refresh the native system tray at runtime.
+    #[must_use]
+    pub fn tray_handle(mut self, handle: TrayHandle) -> Self {
+        self.tray = Some(handle.current());
+        self.tray_handle = Some(handle);
+        self
+    }
+
+    /// Resolves the active [`TrayHandle`], wrapping [`Window::tray`] when no handle was passed.
+    #[must_use]
+    pub fn effective_tray_handle(&self) -> Option<TrayHandle> {
+        if let Some(handle) = &self.tray_handle {
+            Some(handle.clone())
+        } else {
+            self.tray.clone().map(TrayHandle::new)
+        }
     }
 }

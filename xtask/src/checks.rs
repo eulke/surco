@@ -37,6 +37,7 @@ const SINGLE_OWNER_DEPS: &[(&str, &str)] = &[
     ("js-sys", "surco-web"),
     ("gpui", "surco-desktop"),
     ("gpui_platform", "surco-desktop"),
+    ("tray-icon", "surco-desktop"),
 ];
 
 const FORBIDDEN_PURE_IMPORTS: &[&str] = &[

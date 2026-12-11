@@ -21,10 +21,10 @@ pub fn hsla(Rgb(r, g, b): Rgb) -> Hsla {
     .into()
 }
 
-/// Resolves a [`Tone`] foreground color in `theme`.
+/// Resolves a [`Tone`] foreground [`Rgb`] color in `theme`.
 #[must_use]
-pub fn tone_color(theme: &Theme, tone: Tone) -> Hsla {
-    let rgb = match tone {
+pub const fn tone_rgb(theme: &Theme, tone: Tone) -> Rgb {
+    match tone {
         Tone::Plain | Tone::Command => theme.page.ink,
         Tone::Strong => theme.tones.strong,
         Tone::Muted => theme.tones.muted,
@@ -46,8 +46,13 @@ pub fn tone_color(theme: &Theme, tone: Tone) -> Hsla {
             Syntax::Attribute => theme.syntax.attribute,
             Syntax::Macro => theme.syntax.macro_name,
         },
-    };
-    hsla(rgb)
+    }
+}
+
+/// Resolves a [`Tone`] foreground color in `theme`.
+#[must_use]
+pub fn tone_color(theme: &Theme, tone: Tone) -> Hsla {
+    hsla(tone_rgb(theme, tone))
 }
 
 /// Resolves an optional [`Fill`] background color in `theme`.

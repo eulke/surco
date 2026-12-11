@@ -14,7 +14,7 @@ Each host renders `Doc`, `Asks`, or `App` in one medium without duplicating comp
 | Navigation | N/A | In-app state | Links | History API (`pushState`/`replaceState`/`popstate`) <-> `Ask::Navigate`/`Input::Navigate` | In-app history stack (`Cmd+[`/`Cmd+]`) <-> `Ask::Navigate`/`Input::Navigate` |
 | `Input::Drop` | N/A | N/A | N/A | `dragover`/`drop` on `[data-part]` (`Dropped::Text`, `Dropped::File`) | `DesktopHost::deliver_drop` (`Dropped::Text`, `Dropped::File`, `Dropped::Path`) |
 | `Ask::Notify` | N/A | N/A | N/A | Live `role="status"` banner invoking `NotifyAction::Pick \| Navigate` | Compact banner / tray action invoking `NotifyAction::Pick \| Navigate` |
-| Idle wait | Blocks on `surco-tty::Reader` | Blocks on channel (`0` wakeups on Unix when `pulse() == None`; 50 ms slices on Windows) | N/A | Browser event loop; visibility-aware pulse | OS window event loop |
+| Idle wait | Blocks on `surco-tty::Reader` | Blocks on channel (`0` wakeups on Unix when `pulse() == None`; 50 ms slices on Windows) | N/A | Browser event loop; visibility-aware pulse | OS window event loop; async `Mailbox` wake & zero-wakeup idle when `pulse() == None` |
 | Hyperlinks | OSC 8 (`Web`, `Mail`, `File` when enabled) | OSC 8 with per-frame target diffing | Markdown links | `<a>` for `Web`/`Mail`/`Within`; `file://` for `File` | Rendered spans + clipboard/open |
 | `Ask::Copy` | N/A | OSC 52 clipboard sequence | N/A | `navigator.clipboard.writeText` | Native OS clipboard (`ClipboardItem`) |
 | Overlays | N/A | Centered modal box / drawer / choice box | Static | `<dialog>.showModal()` (`Box`/`Confirmation`/`Drawer`), anchored `Popover`, focus restoration | Modal sheet / slide-in `Drawer` / anchored `Popover`, focus restoration |
@@ -50,7 +50,11 @@ Each host renders `Doc`, `Asks`, or `App` in one medium without duplicating comp
 ## Desktop window (`surco-desktop`)
 
 - Isolated in its own sub-workspace (`crates/surco-desktop`, excluded from root `[workspace]`) so GPUI never enters the lockfile of terminal or web consumers.
-- Consumer crates configure `Window`, `WindowGeometry`, `Menu`, and `Tray` without importing any GPUI symbol.
+- Consumer crates configure `Window`, `WindowGeometry`, `Menu`, `Tray`, and live `TrayHandle` without importing any GPUI symbol.
+- Honors the full `Window` and `App` lifecycle natively:
+  - Async `Mailbox` wake callback wired to a foreground GPUI task so background threads delivering `Input::News` immediately wake, drain, run asks, sync `Screen.title`, and repaint without waiting for user input.
+  - Timer-driven `App::pulse()` loop waking only at the requested interval and sleeping completely with zero wakeups while `pulse()` returns `None`.
+  - Native window title initialized from `Window.title` and updated live from `Screen.title`, display-clamped `WindowGeometry` placement plus deduplicated `Window.on_geometry` observation (flushed on close/quit), initial and live OS appearance switching (`Window.dark` / `Window.light`), graceful `Closing::WindowClosed` delivery, menu bar installation (`Window.menus` -> `Input::Key(stroke)`, surfaced in the native macOS menu bar via GPUI `set_menus`), and a cross-platform live system tray (`TrayHandle::update` refreshes icon/mark, tooltip, and menu items from any thread across macOS, Windows, and pure-Rust Linux StatusNotifierItem; activating a tray item focuses the window and dispatches `TrayAction::Stroke` or `TrayAction::Navigate`, degrading gracefully in headless sessions without a tray host).
 - Keeps persistent state under `PartId` (focus, scroll offsets, split divider ratios, fold open state, open dropdown menus, canvas pan/zoom and live port-drag rubber-band preview, field IME composing range) across frame redraws and asynchronous `News`.
 - Renders `SelectStyle::Chips` as clickable `RadioGroup`/`RadioButton` chip rows, `SelectStyle::Dropdown` as an openable `ComboBox`/`ListBox` menu, `Toggle` as a visual `Switch` track + thumb with optional hints, and `Element::Field` with visible caret, selection highlight, grapheme-safe editing (`Backspace`, `Delete`, `Left`, `Right`, `Home`, `End`, `Cmd/Ctrl+V`), IME preedit preservation, and outside-click blur.
 - Records the last 1,000 frame durations (`DesktopHost::frame_stats()`) and exposes `DesktopHost` directly to GPUI `TestAppContext` headless tests across macOS, Linux, and Windows.

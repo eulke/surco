@@ -1,24 +1,31 @@
 //! GPUI desktop host entity driving any [`surco_core::App`] over [`Turns`].
 //!
 //! Translates Surco's unitless [`Element`] box tree into GPUI elements with
-//! AccessKit roles and labels, manages `PartId`-keyed persistent state (scroll,
-//! folds, split divider ratios, canvas pan/zoom/port-drag, field IME composing
-//! range, overlay focus restoration), tracks in-app navigation history
-//! (`Cmd+[` / `Cmd+]`), and records the last 1,000 frame durations.
+//! AccessKit roles and labels, wires async [`Mailbox`] wakes, zero-idle
+//! [`App::pulse`] timers, dynamic window titles, display-clamped geometry and
+//! bounds observation, live OS dark/light appearance switching, graceful
+//! `Closing::WindowClosed` shutdown, native menu bar actions, and live
+//! cross-platform [`TrayHandle`] updates, manages `PartId`-keyed persistent
+//! state (scroll, folds, split divider ratios, canvas pan/zoom/port-drag, field
+//! IME composing range, overlay focus restoration), tracks in-app navigation
+//! history (`Cmd+[` / `Cmd+]`), and records the last 1,000 frame durations.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use accesskit::Role as AkRole;
+use async_channel::{Sender, bounded, unbounded};
 use gpui::{
-    AnyElement, App as GpuiApp, BorderStyle, Bounds, ClipboardItem, ContentMask, Context,
-    ElementInputHandler, EntityInputHandler, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, ScrollEvent,
-    SharedString, TextRun, UTF16Selection, Window as GpuiWindow, WindowBounds, WindowOptions,
-    canvas, div, point, prelude::*, px, quad, size, uniform_list,
+    AnyElement, AnyWindowHandle, App as GpuiApp, BorderStyle, Bounds, ClipboardItem, ContentMask,
+    Context, ElementInputHandler, EntityInputHandler, FocusHandle, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render,
+    ScrollEvent, SharedString, Subscription, Task, TextRun, TitlebarOptions, UTF16Selection,
+    Window as GpuiWindow, WindowAppearance, WindowBounds, WindowHandle, WindowOptions, canvas, div,
+    point, prelude::*, px, quad, size, uniform_list,
 };
 use surco_core::boxes::{
     Axis, Boxes, Element, GroupRole, PanelFrame, PlacedBox, PlacedDrawing, SelectOption,
@@ -41,11 +48,179 @@ use crate::paint::{
     BODY_PX, fill_color, hsla, map_keystroke, role_px, space_px, tone_color, utf8_to_utf16,
     utf16_to_utf8,
 };
-use crate::window::{FrameStats, TrayAction, Window};
+use crate::tray::NativeTray;
+use crate::window::{FrameStats, Menu, Tray, TrayAction, TrayHandle, Window, WindowGeometry};
 
 const FRAME_RING_CAP: usize = 1000;
 const CANVAS_SCALE: f32 = 9.0;
 const MAX_VIRTUAL_ROWS: usize = 120;
+
+/// Private GPUI action carrying a Surco [`Stroke`] from native OS menu bars.
+#[derive(Clone, PartialEq, Eq)]
+struct MenuStrokeAction {
+    stroke: Stroke,
+}
+
+impl gpui::Action for MenuStrokeAction {
+    fn boxed_clone(&self) -> Box<dyn gpui::Action> {
+        Box::new(self.clone())
+    }
+
+    fn partial_eq(&self, action: &dyn gpui::Action) -> bool {
+        action
+            .as_any()
+            .downcast_ref::<Self>()
+            .is_some_and(|other| other == self)
+    }
+
+    fn name(&self) -> &'static str {
+        "surco_desktop::MenuStroke"
+    }
+
+    fn name_for_type() -> &'static str {
+        "surco_desktop::MenuStroke"
+    }
+
+    fn build(_value: gpui::private::serde_json::Value) -> gpui::Result<Box<dyn gpui::Action>> {
+        Err(gpui::private::anyhow::anyhow!(
+            "surco_desktop::MenuStroke is constructed programmatically from Window::menus"
+        ))
+    }
+}
+
+fn theme_for_appearance(appearance: WindowAppearance, dark: Theme, light: Theme) -> Theme {
+    match appearance {
+        WindowAppearance::Dark | WindowAppearance::VibrantDark => dark,
+        WindowAppearance::Light | WindowAppearance::VibrantLight => light,
+    }
+}
+
+/// Computes initial window bounds from `geom` and available display bounds.
+///
+/// Honors explicit `(x, y)` coordinates when both are present (clamping onto an
+/// available display so off-screen coordinates never open an unreachable window)
+/// and centers on the primary display otherwise.
+#[must_use]
+pub(crate) fn compute_initial_bounds(
+    geom: WindowGeometry,
+    displays: &[Bounds<Pixels>],
+    primary: Option<Bounds<Pixels>>,
+) -> Bounds<Pixels> {
+    let defaults = WindowGeometry::default();
+    let width = if geom.width.is_finite() && geom.width > 0.0 {
+        geom.width
+    } else {
+        defaults.width
+    };
+    let height = if geom.height.is_finite() && geom.height > 0.0 {
+        geom.height
+    } else {
+        defaults.height
+    };
+
+    if let (Some(req_x), Some(req_y)) = (geom.x, geom.y)
+        && req_x.is_finite()
+        && req_y.is_finite()
+    {
+        let req_right = req_x + width;
+        let req_bottom = req_y + height;
+
+        let overlap_area = |d: Bounds<Pixels>| {
+            let dx0 = f32::from(d.origin.x);
+            let dy0 = f32::from(d.origin.y);
+            let dx1 = dx0 + f32::from(d.size.width);
+            let dy1 = dy0 + f32::from(d.size.height);
+            let ox = (req_right.min(dx1) - req_x.max(dx0)).max(0.0);
+            let oy = (req_bottom.min(dy1) - req_y.max(dy0)).max(0.0);
+            ox * oy
+        };
+
+        let target = displays
+            .iter()
+            .copied()
+            .max_by(|a, b| overlap_area(*a).total_cmp(&overlap_area(*b)))
+            .filter(|d| overlap_area(*d) > 0.0)
+            .or(primary)
+            .or_else(|| displays.first().copied());
+
+        if let Some(d) = target {
+            let dx0 = f32::from(d.origin.x);
+            let dy0 = f32::from(d.origin.y);
+            let dw = f32::from(d.size.width).max(1.0);
+            let dh = f32::from(d.size.height).max(1.0);
+            let clamped_w = width.min(dw);
+            let clamped_h = height.min(dh);
+            let max_x = (dx0 + dw - clamped_w).max(dx0);
+            let max_y = (dy0 + dh - clamped_h).max(dy0);
+            let clamped_x = req_x.clamp(dx0, max_x);
+            let clamped_y = req_y.clamp(dy0, max_y);
+            return Bounds::new(
+                point(px(clamped_x), px(clamped_y)),
+                size(px(clamped_w), px(clamped_h)),
+            );
+        }
+
+        return Bounds::new(point(px(req_x), px(req_y)), size(px(width), px(height)));
+    }
+
+    if let Some(d) = primary.or_else(|| displays.first().copied()) {
+        let dx0 = f32::from(d.origin.x);
+        let dy0 = f32::from(d.origin.y);
+        let dw = f32::from(d.size.width).max(1.0);
+        let dh = f32::from(d.size.height).max(1.0);
+        let clamped_w = width.min(dw);
+        let clamped_h = height.min(dh);
+        let cx = dx0 + ((dw - clamped_w) * 0.5).max(0.0);
+        let cy = dy0 + ((dh - clamped_h) * 0.5).max(0.0);
+        Bounds::new(point(px(cx), px(cy)), size(px(clamped_w), px(clamped_h)))
+    } else {
+        Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(height)))
+    }
+}
+
+/// Installs Surco [`Menu`] definitions into GPUI's native menu bar.
+pub(crate) fn install_menus(title: &str, menus: &[Menu], cx: &GpuiApp) {
+    if menus.is_empty() {
+        return;
+    }
+    let mut gpui_menus = Vec::with_capacity(menus.len() + 1);
+    if cfg!(target_os = "macos")
+        && !title.is_empty()
+        && menus.first().is_none_or(|m| m.title != title)
+    {
+        gpui_menus.push(
+            gpui::Menu::new(title.to_string()).items([gpui::MenuItem::os_submenu(
+                "Services",
+                gpui::SystemMenuType::Services,
+            )]),
+        );
+    }
+    for menu in menus {
+        let items = menu
+            .items
+            .iter()
+            .map(|item| {
+                gpui::MenuItem::action(
+                    item.label.clone(),
+                    MenuStrokeAction {
+                        stroke: item.stroke,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        gpui_menus.push(gpui::Menu::new(menu.title.clone()).items(items));
+    }
+    cx.set_menus(gpui_menus);
+}
+
+fn current_wall_timestamp() -> Timestamp {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .map(Timestamp::from_millis)
+        .unwrap_or_default()
+}
 
 /// Canvas viewport + live local port-drag state kept under a `PartId`.
 #[derive(Debug, Clone)]
@@ -187,6 +362,32 @@ pub struct DesktopHost<A: App, P: Performs<A>> {
     /// Last 1,000 frame durations.
     pub frame_times: Vec<Duration>,
     pub first_paint: Rc<Cell<Option<Duration>>>,
+    /// Fallback window title from [`Window::title`] when `Screen.title` is empty.
+    base_title: String,
+    last_window_title: String,
+    /// Optional geometry observer callback from [`Window::on_geometry`].
+    on_geometry: Option<Arc<dyn Fn(WindowGeometry) + Send + Sync>>,
+    last_reported_geometry: Option<WindowGeometry>,
+    /// Guards idempotent `Closing::WindowClosed` delivery.
+    closed: bool,
+    window_handle: Option<AnyWindowHandle>,
+    /// Coalescing wake trigger for the `App::pulse()` timer task.
+    pulse_wake_tx: Sender<()>,
+    last_pulse_interval: Option<Duration>,
+    /// Coalescing wake trigger notifying the live native tray of dark/light theme changes.
+    tray_theme_tx: Option<Sender<()>>,
+    /// Live tray handle and latest synced tray snapshot.
+    pub tray_handle: Option<TrayHandle>,
+    pub last_tray: Option<Tray>,
+    /// Live native OS tray icon owned synchronously on the main thread.
+    native_tray: Option<NativeTray>,
+    /// Foreground async tasks (mailbox wake, pulse timer) dropped with the host.
+    _tasks: Vec<Task<()>>,
+    /// Dedicated foreground task observing [`TrayHandle`] when no native tray owns updates.
+    tray_watch_task: Option<Task<()>>,
+    /// Dedicated foreground task bridging [`NativeTray`] updates and menu clicks.
+    native_tray_task: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl<A, P> DesktopHost<A, P>
@@ -195,16 +396,89 @@ where
     P: Performs<A> + 'static,
 {
     /// Creates a new [`DesktopHost`], immediately emitting `Input::Posture(Posture::Desktop)`
-    /// followed by the initial `Input::Pulse`.
+    /// followed by the initial `Input::Pulse`, and starts background wake loops for
+    /// [`Mailbox`] news delivery and [`App::pulse`] ticks.
     pub fn new(app: A, performer: P, dark: Theme, light: Theme, cx: &mut Context<Self>) -> Self {
-        let mailbox = Mailbox::new(None);
+        let (news_wake_tx, news_wake_rx) = bounded::<()>(1);
+        let (pulse_wake_tx, pulse_wake_rx) = bounded::<()>(1);
+        let mailbox = Mailbox::new(Some(Arc::new(move || {
+            let _ = news_wake_tx.try_send(());
+        })));
         let mut turns = Turns::new(app, performer, mailbox);
         let started_at = Instant::now();
         let first_tick = Tick {
             elapsed: Duration::ZERO,
-            now: Timestamp::from_millis(0),
+            now: current_wall_timestamp(),
         };
-        let startup_asks = turns.start(Posture::Desktop, first_tick);
+        let mut startup_asks = turns.start(Posture::Desktop, first_tick);
+        startup_asks.extend(turns.drain_news());
+        let initial_pulse = if turns.leaving().is_some() {
+            None
+        } else {
+            turns.pulse()
+        };
+
+        let news_task = cx.spawn(async move |this, cx| {
+            while news_wake_rx.recv().await.is_ok() {
+                let updated = this.update(cx, |host, cx| {
+                    host.drain_pending_news(None, cx);
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        });
+
+        let pulse_task = cx.spawn(async move |this, cx| {
+            loop {
+                let interval = this.read_with(cx, |host, _| {
+                    if host.turns.leaving().is_some() {
+                        None
+                    } else {
+                        host.turns.pulse()
+                    }
+                });
+                let Ok(interval) = interval else {
+                    break;
+                };
+                let Some(dur) = interval else {
+                    if pulse_wake_rx.recv().await.is_err() {
+                        break;
+                    }
+                    continue;
+                };
+                let wait_dur = dur.max(Duration::from_millis(1));
+                let timer = cx.background_executor().timer(wait_dur);
+                let wake = pulse_wake_rx.recv();
+                enum PulseWait {
+                    Reconfigure(bool),
+                    Tick,
+                }
+                let wait = futures_lite::future::or(
+                    async move { PulseWait::Reconfigure(wake.await.is_ok()) },
+                    async move {
+                        timer.await;
+                        PulseWait::Tick
+                    },
+                )
+                .await;
+                match wait {
+                    PulseWait::Reconfigure(true) => continue,
+                    PulseWait::Reconfigure(false) => break,
+                    PulseWait::Tick => {
+                        let updated = this.update(cx, |host, cx| {
+                            if host.turns.leaving().is_none() && host.turns.pulse().is_some() {
+                                let tick = host.current_tick();
+                                host.dispatch(Input::Pulse(tick), None, cx);
+                            }
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
 
         let mut host = Self {
             turns,
@@ -236,11 +510,303 @@ where
             part_bounds: Rc::default(),
             frame_times: Vec::with_capacity(64),
             first_paint: Rc::default(),
+            base_title: String::new(),
+            last_window_title: String::new(),
+            on_geometry: None,
+            last_reported_geometry: None,
+            closed: false,
+            window_handle: None,
+            pulse_wake_tx,
+            last_pulse_interval: initial_pulse,
+            tray_theme_tx: None,
+            tray_handle: None,
+            last_tray: None,
+            native_tray: None,
+            _tasks: vec![news_task, pulse_task],
+            tray_watch_task: None,
+            native_tray_task: None,
+            _subscriptions: Vec::new(),
         };
         for ask in startup_asks {
             host.handle_ask(ask, None, cx);
         }
+        host.sync_pulse();
         host
+    }
+
+    /// Returns the most recently synchronized native window title.
+    #[must_use]
+    pub fn window_title(&self) -> &str {
+        &self.last_window_title
+    }
+
+    /// Wires a [`Window`] configuration onto an open GPUI window: title sync,
+    /// initial & live OS appearance switching, geometry observation, graceful
+    /// close (`Closing::WindowClosed`), native menu bar installation, and live
+    /// [`TrayHandle`] observation.
+    pub fn configure_window(
+        &mut self,
+        config: &Window,
+        window: &mut GpuiWindow,
+        cx: &mut Context<Self>,
+    ) {
+        self.base_title = config.title.clone();
+        self.dark = config.dark;
+        self.light = config.light;
+        self.on_geometry = config.on_geometry.clone();
+        self.window_handle = Some(window.window_handle());
+        self.theme = theme_for_appearance(window.appearance(), self.dark, self.light);
+
+        install_menus(&config.title, &config.menus, cx);
+
+        let appearance_sub = cx.observe_window_appearance(window, |host, window, cx| {
+            host.sync_appearance(window.appearance(), cx);
+        });
+        let bounds_sub = cx.observe_window_bounds(window, |host, window, _cx| {
+            host.report_geometry(window);
+        });
+        self._subscriptions.push(appearance_sub);
+        self._subscriptions.push(bounds_sub);
+
+        let entity = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            let _ = entity.update(cx, |host, cx| {
+                host.handle_window_close(window, cx);
+            });
+            true
+        });
+
+        let view = self.current_view(window);
+        let screen = self.turns.view(&view);
+        self.sync_window_title(screen.title.as_deref(), window);
+
+        if let Some(handle) = config.effective_tray_handle() {
+            self.attach_tray_handle(handle, cx);
+        }
+    }
+
+    /// Registers a global menu-action fallback on `cx` that routes menu stroke actions
+    /// to the window in `window_slot` when no window element handled the action.
+    pub fn register_global_menu_action(
+        window_slot: Rc<Cell<Option<WindowHandle<Self>>>>,
+        cx: &mut GpuiApp,
+    ) {
+        cx.on_action(move |action: &MenuStrokeAction, cx: &mut GpuiApp| {
+            if let Some(wh) = window_slot.get() {
+                let stroke = action.stroke;
+                let _ = wh.update(cx, |host, window, cx| {
+                    host.dispatch(Input::Key(stroke), Some(window), cx);
+                });
+            }
+        });
+    }
+
+    /// Observes a live [`TrayHandle`] so [`Self::last_tray`] reflects background updates
+    /// without forcing redundant UI repaints.
+    pub fn attach_tray_handle(&mut self, handle: TrayHandle, cx: &mut Context<Self>) {
+        let (initial, rx) = handle.subscribe_with_current();
+        self.last_tray = Some(initial);
+        self.tray_handle = Some(handle.clone());
+        let task = cx.spawn(async move |this, cx| {
+            while rx.recv().await.is_ok() {
+                let next = handle.current();
+                let updated = this.update(cx, |host, _| {
+                    host.last_tray = Some(next);
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        });
+        self.tray_watch_task = Some(task);
+    }
+
+    fn start_native_tray(
+        &mut self,
+        handle: TrayHandle,
+        window_handle: WindowHandle<Self>,
+        cx: &mut Context<Self>,
+    ) {
+        // Tear down any previous native tray synchronously before registering a new global
+        // MenuEvent handler so the old tray's Drop cannot clear the new handler.
+        self.native_tray_task = None;
+        self.native_tray = None;
+        self.tray_theme_tx = None;
+
+        let (initial, update_rx) = handle.subscribe_with_current();
+        self.last_tray = Some(initial.clone());
+        self.tray_handle = Some(handle.clone());
+
+        let (menu_id_tx, menu_id_rx) = unbounded::<String>();
+        let (theme_tx, theme_rx) = bounded::<()>(1);
+        let Some(native) = NativeTray::try_new(
+            &initial,
+            &self.theme,
+            Arc::new(move |id| {
+                let _ = menu_id_tx.try_send(id);
+            }),
+        ) else {
+            return;
+        };
+
+        // Native tray task now owns `last_tray` syncing, so stop any duplicate passive watcher.
+        self.tray_watch_task = None;
+        self.native_tray = Some(native);
+        self.tray_theme_tx = Some(theme_tx);
+
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                enum TrayWake {
+                    Update(bool),
+                    Theme(bool),
+                    MenuClick(Option<String>),
+                }
+                let wake = futures_lite::future::race(
+                    futures_lite::future::race(
+                        async { TrayWake::Update(update_rx.recv().await.is_ok()) },
+                        async { TrayWake::Theme(theme_rx.recv().await.is_ok()) },
+                    ),
+                    async { TrayWake::MenuClick(menu_id_rx.recv().await.ok()) },
+                )
+                .await;
+                match wake {
+                    TrayWake::Update(true) | TrayWake::Theme(true) => {
+                        let next = handle.current();
+                        let updated = this.update(cx, |host, _| {
+                            let theme = host.theme;
+                            if let Some(native) = host.native_tray.as_mut() {
+                                native.apply(&next, &theme);
+                            }
+                            host.last_tray = Some(next);
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
+                    TrayWake::Update(false) | TrayWake::Theme(false) => break,
+                    TrayWake::MenuClick(Some(raw_id)) => {
+                        let action = this
+                            .read_with(cx, |host, _| {
+                                host.native_tray
+                                    .as_ref()
+                                    .and_then(|native| native.resolve_action(&raw_id))
+                            })
+                            .ok()
+                            .flatten();
+                        if let Some(action) = action {
+                            let _ = window_handle.update(cx, |host, window, cx| {
+                                cx.activate(true);
+                                window.activate_window();
+                                host.trigger_tray(action, Some(window), cx);
+                            });
+                        }
+                    }
+                    TrayWake::MenuClick(None) => break,
+                }
+            }
+        });
+        self.native_tray_task = Some(task);
+    }
+
+    fn current_tick(&self) -> Tick {
+        Tick {
+            elapsed: self.started_at.elapsed(),
+            now: current_wall_timestamp(),
+        }
+    }
+
+    fn sync_pulse(&mut self) {
+        let next = if self.turns.leaving().is_some() {
+            None
+        } else {
+            self.turns.pulse()
+        };
+        if next != self.last_pulse_interval {
+            self.last_pulse_interval = next;
+            let _ = self.pulse_wake_tx.try_send(());
+        }
+    }
+
+    /// Synchronizes the host theme to an OS [`WindowAppearance`] change.
+    pub fn sync_appearance(&mut self, appearance: WindowAppearance, cx: &mut Context<Self>) {
+        let next = theme_for_appearance(appearance, self.dark, self.light);
+        if next != self.theme {
+            self.theme = next;
+            if let Some(tx) = &self.tray_theme_tx {
+                let _ = tx.try_send(());
+            }
+            cx.notify();
+        }
+    }
+
+    fn sync_window_title(&mut self, screen_title: Option<&str>, window: &mut GpuiWindow) {
+        let next = screen_title
+            .filter(|t| !t.is_empty())
+            .unwrap_or(self.base_title.as_str());
+        if !next.is_empty() && next != self.last_window_title {
+            self.last_window_title = next.to_string();
+            window.set_window_title(next);
+        }
+    }
+
+    fn report_geometry(&mut self, window: &GpuiWindow) {
+        let b = window.window_bounds().get_bounds();
+        let width = f32::from(b.size.width);
+        let height = f32::from(b.size.height);
+        let x = f32::from(b.origin.x);
+        let y = f32::from(b.origin.y);
+        // Ignore degenerate minimized bounds (e.g. Windows reporting 0x0 on minimize).
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let next = WindowGeometry {
+            x: x.is_finite().then_some(x),
+            y: y.is_finite().then_some(y),
+            width,
+            height,
+        };
+        if self.last_reported_geometry != Some(next) {
+            self.last_reported_geometry = Some(next);
+            if let Some(cb) = &self.on_geometry {
+                cb(next);
+            }
+        }
+    }
+
+    fn teardown_native_tray(&mut self) {
+        self.native_tray_task = None;
+        self.tray_watch_task = None;
+        self.tray_theme_tx = None;
+        self.native_tray = None;
+    }
+
+    fn handle_window_close(&mut self, window: &mut GpuiWindow, cx: &mut Context<Self>) {
+        self.report_geometry(window);
+        // Drop any live OS tray icon synchronously on the main thread before shutting down.
+        self.teardown_native_tray();
+        if !self.closed && self.turns.leaving().is_none() {
+            self.closed = true;
+            let asks = self.turns.close(Closing::WindowClosed);
+            for ask in asks {
+                if !matches!(ask, Ask::Leave(_)) {
+                    self.handle_ask(ask, Some(window), cx);
+                }
+            }
+            self.sync_pulse();
+        }
+    }
+
+    fn drain_pending_news(&mut self, window: Option<&mut GpuiWindow>, cx: &mut Context<Self>) {
+        if self.turns.leaving().is_some() {
+            return;
+        }
+        let news_asks = self.turns.drain_news();
+        let mut win = window;
+        for ask in news_asks {
+            self.handle_ask(ask, win.as_deref_mut(), cx);
+        }
+        self.sync_pulse();
+        cx.notify();
     }
 
     /// Returns computed percentiles over the recorded frame-time ring buffer.
@@ -263,12 +829,16 @@ where
         window: Option<&mut GpuiWindow>,
         cx: &mut Context<Self>,
     ) {
+        if self.turns.leaving().is_some() {
+            return;
+        }
         let outcome = self.turns.turn(input);
         let news_asks = self.turns.drain_news();
         let mut win = window;
         for ask in outcome.asks.into_iter().chain(news_asks) {
             self.handle_ask(ask, win.as_deref_mut(), cx);
         }
+        self.sync_pulse();
         cx.notify();
     }
 
@@ -362,9 +932,21 @@ where
             Ask::Bell => {
                 if let Some(w) = window {
                     w.activate_window();
+                } else if let Some(wh) = self.window_handle {
+                    cx.defer(move |cx| {
+                        let _ = wh.update(cx, |_, window, _| {
+                            window.activate_window();
+                        });
+                    });
                 }
             }
             Ask::Leave(_) => {
+                self.closed = true;
+                if let Some(w) = window {
+                    self.report_geometry(w);
+                }
+                self.teardown_native_tray();
+                self.sync_pulse();
                 cx.quit();
             }
         }
@@ -379,8 +961,10 @@ where
         cx: &mut Context<Self>,
     ) {
         self.composing_range = None;
-        self.field_values.insert(field_id.to_string(), value.clone());
-        self.field_selections.insert(field_id.to_string(), selection);
+        self.field_values
+            .insert(field_id.to_string(), value.clone());
+        self.field_selections
+            .insert(field_id.to_string(), selection);
         self.dispatch(
             Input::Edit {
                 field: PartId::new(field_id.to_string()),
@@ -594,8 +1178,7 @@ where
                             | Key::Delete
                     )
                 )
-                || (is_multiline
-                    && matches!(stroke, Stroke::Chord(_, Key::Up | Key::Down)));
+                || (is_multiline && matches!(stroke, Stroke::Chord(_, Key::Up | Key::Down)));
 
             if is_field_edit_stroke {
                 cx.stop_propagation();
@@ -1343,8 +1926,7 @@ where
                     let preserve_non_empty_sel = is_active
                         && prev_same_value
                         && selection.is_empty()
-                        && prev_sel
-                            .is_some_and(|ps| !ps.is_empty() && ps.head == selection.head);
+                        && prev_sel.is_some_and(|ps| !ps.is_empty() && ps.head == selection.head);
                     if !preserve_non_empty_sel {
                         self.field_selections.insert(pid.clone(), *selection);
                     }
@@ -1605,11 +2187,7 @@ where
                                 }),
                             )
                             .child(shown_label)
-                            .child(
-                                div()
-                                    .text_color(hsla(theme.tones.muted))
-                                    .child(chevron),
-                            );
+                            .child(div().text_color(hsla(theme.tones.muted)).child(chevron));
                         trigger = self.track_bounds(&pid_str, trigger);
                         wrap = wrap.child(trigger);
 
@@ -1694,15 +2272,16 @@ where
                 let pid = part.clone();
                 let pid_str = part.as_str().to_string();
                 let next_checked = !*checked;
-                let thumb = div()
-                    .w(px(14.0))
-                    .h(px(14.0))
-                    .rounded(px(999.0))
-                    .bg(hsla(if *checked {
-                        theme.fills.pill_ink
-                    } else {
-                        theme.tones.muted
-                    }));
+                let thumb =
+                    div()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .rounded(px(999.0))
+                        .bg(hsla(if *checked {
+                            theme.fills.pill_ink
+                        } else {
+                            theme.tones.muted
+                        }));
                 let mut track = div()
                     .flex()
                     .flex_row()
@@ -1729,11 +2308,11 @@ where
                 };
                 track = track.child(thumb);
 
-                let mut text_col = div().flex().flex_col().gap(px(2.0)).child(
-                    div()
-                        .text_color(hsla(theme.page.ink))
-                        .child(label.clone()),
-                );
+                let mut text_col = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(div().text_color(hsla(theme.page.ink)).child(label.clone()));
                 if let Some(h) = hint.as_deref().filter(|s| !s.is_empty()) {
                     text_col = text_col.child(
                         div()
@@ -2132,11 +2711,7 @@ where
         let Some(field) = self.active_field.clone() else {
             return;
         };
-        let is_multiline = self
-            .field_multiline
-            .get(&field)
-            .copied()
-            .unwrap_or(false);
+        let is_multiline = self.field_multiline.get(&field).copied().unwrap_or(false);
         let mut text = self.field_values.get(&field).cloned().unwrap_or_default();
         let sel = self
             .field_selections
@@ -2252,6 +2827,7 @@ where
         let frame_start = Instant::now();
         let view = self.current_view(window);
         let screen = self.turns.view(&view);
+        self.sync_window_title(screen.title.as_deref(), window);
         let screen_boxes = screen.boxes(&self.boxes_ctx);
         let theme = self.theme;
 
@@ -2381,6 +2957,10 @@ where
             .text_color(hsla(theme.page.ink))
             .text_size(px(BODY_PX))
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, action: &MenuStrokeAction, window, cx| {
+                cx.stop_propagation();
+                this.dispatch(Input::Key(action.stroke), Some(window), cx);
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
@@ -2661,14 +3241,15 @@ fn render_field_content(
         let line_start = byte_cursor;
         let line_end = line_start + line_str.len();
         byte_cursor = line_end + 1;
-        let sel_local = if focused && sel_end > sel_start && sel_end > line_start && sel_start < line_end {
-            Some((
-                sel_start.saturating_sub(line_start).min(line_str.len()),
-                sel_end.saturating_sub(line_start).min(line_str.len()),
-            ))
-        } else {
-            None
-        };
+        let sel_local =
+            if focused && sel_end > sel_start && sel_end > line_start && sel_start < line_end {
+                Some((
+                    sel_start.saturating_sub(line_start).min(line_str.len()),
+                    sel_end.saturating_sub(line_start).min(line_str.len()),
+                ))
+            } else {
+                None
+            };
         let caret_local = if focused && head >= line_start && head <= line_end {
             Some(head - line_start)
         } else {
@@ -2852,30 +3433,78 @@ where
     A: App + 'static,
     P: Performs<A> + 'static,
 {
-    let dark = config.dark;
-    let light = config.light;
-    let geom = config.geometry;
     let hold_ms = std::env::var("SURCO_DESKTOP_QUIT_AFTER_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok());
     let ready_file = std::env::var("SURCO_DESKTOP_READY_FILE").ok();
 
     gpui_platform::application().run(move |cx: &mut GpuiApp| {
-        let bounds = Bounds::centered(None, size(px(geom.width), px(geom.height)), cx);
+        let displays: Vec<Bounds<Pixels>> = cx.displays().iter().map(|d| d.bounds()).collect();
+        let primary = cx.primary_display().map(|d| d.bounds());
+        let bounds = compute_initial_bounds(config.geometry, &displays, primary);
+        let title = if config.title.is_empty() {
+            None
+        } else {
+            Some(SharedString::from(config.title.clone()))
+        };
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title,
+                ..Default::default()
+            }),
             focus: true,
             ..Default::default()
         };
+
+        type ActiveWindowSlot<A, P> = Rc<Cell<Option<WindowHandle<DesktopHost<A, P>>>>>;
+        let active_window: ActiveWindowSlot<A, P> = Rc::default();
+        DesktopHost::register_global_menu_action(Rc::clone(&active_window), cx);
+
+        let quit_window = Rc::clone(&active_window);
+        cx.on_app_quit(move |cx| {
+            if let Some(wh) = quit_window.get() {
+                let _ = wh.update(cx, |host, window, cx| {
+                    host.handle_window_close(window, cx);
+                });
+            }
+            async {}
+        })
+        .detach();
+
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let dark = config.dark;
+        let light = config.light;
         cx.activate(true);
         let task = cx.open_window(options, move |window, cx| {
-            let entity = cx.new(|cx| DesktopHost::new(app, performer, dark, light, cx));
+            let entity = cx.new(|cx| {
+                let mut host = DesktopHost::new(app, performer, dark, light, cx);
+                host.configure_window(&config, window, cx);
+                host
+            });
             let focus = entity.read(cx).focus.clone();
             window.focus(&focus, cx);
             entity
         });
+        let active_window_slot = Rc::clone(&active_window);
         cx.spawn(async move |cx: &mut gpui::AsyncApp| match task.await {
             Ok(handle) => {
+                active_window_slot.set(Some(handle));
+                let tray_handle = handle
+                    .read_with(cx, |host, _| host.tray_handle.clone())
+                    .ok()
+                    .flatten();
+                if let Some(tray) = tray_handle {
+                    let _ = handle.update(cx, |host, _window, cx| {
+                        host.start_native_tray(tray, handle, cx);
+                    });
+                }
                 if let Some(path) = ready_file {
                     let _ = std::fs::write(path, "ready\n");
                 }
@@ -2883,8 +3512,8 @@ where
                     cx.background_executor()
                         .timer(Duration::from_millis(ms))
                         .await;
-                    if let Ok(stats) = handle.update(cx, |host, _, _| {
-                        let _ = host.turns.close(Closing::WindowClosed);
+                    if let Ok(stats) = handle.update(cx, |host, window, cx| {
+                        host.handle_window_close(window, cx);
                         host.frame_stats()
                     }) {
                         println!(
@@ -2907,4 +3536,121 @@ where
         })
         .detach();
     });
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::compute_initial_bounds;
+    use crate::window::WindowGeometry;
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn initial_bounds_honors_explicit_onscreen_and_clamps_offscreen() {
+        let primary = Bounds::new(point(px(0.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let secondary = Bounds::new(point(px(1920.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let displays = [primary, secondary];
+
+        // Exact on-screen position on primary monitor is preserved verbatim.
+        let b = compute_initial_bounds(
+            WindowGeometry {
+                x: Some(120.0),
+                y: Some(80.0),
+                width: 900.0,
+                height: 600.0,
+            },
+            &displays,
+            Some(primary),
+        );
+        assert_eq!(f32::from(b.origin.x), 120.0);
+        assert_eq!(f32::from(b.origin.y), 80.0);
+        assert_eq!(f32::from(b.size.width), 900.0);
+        assert_eq!(f32::from(b.size.height), 600.0);
+
+        // Explicit position on secondary monitor is preserved verbatim.
+        let b2 = compute_initial_bounds(
+            WindowGeometry {
+                x: Some(2100.0),
+                y: Some(100.0),
+                width: 800.0,
+                height: 600.0,
+            },
+            &displays,
+            Some(primary),
+        );
+        assert_eq!(f32::from(b2.origin.x), 2100.0);
+        assert_eq!(f32::from(b2.origin.y), 100.0);
+
+        // Completely off-screen position clamps back onto primary display.
+        let b3 = compute_initial_bounds(
+            WindowGeometry {
+                x: Some(8000.0),
+                y: Some(-500.0),
+                width: 800.0,
+                height: 600.0,
+            },
+            &displays,
+            Some(primary),
+        );
+        assert_eq!(f32::from(b3.origin.x), 1120.0);
+        assert_eq!(f32::from(b3.origin.y), 0.0);
+
+        // Missing x/y centers cleanly on primary display.
+        let b4 = compute_initial_bounds(
+            WindowGeometry {
+                x: None,
+                y: None,
+                width: 1000.0,
+                height: 600.0,
+            },
+            &displays,
+            Some(primary),
+        );
+        assert_eq!(f32::from(b4.origin.x), 460.0);
+        assert_eq!(f32::from(b4.origin.y), 240.0);
+
+        // Negative monitor coordinates (display positioned left of primary) are preserved.
+        let left_display = Bounds::new(point(px(-1920.0), px(0.0)), size(px(1920.0), px(1080.0)));
+        let b5 = compute_initial_bounds(
+            WindowGeometry {
+                x: Some(-1600.0),
+                y: Some(120.0),
+                width: 800.0,
+                height: 600.0,
+            },
+            &[left_display, primary],
+            Some(primary),
+        );
+        assert_eq!(f32::from(b5.origin.x), -1600.0);
+        assert_eq!(f32::from(b5.origin.y), 120.0);
+
+        // Oversized window clamps dimensions to the target display.
+        let b6 = compute_initial_bounds(
+            WindowGeometry {
+                x: Some(50.0),
+                y: Some(50.0),
+                width: 4000.0,
+                height: 3000.0,
+            },
+            &[primary],
+            Some(primary),
+        );
+        assert_eq!(f32::from(b6.origin.x), 0.0);
+        assert_eq!(f32::from(b6.origin.y), 0.0);
+        assert_eq!(f32::from(b6.size.width), 1920.0);
+        assert_eq!(f32::from(b6.size.height), 1080.0);
+
+        // NaN/Inf/0 dimensions fall back to defaults, and empty display list never panics.
+        let b7 = compute_initial_bounds(
+            WindowGeometry {
+                x: Some(f32::NAN),
+                y: Some(f32::INFINITY),
+                width: 0.0,
+                height: f32::NAN,
+            },
+            &[],
+            None,
+        );
+        assert_eq!(f32::from(b7.size.width), WindowGeometry::default().width);
+        assert_eq!(f32::from(b7.size.height), WindowGeometry::default().height);
+    }
 }

@@ -3,13 +3,24 @@
 //! navigation history, Ask::Notify, Input::Drop, Canvas pick & port-drag
 //! Connect, and 2,000-row virtualized list performance.
 
+use std::cell::Cell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
 use gpui::{
-    ClipboardItem, Entity, EntityInputHandler, Modifiers, MouseButton, TestAppContext,
-    VisualTestContext, point, px,
+    ClipboardItem, Entity, EntityInputHandler, Modifiers, MouseButton, OwnedMenuItem,
+    TestAppContext, VisualTestContext, WindowAppearance, point, px, size,
 };
 use surco_catalog::{CanvasApp, Catalog200App, InteractiveFormApp, StudioApp};
-use surco_core::{Dropped, Input, NoopPerformer, PartId, Posture, Route, Stroke};
-use surco_desktop::{DesktopHost, TrayAction};
+use surco_core::components::{Prose, Region, Select, SelectStyle, TypedAnswer, TypedRow};
+use surco_core::{
+    App, Closing, Doc, Dropped, Input, Leaving, Line, Mark, NoopPerformer, PartId, Posture, Route,
+    Screen, Step, Stroke, View,
+};
+use surco_desktop::{
+    DesktopHost, Menu, MenuItem, Tray, TrayAction, TrayHandle, TrayItem, Window, WindowGeometry,
+};
 use surco_tokens::Theme;
 
 fn open_studio(
@@ -399,7 +410,11 @@ fn interactive_form_chips_dropdown_toggle_and_field_editing_work(cx: &mut TestAp
 
     // Click outside any field (top-left corner of window) -> blurs active_field:
     // stray typing must NOT edit the blurred field, while single-key shortcut 'r' works!
-    cx.simulate_mouse_down(point(px(4.0), px(4.0)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_down(
+        point(px(4.0), px(4.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
     cx.run_until_parked();
     host.read_with(cx, |h, _| {
         assert!(
@@ -425,5 +440,540 @@ fn interactive_form_chips_dropdown_toggle_and_field_editing_work(cx: &mut TestAp
             "single-key shortcut 'r' must work after blurring field"
         );
         assert!(h.turns.app().tag.value().is_empty());
+    });
+}
+
+struct LifecycleApp {
+    news: Vec<String>,
+    title: Option<String>,
+    pulse_interval: Option<Duration>,
+    pulse_ticks: usize,
+    keys: Vec<Stroke>,
+    routes: Vec<Route>,
+    closed: Option<Closing>,
+    close_count: usize,
+}
+
+impl LifecycleApp {
+    fn new(title: Option<&str>, pulse_interval: Option<Duration>) -> Self {
+        Self {
+            news: Vec::new(),
+            title: title.map(str::to_string),
+            pulse_interval,
+            pulse_ticks: 0,
+            keys: Vec::new(),
+            routes: Vec::new(),
+            closed: None,
+            close_count: 0,
+        }
+    }
+}
+
+impl App for LifecycleApp {
+    type News = String;
+    type Effect = ();
+
+    fn update(&mut self, input: Input<String>) -> Step<()> {
+        match input {
+            Input::News(msg) => {
+                self.title = Some(msg.clone());
+                self.news.push(msg);
+                Step::handled()
+            }
+            Input::Pulse(_) => {
+                self.pulse_ticks += 1;
+                Step::handled()
+            }
+            Input::Key(stroke) => {
+                match stroke {
+                    Stroke::Char('p') => self.pulse_interval = None,
+                    Stroke::Char('r') => self.pulse_interval = Some(Duration::from_millis(25)),
+                    Stroke::Char('s') => self.pulse_interval = Some(Duration::from_millis(10)),
+                    Stroke::Char('z') => self.pulse_interval = Some(Duration::ZERO),
+                    Stroke::Char('c') => self.title = None,
+                    Stroke::Char('q') => {
+                        self.keys.push(stroke);
+                        return Step::leave(Leaving::Done);
+                    }
+                    _ => {}
+                }
+                self.keys.push(stroke);
+                Step::handled()
+            }
+            Input::Navigate(route) => {
+                self.routes.push(route);
+                Step::handled()
+            }
+            Input::Closing(reason) => {
+                self.closed = Some(reason);
+                self.close_count += 1;
+                Step::handled()
+            }
+            Input::Posture(_) | Input::Laid(_) | Input::Fits(_) => Step::handled(),
+            _ => Step::ignored(),
+        }
+    }
+
+    fn view(&self, _on: &View) -> Screen {
+        let summary = format!(
+            "news={} pulses={} keys={}",
+            self.news.len(),
+            self.pulse_ticks,
+            self.keys.len()
+        );
+        let doc = Doc::new()
+            .with(Prose::new(summary))
+            .with_named(
+                "note",
+                TypedAnswer::new(
+                    Line::new().plain("Note"),
+                    TypedRow::new("note").before("abc"),
+                )
+                .part("input"),
+            )
+            .with_named(
+                "mode",
+                Select::new("Mode", [("a", "Alpha"), ("b", "Beta")])
+                    .style(SelectStyle::Dropdown)
+                    .part("select"),
+            );
+        let mut screen = Screen::new(Region::new(doc));
+        if let Some(t) = &self.title {
+            screen = screen.title(t.clone());
+        }
+        screen
+    }
+
+    fn pulse(&self) -> Option<Duration> {
+        self.pulse_interval
+    }
+}
+
+#[gpui::test]
+fn background_mailbox_news_wakes_and_repaints_without_input(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let config = Window::new("Mailbox Fallback");
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let mut host = DesktopHost::new(
+            LifecycleApp::new(Some("Waiting"), None),
+            NoopPerformer,
+            Theme::dark(),
+            Theme::light(),
+            cx,
+        );
+        host.configure_window(&config, window, cx);
+        host
+    });
+    cx.run_until_parked();
+
+    let (mailbox, frames_before) = host.read_with(cx, |h, _| {
+        assert_eq!(h.window_title(), "Waiting");
+        (h.turns.mailbox(), h.frame_stats().count)
+    });
+
+    // Send news from a real background OS thread with ZERO keyboard or mouse input.
+    let worker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(10));
+        mailbox
+            .send("worker-ready".to_string())
+            .expect("send news 1");
+        mailbox
+            .send("worker-done".to_string())
+            .expect("send news 2");
+    });
+    worker.join().expect("join background worker");
+
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().news,
+            vec!["worker-ready".to_string(), "worker-done".to_string()],
+            "background OS thread mailbox.send must wake and drain in FIFO order"
+        );
+        assert!(
+            h.frame_stats().count > frames_before,
+            "DesktopHost must repaint after async mailbox wake without user input"
+        );
+        assert_eq!(
+            h.window_title(),
+            "worker-done",
+            "dynamic Screen.title must sync after async news repaint"
+        );
+    });
+}
+
+#[gpui::test]
+fn pulse_timer_fires_while_some_and_stops_when_none(cx: &mut TestAppContext) {
+    let (host, cx) = cx.add_window_view(|_, cx| {
+        DesktopHost::new(
+            LifecycleApp::new(Some("Pulsing"), Some(Duration::from_millis(50))),
+            NoopPerformer,
+            Theme::dark(),
+            Theme::light(),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+
+    let after_start = host.read_with(cx, |h, _| h.turns.app().pulse_ticks);
+    assert_eq!(after_start, 1, "expected initial startup pulse");
+
+    // Advance 50 ms twice -> exactly 2 pulse ticks.
+    cx.background_executor
+        .advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().pulse_ticks, 2);
+    });
+
+    cx.background_executor
+        .advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().pulse_ticks, 3);
+    });
+
+    // Pause pulse (`pulse() -> None`): advancing 10 full seconds must fire ZERO ticks.
+    host.update_in(cx, |h, win, cx| {
+        h.dispatch(Input::Key(Stroke::Char('p')), Some(win), cx);
+    });
+    cx.run_until_parked();
+    let ticks_paused = host.read_with(cx, |h, _| h.turns.app().pulse_ticks);
+    for _ in 0..20 {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(500));
+        cx.run_until_parked();
+    }
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().pulse_ticks,
+            ticks_paused,
+            "pulse timer must stay completely idle with zero ticks while App::pulse() returns None"
+        );
+    });
+
+    // Re-enable pulse (`None -> Some(25ms)`): wakes promptly and fires again.
+    host.update_in(cx, |h, win, cx| {
+        h.dispatch(Input::Key(Stroke::Char('r')), Some(win), cx);
+    });
+    cx.run_until_parked();
+    cx.background_executor
+        .advance_clock(Duration::from_millis(25));
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().pulse_ticks, ticks_paused + 1);
+    });
+
+    // Direct interval shortening (`Some(25ms) -> Some(10ms)`) takes effect without waiting 25ms.
+    host.update_in(cx, |h, win, cx| {
+        h.dispatch(Input::Key(Stroke::Char('s')), Some(win), cx);
+    });
+    cx.run_until_parked();
+    let ticks_before_short = host.read_with(cx, |h, _| h.turns.app().pulse_ticks);
+    cx.background_executor
+        .advance_clock(Duration::from_millis(10));
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().pulse_ticks, ticks_before_short + 1);
+    });
+
+    // Duration::ZERO clamps safely to 1ms (no infinite busy loop) and still ticks.
+    host.update_in(cx, |h, win, cx| {
+        h.dispatch(Input::Key(Stroke::Char('z')), Some(win), cx);
+    });
+    cx.run_until_parked();
+    let ticks_before_zero = host.read_with(cx, |h, _| h.turns.app().pulse_ticks);
+    cx.background_executor
+        .advance_clock(Duration::from_millis(1));
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().pulse_ticks, ticks_before_zero + 1);
+    });
+
+    // Ask::Leave stops further pulses and guards against spurious post-leave dispatch/close.
+    host.update_in(cx, |h, win, cx| {
+        h.dispatch(Input::Key(Stroke::Char('q')), Some(win), cx);
+    });
+    cx.run_until_parked();
+    let ticks_after_leave = host.read_with(cx, |h, _| h.turns.app().pulse_ticks);
+    cx.background_executor
+        .advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    host.update_in(cx, |h, win, cx| {
+        h.dispatch(Input::Key(Stroke::Char('x')), Some(win), cx);
+    });
+    let _ = cx.simulate_close();
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().pulse_ticks, ticks_after_leave);
+        assert!(
+            !h.turns.app().keys.contains(&Stroke::Char('x')),
+            "dispatch after Ask::Leave must be ignored"
+        );
+        assert_eq!(
+            h.turns.app().close_count,
+            0,
+            "Ask::Leave must not trigger duplicate Closing::WindowClosed"
+        );
+    });
+}
+
+#[gpui::test]
+fn window_lifecycle_title_geometry_appearance_menus_close_and_live_tray_work(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    fn assert_tray_handle_send_sync_clone<T: Send + Sync + Clone>() {}
+    assert_tray_handle_send_sync_clone::<TrayHandle>();
+
+    let recorded_geom: Arc<Mutex<Vec<WindowGeometry>>> = Arc::new(Mutex::new(Vec::new()));
+    let geom_cb_store = Arc::clone(&recorded_geom);
+
+    let tray_handle = TrayHandle::new(Tray::new(Mark::Running, "Building").with_item(
+        TrayItem::new("Jump", TrayAction::Navigate(Route::push("/from-tray"))),
+    ));
+    let config = Window::new("Fallback Title")
+        .on_geometry(move |g| {
+            geom_cb_store.lock().expect("geom mutex").push(g);
+        })
+        .menu(Menu::new(
+            "Actions",
+            [
+                MenuItem::new("Trigger", Stroke::Char('t')),
+                MenuItem::new("Clear Title", Stroke::Char('c')),
+            ],
+        ))
+        .tray_handle(tray_handle.clone());
+
+    let (host, cx) = cx.add_window_view(|window, cx| {
+        let mut host = DesktopHost::new(
+            LifecycleApp::new(Some("Initial Screen"), None),
+            NoopPerformer,
+            Theme::dark(),
+            Theme::light(),
+            cx,
+        );
+        host.configure_window(&config, window, cx);
+        host
+    });
+    cx.update(|window, cx| {
+        let focus = host.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        // Install global fallback exactly as `surco_desktop::run` does, proving zero double-dispatch.
+        if let Some(wh) = window
+            .window_handle()
+            .downcast::<DesktopHost<LifecycleApp, NoopPerformer>>()
+        {
+            DesktopHost::register_global_menu_action(Rc::new(Cell::new(Some(wh))), cx);
+        }
+    });
+    cx.run_until_parked();
+
+    // 1. Initial Screen.title and live OS appearance switching (Light -> Dark -> Light).
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.window_title(), "Initial Screen");
+        assert_eq!(
+            h.theme,
+            Theme::light(),
+            "theme must initialize from window.appearance()"
+        );
+    });
+    host.update(cx, |h, cx| {
+        h.sync_appearance(WindowAppearance::Dark, cx);
+    });
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.theme,
+            Theme::dark(),
+            "appearance change to Dark must switch host theme live"
+        );
+    });
+    host.update(cx, |h, cx| {
+        h.sync_appearance(WindowAppearance::VibrantLight, cx);
+    });
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.theme, Theme::light());
+    });
+
+    // 2. Native Window.menus installed via cx.set_menus -> dispatch real GPUI menu action.
+    let menus = cx
+        .update(|_, cx| cx.get_menus())
+        .expect("installed menus returned by GPUI");
+    let actions_menu = menus
+        .iter()
+        .find(|m| m.name == "Actions")
+        .expect("configured Actions menu present");
+    let trigger_action = actions_menu
+        .items
+        .iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Action { name, action, .. } if name == "Trigger" => {
+                Some(action.boxed_clone())
+            }
+            _ => None,
+        })
+        .expect("Trigger menu item action");
+    let clear_title_action = actions_menu
+        .items
+        .iter()
+        .find_map(|item| match item {
+            OwnedMenuItem::Action { name, action, .. } if name == "Clear Title" => {
+                Some(action.boxed_clone())
+            }
+            _ => None,
+        })
+        .expect("Clear Title menu item action");
+
+    cx.update(|window, cx| {
+        window.dispatch_action(trigger_action, cx);
+        window.dispatch_action(clear_title_action, cx);
+    });
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().keys,
+            vec![Stroke::Char('t'), Stroke::Char('c')],
+            "menu item must dispatch Input::Key(Stroke) exactly once without double-dispatch"
+        );
+        assert_eq!(
+            h.window_title(),
+            "Fallback Title",
+            "empty Screen.title must fall back to Window.title"
+        );
+    });
+
+    // 3. Window.on_geometry observes resize changes and deduplicates identical bounds.
+    cx.simulate_resize(size(px(960.0), px(640.0)));
+    cx.run_until_parked();
+    let count_after_first = {
+        let log = recorded_geom.lock().expect("geom mutex");
+        let last = log.last().copied().expect("geometry reported on resize");
+        assert_eq!(last.width, 960.0);
+        assert_eq!(last.height, 640.0);
+        log.len()
+    };
+    cx.simulate_resize(size(px(960.0), px(640.0)));
+    cx.run_until_parked();
+    assert_eq!(
+        recorded_geom.lock().expect("geom mutex").len(),
+        count_after_first,
+        "identical geometry must be deduplicated"
+    );
+
+    // 4. Live TrayHandle::update from background OS thread + TrayAction dispatch.
+    let bg_handle = tray_handle.clone();
+    std::thread::spawn(move || {
+        bg_handle.update(
+            Tray::new(Mark::Done, "Ready")
+                .with_item(TrayItem::new("Ping", TrayAction::Stroke(Stroke::Char('k'))))
+                .with_item(TrayItem::new(
+                    "Jump",
+                    TrayAction::Navigate(Route::push("/from-tray")),
+                )),
+        );
+    })
+    .join()
+    .expect("join tray updater thread");
+    cx.run_until_parked();
+
+    host.read_with(cx, |h, _| {
+        let synced = h.last_tray.as_ref().expect("last_tray tracked");
+        assert_eq!(synced.mark, Mark::Done);
+        assert_eq!(synced.tooltip, "Ready");
+        assert_eq!(synced.items.len(), 2);
+    });
+    assert_eq!(tray_handle.current().tooltip, "Ready");
+
+    host.update_in(cx, |h, win, cx| {
+        h.trigger_tray(TrayAction::Stroke(Stroke::Char('k')), Some(win), cx);
+        h.trigger_tray(
+            TrayAction::Navigate(Route::push("/from-tray")),
+            Some(win),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(h.turns.app().keys.contains(&Stroke::Char('k')));
+        assert_eq!(h.turns.app().routes, vec![Route::push("/from-tray")]);
+    });
+
+    // 4b. IME composition, active field focus, and open dropdown survive async Mailbox news
+    //     and background TrayHandle updates without being clobbered.
+    let field_center = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/note/input")
+            .expect("note field bounds")
+            .center()
+    });
+    cx.simulate_mouse_down(field_center, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.update_in(cx, |h, win, cx| {
+        h.replace_and_mark_text_in_range(None, "漢", None, win, cx);
+    });
+    let frames_before_tray = host.read_with(cx, |h, _| h.frame_stats().count);
+    let mailbox = host.read_with(cx, |h, _| h.turns.mailbox());
+
+    // Background tray update does NOT trigger spurious repaints or clobber IME/focus.
+    let bg_tray2 = tray_handle.clone();
+    std::thread::spawn(move || {
+        bg_tray2.update(Tray::new(Mark::NeedsYou, "Needs attention"));
+    })
+    .join()
+    .expect("join tray updater 2");
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.frame_stats().count,
+            frames_before_tray,
+            "background TrayHandle update must not trigger unnecessary full UI re-renders"
+        );
+        assert_eq!(h.last_tray.as_ref().map(|t| t.mark), Some(Mark::NeedsYou));
+        assert_eq!(h.active_field.as_deref(), Some("main/doc/note/input"));
+        assert!(h.composing_range.is_some());
+        assert_eq!(
+            h.field_values
+                .get("main/doc/note/input")
+                .map(String::as_str),
+            Some("abc漢")
+        );
+    });
+
+    // Background Mailbox news triggers repaint while preserving active IME preedit buffer.
+    std::thread::spawn(move || {
+        mailbox
+            .send("async-status".to_string())
+            .expect("send async news during IME");
+    })
+    .join()
+    .expect("join async news thread");
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.window_title(), "async-status");
+        assert_eq!(h.active_field.as_deref(), Some("main/doc/note/input"));
+        assert!(
+            h.composing_range.is_some(),
+            "IME composing range must survive background Mailbox news repaint"
+        );
+        assert_eq!(
+            h.field_values
+                .get("main/doc/note/input")
+                .map(String::as_str),
+            Some("abc漢")
+        );
+    });
+
+    // 5. Graceful window close delivers Closing::WindowClosed idempotently even if fired twice.
+    assert!(cx.simulate_close());
+    assert!(cx.simulate_close());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().closed, Some(Closing::WindowClosed));
+        assert_eq!(
+            h.turns.app().close_count,
+            1,
+            "Closing::WindowClosed must fire at most once"
+        );
     });
 }
