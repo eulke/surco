@@ -786,7 +786,7 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
                 .attr("data-window-start", start.to_string())
                 .attr("data-window-end", end.to_string());
             if start > 0 {
-                ol = ol.child(spacer_li(start));
+                ol = ol.child(spacer_li(start, "__surco-spacer-top"));
             }
             for row in &lines[start..end] {
                 let mut li = VElement::new("li").attr("class", "s-code-line");
@@ -821,7 +821,7 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
                 ol = ol.child(li.into_node());
             }
             if end < lines.len() {
-                ol = ol.child(spacer_li(lines.len() - end));
+                ol = ol.child(spacer_li(lines.len() - end, "__surco-spacer-bottom"));
             }
             fig.child(ol.into_node()).into_node()
         }
@@ -935,13 +935,13 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
                 .attr("data-window-end", end.to_string())
                 .part(part.as_str());
             if start > 0 {
-                el = el.child(spacer_div(start));
+                el = el.child(spacer_div(start, "__surco-spacer-top"));
             }
             for item in &items[start..end] {
                 el = el.child(build_element_vdom(item, ui));
             }
             if end < items.len() {
-                el = el.child(spacer_div(items.len() - end));
+                el = el.child(spacer_div(items.len() - end, "__surco-spacer-bottom"));
             }
             el.into_node()
         }
@@ -969,13 +969,13 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
                 .attr("data-window-end", end.to_string())
                 .part(part.as_str());
             if start > 0 {
-                el = el.child(spacer_div(start));
+                el = el.child(spacer_div(start, "__surco-spacer-top"));
             }
             for row in &rows[start..end] {
                 el = el.child(build_element_vdom(row, ui));
             }
             if end < rows.len() {
-                el = el.child(spacer_div(rows.len() - end));
+                el = el.child(spacer_div(rows.len() - end, "__surco-spacer-bottom"));
             }
             el.into_node()
         }
@@ -1330,8 +1330,9 @@ pub(crate) fn virtual_window(
     (start, end)
 }
 
-fn spacer_div(rows: usize) -> VNode {
+fn spacer_div(rows: usize, key: &str) -> VNode {
     VElement::new("div")
+        .key(key)
         .attr("aria-hidden", "true")
         .attr(
             "style",
@@ -1343,8 +1344,9 @@ fn spacer_div(rows: usize) -> VNode {
         .into_node()
 }
 
-fn spacer_li(rows: usize) -> VNode {
+fn spacer_li(rows: usize, key: &str) -> VNode {
     VElement::new("li")
+        .key(key)
         .attr("aria-hidden", "true")
         .attr(
             "style",
@@ -2194,5 +2196,113 @@ mod tests {
             panic!("expected list element");
         };
         assert!(vnode_contains_part(&VNode::Element(scrolled_el), "row-155"));
+
+        // Verify top and bottom virtual spacers have distinct reconciliation keys
+        // so patching from top-window (bottom spacer only) to bottom-window (top spacer only)
+        // never reuses the bottom spacer node as the top spacer (which would trigger
+        // Blink/Gecko scroll anchoring to snap scrollTop backward).
+        let mut ui_top = HostUiState::default();
+        ui_top.scroll_rows.insert("big-list".to_string(), 0);
+        let mut live = build_element_vdom(&list, &ui_top);
+        let VNode::Element(top_el) = &live else {
+            panic!("expected list element");
+        };
+        let Some(VNode::Element(bottom_spacer)) = top_el.children.last() else {
+            panic!("expected trailing spacer");
+        };
+        assert_eq!(
+            bottom_spacer.reconciliation_key(),
+            Some("__surco-spacer-bottom")
+        );
+
+        let bottom_fresh = build_element_vdom(&list, &ui);
+        let VNode::Element(bot_el) = &bottom_fresh else {
+            panic!("expected list element");
+        };
+        let Some(VNode::Element(top_spacer)) = bot_el.children.first() else {
+            panic!("expected leading spacer");
+        };
+        assert_eq!(top_spacer.reconciliation_key(), Some("__surco-spacer-top"));
+
+        let mut metrics = PatchMetrics::default();
+        patch_vnode(&mut live, &bottom_fresh, None, &mut metrics);
+        assert_eq!(live, bottom_fresh);
+        // Top spacer + 80 newly materialized rows must all be fresh nodes (zero spacer reuse).
+        assert_eq!(metrics.nodes_replaced, 81);
+
+        // Verify `Element::Stream` (`spacer_div`) and `Element::Code` (`spacer_li`) also use
+        // distinct top/bottom reconciliation keys across virtual windows.
+        let stream = Element::Stream {
+            part: surco_core::PartId::new("big-stream"),
+            label: "stream".to_string(),
+            sight: BoxSight::Row(100),
+            rows: (0..200)
+                .map(|i| Element::Text {
+                    role: TypeRole::Body,
+                    lines: vec![Line::new().plain(format!("log-{i}"))],
+                    wrap: false,
+                })
+                .collect(),
+        };
+        let VNode::Element(stream_el) = build_element_vdom(&stream, &HostUiState::default()) else {
+            panic!("expected stream element");
+        };
+        assert_eq!(
+            match stream_el.children.first() {
+                Some(VNode::Element(e)) => e.reconciliation_key(),
+                _ => None,
+            },
+            Some("__surco-spacer-top")
+        );
+        assert_eq!(
+            match stream_el.children.last() {
+                Some(VNode::Element(e)) => e.reconciliation_key(),
+                _ => None,
+            },
+            Some("__surco-spacer-bottom")
+        );
+
+        let code = Element::Code {
+            part: surco_core::PartId::new("big-code"),
+            title: Some("big.rs".to_string()),
+            caption: None,
+            copy_text: None,
+            language: Some("rust".to_string()),
+            lines: (0..200)
+                .map(|i| surco_core::boxes::BoxCodeLine {
+                    line: Line::new().plain(format!("let x_{i} = {i};")),
+                    number: Some(i as u32 + 1),
+                    base: None,
+                    head: None,
+                    role: surco_core::boxes::CodeLineRole::Context,
+                    marked: false,
+                    part: None,
+                    under: None,
+                })
+                .collect(),
+            fold_after: None,
+        };
+        let mut code_ui = HostUiState::default();
+        code_ui.scroll_rows.insert("big-code".to_string(), 100);
+        let VNode::Element(code_fig) = build_element_vdom(&code, &code_ui) else {
+            panic!("expected code figure");
+        };
+        let Some(VNode::Element(code_ol)) = code_fig.children.last() else {
+            panic!("expected code <ol>");
+        };
+        assert_eq!(
+            match code_ol.children.first() {
+                Some(VNode::Element(e)) => e.reconciliation_key(),
+                _ => None,
+            },
+            Some("__surco-spacer-top")
+        );
+        assert_eq!(
+            match code_ol.children.last() {
+                Some(VNode::Element(e)) => e.reconciliation_key(),
+                _ => None,
+            },
+            Some("__surco-spacer-bottom")
+        );
     }
 }

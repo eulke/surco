@@ -6,18 +6,13 @@
 
 #![cfg(feature = "browser")]
 
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use surco_test::browser::{Browser, BrowserDriver, LocalServer};
 
-// `safaridriver` only supports a single active browser automation session at a time.
-static BROWSER_LOCK: Mutex<()> = Mutex::new(());
-
 #[test]
 fn studio_runs_live_in_real_browser_under_16ms_p95() {
-    let _serial = BROWSER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(browser_name) = std::env::var("SURCO_BROWSER") else {
         return;
     };
@@ -31,7 +26,7 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
         web_dir.display()
     );
 
-    let server = LocalServer::start(web_dir).expect("start local server");
+    let server = LocalServer::start(web_dir.clone()).expect("start local server");
     let driver = BrowserDriver::launch(browser).expect("launch webdriver");
     driver.goto(&server.url()).expect("navigate to studio");
 
@@ -464,30 +459,28 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
         dropdown_res.contains("prod:prod"),
         "dropdown failed to sync: {dropdown_res}"
     );
+
+    // Reuse the active WebDriver session (essential on macOS `safaridriver`, which only
+    // supports one clean automation lifecycle at a time) to verify subpath hosting, hash
+    // routing, strict CSP, guarded keys, virtualized scrolling, embedded Esc forwarding,
+    // and real async File drops.
+    driver
+        .goto("about:blank")
+        .expect("reset before subpath suite");
+    drop(server);
+    verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(&driver, &web_dir);
 }
 
-#[test]
-fn subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop() {
-    let _serial = BROWSER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let Ok(browser_name) = std::env::var("SURCO_BROWSER") else {
-        return;
-    };
-    let browser = Browser::parse(&browser_name).expect("valid SURCO_BROWSER");
-    let web_dir = std::env::var("SURCO_WEB_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from("target/surco-web"));
-    assert!(
-        web_dir.join("index.html").is_file(),
-        "missing built web bundle at {} (run `cargo xtask web` first)",
-        web_dir.display()
-    );
-
+fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
+    driver: &BrowserDriver,
+    web_dir: &Path,
+) {
     // Stage an exported site layout (`./app/index.html` stamped with `data-routing="hash"`)
     // served strictly under `/surco/` (returning 404 on any root `/surco.css` or `/boot.js`).
     let site_dir = tempfile::tempdir().expect("tempdir for subpath site");
     let site = site_dir.path().to_path_buf();
     let app_dir = site.join("app");
-    copy_dir_all(&web_dir, &app_dir).expect("copy bundle to site/app");
+    copy_dir_all(web_dir, &app_dir).expect("copy bundle to site/app");
     let app_index_path = app_dir.join("index.html");
     let app_html = std::fs::read_to_string(&app_index_path).expect("read app/index.html");
     assert!(
@@ -502,7 +495,6 @@ fn subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop() {
 
     let server =
         LocalServer::start_under_prefix(site.clone(), "/surco").expect("start subpath server");
-    let driver = BrowserDriver::launch(browser).expect("launch webdriver");
     let _ = driver.set_viewport(1280, 820);
     let app_url = format!("{}surco/app/index.html", server.url());
     driver
@@ -516,7 +508,7 @@ fn subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop() {
         )
         .expect("studio mounted under /surco/app/index.html");
 
-    // 1. Verify HTTP 200 on every required subpath asset (and zero 404s, ignoring favicon.ico).
+    // 1. Verify HTTP 200 on every required subpath asset (ignoring browser auto-icon probes).
     let reqs = server.requests();
     for required in [
         "/surco/app/index.html",
@@ -532,7 +524,9 @@ fn subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop() {
     }
     let bad_reqs: Vec<&(String, u16)> = reqs
         .iter()
-        .filter(|(p, s)| *s != 200 && !p.ends_with("/favicon.ico"))
+        .filter(|(p, s)| {
+            *s != 200 && !p.ends_with("/favicon.ico") && !p.contains("apple-touch-icon")
+        })
         .collect();
     assert!(
         bad_reqs.is_empty(),
@@ -669,23 +663,47 @@ fn subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop() {
         )
         .expect("entered live Catalog200App with 200-row virtualized list");
 
-    // Scroll `.s-scroll` near row 160 and verify row 150+ materializes in DOM.
-    let _ = driver.eval(
-        r#"
-        const scroller = document.querySelector('[data-part="main/scroll"]');
-        if (scroller) {
-            scroller.scrollTop = Math.floor(scroller.scrollHeight * 0.80);
+    // Scroll `.s-scroll` near row 160, flush two animation frames + macrotask so Blink/Gecko
+    // layout, scroll anchoring, and native `scroll` events all settle, and verify both that
+    // `row-150` stays materialized and that `scrollTop` did not snap back.
+    let scroll_settled = driver
+        .eval_async(
+            r#"
+            const done = arguments[arguments.length - 1];
+            const scroller = document.querySelector('[data-part="main/scroll"]');
+            if (!scroller) {
+                done(JSON.stringify({ missing: true }));
+                return;
+            }
+            const targetTop = Math.floor(scroller.scrollHeight * 0.80);
+            scroller.scrollTop = targetTop;
             scroller.dispatchEvent(new Event('scroll', { bubbles: false }));
-        }
-        return true;
-        "#,
-    );
-    driver
-        .wait_for(
-            "document.querySelector('[data-part$=\"/row-150\"]') !== null",
-            Duration::from_secs(5),
+            requestAnimationFrame(() => {
+                requestAnimationFrame(() => {
+                    setTimeout(() => {
+                        const vel = document.querySelector('[data-virtual-part]');
+                        done(JSON.stringify({
+                            targetTop,
+                            st: scroller.scrollTop,
+                            sh: scroller.scrollHeight,
+                            ch: scroller.clientHeight,
+                            stStayedDeep: scroller.scrollTop >= Math.floor(scroller.scrollHeight * 0.50),
+                            start: vel?.getAttribute('data-window-start'),
+                            end: vel?.getAttribute('data-window-end'),
+                            has150: document.querySelector('[data-part$="/row-150"]') !== null,
+                            first: vel?.querySelector('[data-pick]')?.getAttribute('data-part'),
+                        }));
+                    }, 0);
+                });
+            });
+            "#,
         )
-        .expect("200-row virtualized list must materialize row-150 on scroll");
+        .expect("scroll virtualized list and settle frames");
+    assert!(
+        scroll_settled.contains(r#"\"has150\":true"#)
+            && scroll_settled.contains(r#"\"stStayedDeep\":true"#),
+        "200-row virtualized list must keep row-150 materialized and hold scrollTop across frames: {scroll_settled}"
+    );
     // Center row-150 and settle any virtual window adjustment before issuing
     // WebDriver click so Firefox/Safari/Chrome all click an already-settled row.
     let _ = driver.eval(

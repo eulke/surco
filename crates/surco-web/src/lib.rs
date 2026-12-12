@@ -105,6 +105,7 @@ mod tests {
         assert!(css.contains("--s-focus:#"));
         assert!(css.contains("color-scheme:dark"));
         assert!(css.contains(".s-split.s-split-resizable"));
+        assert!(css.contains("overflow-anchor:none"));
         let el = Doc::new().with(Prose::new("hi")).boxes(&Boxes::default());
         assert!(render_element(&el).html.contains("hi"));
     }

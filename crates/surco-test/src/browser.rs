@@ -299,6 +299,12 @@ impl BrowserDriver {
                 ready = true;
                 break;
             }
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!(
+                    "{} driver exited early ({status}) before listening on port {port}",
+                    browser.as_str()
+                ));
+            }
             thread::sleep(Duration::from_millis(80));
         }
         if !ready {
@@ -320,7 +326,14 @@ impl BrowserDriver {
             Browser::Safari => r#"{"capabilities":{"alwaysMatch":{"browserName":"safari"}}}"#,
         };
 
-        let (status, resp) = http_json(port, "POST", "/session", Some(caps))?;
+        let (status, resp) = match http_json(port, "POST", "/session", Some(caps)) {
+            Ok(pair) => pair,
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(err);
+            }
+        };
         if status != 200 {
             let _ = child.kill();
             let _ = child.wait();
@@ -536,6 +549,11 @@ impl Drop for BrowserDriver {
             &format!("/session/{}", self.session_id),
             None,
         );
+        if self.browser == Browser::Safari {
+            // Allow Safari's automation service to finish closing the controlled window
+            // cleanly before terminating `safaridriver`, avoiding orphaned Safari processes.
+            thread::sleep(Duration::from_millis(750));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
