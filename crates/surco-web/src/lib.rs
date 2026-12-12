@@ -104,7 +104,32 @@ mod tests {
         let css = stylesheet(&Theme::dark());
         assert!(css.contains("--s-focus:#"));
         assert!(css.contains("color-scheme:dark"));
+        assert!(css.contains(".s-split.s-split-resizable"));
         let el = Doc::new().with(Prose::new("hi")).boxes(&Boxes::default());
         assert!(render_element(&el).html.contains("hi"));
+    }
+
+    #[test]
+    fn render_screen_workspace_classes_and_legend_no_duplicate_keycap() {
+        use surco_core::Screen;
+        use surco_core::components::{Legend, Region, Side};
+        use surco_core::prompt::Stroke;
+
+        let main = Region::new(Doc::new().with(Prose::new("main body")));
+        let no_side = Screen::new(main.clone())
+            .legend(Legend::new().key(Stroke::Char('s'), "source"))
+            .boxes(&Boxes::default());
+        let html_no_side = render_screen(&no_side).html;
+        assert!(html_no_side.contains(r#"<div class="s-workspace s-no-side">"#));
+        assert!(html_no_side.contains("<kbd>s</kbd><span>source</span>"));
+        assert!(!html_no_side.contains("<kbd>s</kbd><span>s source</span>"));
+
+        let with_side = Screen::new(main)
+            .side(Side::right(Region::new(
+                Doc::new().with(Prose::new("side")),
+            )))
+            .boxes(&Boxes::default());
+        let html_side = render_screen(&with_side).html;
+        assert!(html_side.contains(r#"<div class="s-workspace s-side-right">"#));
     }
 }

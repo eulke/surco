@@ -1170,6 +1170,7 @@ dependencies = [
  "surco-tty",
  "surco-tui",
  "surco-web",
+ "tempfile",
  "vt100",
 ]
 

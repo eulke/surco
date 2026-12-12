@@ -7,14 +7,14 @@
 //! ring buffer on `window.__surcoFrameTimes`.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use js_sys::{Array, Function, Reflect};
-use surco_core::boxes::Boxes;
+use js_sys::{Array, Function, Reflect, Uint8Array};
+use surco_core::boxes::{BoxSight, Boxes, Element};
 use surco_core::canvas::CanvasInput;
-use surco_core::components::OverlayKind;
+use surco_core::components::{OverlayKind, ScreenBoxes};
 use surco_core::prompt::{Key, Mods, Selection, Stroke};
 use surco_core::{
     App, Ask, Dropped, Glyphs, Input, Mailbox, Motion, NotifyAction, PartId, Performs, Posture,
@@ -23,20 +23,24 @@ use surco_core::{
 use surco_tokens::Theme;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::{Closure, JsValue};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    CompositionEvent, Document, DragEvent, Element as DomElement, Event, FocusOptions,
-    HtmlDialogElement, HtmlElement, HtmlInputElement, HtmlSelectElement, HtmlTextAreaElement,
-    KeyboardEvent, MouseEvent, Node, PointerEvent, VisibilityState, WheelEvent, Window,
+    AddEventListenerOptions, CompositionEvent, Document, DragEvent, Element as DomElement, Event,
+    FocusOptions, HtmlDialogElement, HtmlElement, HtmlInputElement, HtmlSelectElement,
+    HtmlTextAreaElement, KeyboardEvent, MouseEvent, Node, PointerEvent, VisibilityState,
+    WheelEvent, Window,
 };
 
-use crate::style::adaptive_stylesheet;
+use crate::style::{theme_color_scheme, theme_css_properties};
 use crate::vdom::{
-    HostUiState, VNode, build_screen_vdom, clamp_popover_position, decode_stroke,
-    vnode_contains_part,
+    HostUiState, VIRTUALIZE_THRESHOLD, VNode, build_screen_vdom, clamp_popover_position,
+    decode_stroke, sight_anchor, virtual_window, vnode_contains_part,
 };
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const FRAME_RING_CAP: usize = 1000;
+/// Maximum per-file byte size read during browser drag-and-drop (`16 MiB`).
+const MAX_DROP_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 /// Mount target and theme pair passed to [`mount`].
 #[derive(Debug, Clone)]
@@ -58,10 +62,91 @@ impl Root {
     }
 }
 
-/// Active browser mount handle. Dropping it detaches event listeners.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RoutingMode {
+    History,
+    Hash,
+}
+
+impl RoutingMode {
+    fn from_root(root: &DomElement) -> Self {
+        match root.get_attribute("data-routing").as_deref() {
+            Some("hash") => Self::Hash,
+            _ => Self::History,
+        }
+    }
+
+    fn current_route(self, window: &Window) -> Option<String> {
+        match self {
+            Self::History => {
+                let path = window.location().pathname().ok()?;
+                (!path.is_empty()).then_some(path)
+            }
+            Self::Hash => {
+                let raw = window.location().hash().ok()?;
+                let trimmed = raw.strip_prefix('#').unwrap_or(&raw);
+                if trimmed.is_empty() {
+                    None
+                } else if trimmed.starts_with('/') {
+                    Some(trimmed.to_string())
+                } else {
+                    Some(format!("/{trimmed}"))
+                }
+            }
+        }
+    }
+
+    fn format_url(self, route_path: &str) -> String {
+        match self {
+            Self::History => route_path.to_string(),
+            Self::Hash => {
+                if route_path.starts_with('#') {
+                    route_path.to_string()
+                } else if route_path.starts_with('/') {
+                    format!("#{route_path}")
+                } else {
+                    format!("#/{route_path}")
+                }
+            }
+        }
+    }
+}
+
+type RafClosure = Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>;
+
+struct ListenerRegistration {
+    target: web_sys::EventTarget,
+    kind: &'static str,
+    capture: bool,
+    closure: Closure<dyn FnMut(Event)>,
+}
+
+impl Drop for ListenerRegistration {
+    fn drop(&mut self) {
+        let _ = self.target.remove_event_listener_with_callback_and_bool(
+            self.kind,
+            self.closure.as_ref().unchecked_ref(),
+            self.capture,
+        );
+    }
+}
+
+/// Active browser mount handle. Dropping it detaches all event listeners and
+/// cancels any pending animation frame callback.
 pub struct Mounted {
-    _closures: Vec<Closure<dyn FnMut(Event)>>,
-    _raf: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>,
+    window: Window,
+    _listeners: Vec<ListenerRegistration>,
+    raf_id: Rc<RefCell<Option<i32>>>,
+    raf: RafClosure,
+}
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        if let Some(id) = self.raf_id.borrow_mut().take() {
+            let _ = self.window.cancel_animation_frame(id);
+        }
+        *self.raf.borrow_mut() = None;
+    }
 }
 
 struct ActiveDrag {
@@ -90,9 +175,12 @@ struct HostState<A: App, P: Performs<A>> {
     window: Window,
     document: Document,
     root: DomElement,
+    routing: RoutingMode,
+    last_route: String,
     turns: Turns<A, P>,
     boxes_ctx: Boxes,
     ui: HostUiState,
+    last_sights: HashMap<String, (BoxSight, usize)>,
     last_vdom: Option<VNode>,
     last_title: String,
     composing_part: Option<String>,
@@ -107,8 +195,8 @@ struct HostState<A: App, P: Performs<A>> {
     last_pinch_dist: Option<f32>,
     frame_times: Vec<f64>,
     pending_event_ts: Option<f64>,
-    raf_scheduled: bool,
-    raf_closure: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>,
+    raf_id: Rc<RefCell<Option<i32>>>,
+    raf_closure: RafClosure,
 }
 
 impl<A, P> HostState<A, P>
@@ -175,14 +263,16 @@ where
         match ask {
             Ask::Navigate(route) => {
                 if let Ok(history) = self.window.history() {
-                    let current = self.window.location().pathname().unwrap_or_default();
+                    let current = self.routing.current_route(&self.window).unwrap_or_default();
                     if current != route.path {
+                        let target = self.routing.format_url(&route.path);
                         let _ = if route.replace {
-                            history.replace_state_with_url(&JsValue::NULL, "", Some(&route.path))
+                            history.replace_state_with_url(&JsValue::NULL, "", Some(&target))
                         } else {
-                            history.push_state_with_url(&JsValue::NULL, "", Some(&route.path))
+                            history.push_state_with_url(&JsValue::NULL, "", Some(&target))
                         };
                     }
+                    self.last_route = route.path;
                 }
             }
             Ask::Notify {
@@ -220,6 +310,42 @@ where
         let screen_boxes = screen.boxes(&self.boxes_ctx);
         let next_overlay = screen_boxes.overlay.as_ref().map(|o| o.kind.clone());
         let focus_target = screen_boxes.focus.as_ref().map(|p| p.as_str().to_string());
+
+        // Track `BoxSight` changes (and growing `BoxSight::End` streams) so
+        // programmatic updates sync both virtualized window offsets and DOM
+        // `scrollTop` without fighting manual user scrolling, and prune stale
+        // `scroll_rows` entries for containers removed from the current view.
+        let mut current_sights = Vec::new();
+        let mut active_virtual = HashSet::new();
+        collect_screen_sights(&screen_boxes, &mut current_sights, &mut active_virtual);
+        self.ui
+            .scroll_rows
+            .retain(|part, _| active_virtual.contains(part));
+
+        let mut changed_sights = Vec::new();
+        let mut next_sights = HashMap::with_capacity(current_sights.len());
+        for (part, sight, total) in current_sights {
+            let prev = self.last_sights.get(&part).copied();
+            let sight_changed = prev.map(|(s, _)| s) != Some(sight);
+            let end_grew = matches!(prev, Some((BoxSight::End, prev_total)) if sight == BoxSight::End
+                && total > prev_total
+                && self
+                    .ui
+                    .scroll_rows
+                    .get(&part)
+                    .is_none_or(|&row| row.saturating_add(20) >= prev_total));
+            if prev.is_none() || sight_changed || end_grew {
+                if total > VIRTUALIZE_THRESHOLD {
+                    let target_row = sight_anchor(sight, total).unwrap_or(0);
+                    self.ui.scroll_rows.insert(part.clone(), target_row);
+                }
+                if prev.is_some() || sight != BoxSight::Start {
+                    changed_sights.push((part.clone(), sight, total));
+                }
+            }
+            next_sights.insert(part, (sight, total));
+        }
+        self.last_sights = next_sights;
 
         // Save triggering PartId before opening (or re-anchoring) an overlay.
         match &next_overlay {
@@ -272,8 +398,136 @@ where
             focus_no_scroll(&html);
         }
 
+        // Synchronize DOM scroll offsets for containers whose `BoxSight` changed.
+        self.sync_sights(&changed_sights);
+
         // Manage `<dialog>` modal/drawer open state, Popover anchor positioning, and focus restoration.
         self.sync_overlay(next_overlay, focus_target.as_deref());
+    }
+
+    fn sync_sights(&self, changed: &[(String, BoxSight, usize)]) {
+        for (part, sight, total) in changed {
+            let sel = format!("[data-part='{}']", css_escape(part));
+            let Ok(Some(el)) = self.root.query_selector(&sel) else {
+                continue;
+            };
+            let scroller = if el.scroll_height() > el.client_height() {
+                el.clone()
+            } else if let Ok(Some(anc)) = el.closest(".s-scroll, .s-stream") {
+                anc
+            } else {
+                el.clone()
+            };
+            match *sight {
+                BoxSight::Start => scroller.set_scroll_top(0),
+                BoxSight::End => scroller.set_scroll_top(scroller.scroll_height()),
+                BoxSight::Pointer(_) => {
+                    if let Ok(Some(active)) = el.query_selector("[aria-selected='true']") {
+                        let sr = scroller.get_bounding_client_rect();
+                        let ar = active.get_bounding_client_rect();
+                        if ar.top() < sr.top() {
+                            let delta = (sr.top() - ar.top()).ceil() as i32;
+                            scroller.set_scroll_top((scroller.scroll_top() - delta).max(0));
+                        } else if ar.bottom() > sr.bottom() {
+                            let delta = (ar.bottom() - sr.bottom()).ceil() as i32;
+                            scroller.set_scroll_top(scroller.scroll_top() + delta);
+                        }
+                    }
+                }
+                BoxSight::Row(row) => {
+                    if *total > 0 {
+                        let frac = (row as f64 / *total as f64).clamp(0.0, 1.0);
+                        let target_y = (frac * f64::from(scroller.scroll_height())).round() as i32;
+                        scroller.set_scroll_top(target_y);
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_container_scroll(&mut self, scroller: &DomElement) {
+        if !self.root.contains(Some(scroller.as_ref())) {
+            return;
+        }
+        // Ignore purely horizontal scroll containers (e.g. `ol.s-code-lines`
+        // with `overflow-x: auto` and no vertical overflow) so horizontal
+        // scrolling never overwrites vertical virtualized window offsets.
+        if scroller.scroll_height() <= scroller.client_height() {
+            return;
+        }
+        let mut virtual_els = Vec::new();
+        if scroller.has_attribute("data-virtual-part") {
+            virtual_els.push(scroller.clone());
+        } else if let Ok(nodes) = scroller.query_selector_all("[data-virtual-part]") {
+            for idx in 0..nodes.length() {
+                if let Some(node) = nodes.item(idx)
+                    && let Ok(el) = node.dyn_into::<DomElement>()
+                {
+                    virtual_els.push(el);
+                }
+            }
+        }
+        if virtual_els.is_empty() {
+            return;
+        }
+
+        let mut changed = false;
+        let scroller_rect = scroller.get_bounding_client_rect();
+        let client_h = f64::from(scroller.client_height()).max(0.0);
+        for vel in virtual_els {
+            let Some(part) = vel.get_attribute("data-virtual-part") else {
+                continue;
+            };
+            let Some(total) = vel
+                .get_attribute("data-total-rows")
+                .and_then(|s| s.parse::<usize>().ok())
+            else {
+                continue;
+            };
+            if total <= VIRTUALIZE_THRESHOLD {
+                continue;
+            }
+            let cur_start = vel
+                .get_attribute("data-window-start")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            let cur_end = vel
+                .get_attribute("data-window-end")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(total);
+
+            let row = if scroller.is_same_node(Some(vel.as_ref())) {
+                let scroll_top = f64::from(scroller.scroll_top()).max(0.0);
+                let scroll_h = f64::from(scroller.scroll_height()).max(1.0);
+                let center = (scroll_top + client_h * 0.5).min(scroll_h);
+                ((center / scroll_h) * (total as f64))
+                    .floor()
+                    .clamp(0.0, (total - 1) as f64) as usize
+            } else {
+                let vr = vel.get_bounding_client_rect();
+                let vh = vr.height().max(1.0);
+                let offset_into_vel = (scroller_rect.top() - vr.top()).max(0.0);
+                let center = (offset_into_vel + client_h * 0.5).min(vh);
+                ((center / vh) * (total as f64))
+                    .floor()
+                    .clamp(0.0, (total - 1) as f64) as usize
+            };
+
+            let margin = 15usize;
+            let near_top = cur_start > 0 && row < cur_start.saturating_add(margin);
+            let near_bottom = cur_end < total && row.saturating_add(margin) >= cur_end;
+            let outside = row < cur_start || row >= cur_end;
+            if outside || near_top || near_bottom {
+                let (new_start, new_end) = virtual_window(total, Some(row), None);
+                if (new_start, new_end) != (cur_start, cur_end) {
+                    self.ui.scroll_rows.insert(part, row);
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.render_and_patch();
+        }
     }
 
     fn reposition_popover(&self, anchor: &str) -> Option<HtmlElement> {
@@ -408,19 +662,19 @@ where
     }
 
     fn schedule_frame_timing(&mut self) {
-        if self.raf_scheduled {
+        if self.raf_id.borrow().is_some() {
             return;
         }
         if let Some(cb) = self.raf_closure.borrow().as_ref() {
             let func: &Function = cb.as_ref().unchecked_ref();
-            if self.window.request_animation_frame(func).is_ok() {
-                self.raf_scheduled = true;
+            if let Ok(id) = self.window.request_animation_frame(func) {
+                *self.raf_id.borrow_mut() = Some(id);
             }
         }
     }
 
     fn record_frame_done(&mut self) {
-        self.raf_scheduled = false;
+        *self.raf_id.borrow_mut() = None;
         if let Some(start) = self.pending_event_ts.take() {
             let elapsed = (self.now_ms() - start).max(0.0);
             if self.frame_times.len() >= FRAME_RING_CAP {
@@ -448,6 +702,119 @@ fn focus_no_scroll(el: &HtmlElement) {
 
 fn css_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\'', "\\'")
+}
+
+fn apply_theme_cssom(document: &Document, theme: &Theme) {
+    let Some(doc_el) = document.document_element() else {
+        return;
+    };
+    let Ok(html) = doc_el.dyn_into::<HtmlElement>() else {
+        return;
+    };
+    let scheme = theme_color_scheme(theme);
+    let _ = html.set_attribute("data-theme", scheme);
+    let style = html.style();
+    let _ = style.set_property("color-scheme", scheme);
+    for (name, value) in theme_css_properties(theme) {
+        let _ = style.set_property(name, &value);
+    }
+}
+
+fn collect_screen_sights(
+    screen: &ScreenBoxes,
+    out: &mut Vec<(String, BoxSight, usize)>,
+    active_virtual: &mut HashSet<String>,
+) {
+    if let Some(chrome) = &screen.chrome {
+        collect_element_sights(chrome, out, active_virtual);
+    }
+    if let Some(about) = &screen.about {
+        collect_element_sights(about, out, active_virtual);
+    }
+    if let Some(side) = &screen.side {
+        collect_element_sights(side, out, active_virtual);
+    }
+    collect_element_sights(&screen.main, out, active_virtual);
+    if let Some(meter) = &screen.meter {
+        collect_element_sights(meter, out, active_virtual);
+    }
+    if let Some(notice) = &screen.notice {
+        collect_element_sights(notice, out, active_virtual);
+    }
+    if let Some(legend) = &screen.legend {
+        collect_element_sights(legend, out, active_virtual);
+    }
+    if let Some(anywhere) = &screen.anywhere {
+        collect_element_sights(anywhere, out, active_virtual);
+    }
+    if let Some(overlay) = &screen.overlay {
+        collect_element_sights(&overlay.body, out, active_virtual);
+        if let Some(leg) = &overlay.legend {
+            collect_element_sights(leg, out, active_virtual);
+        }
+    }
+}
+
+fn collect_element_sights(
+    el: &Element,
+    out: &mut Vec<(String, BoxSight, usize)>,
+    active_virtual: &mut HashSet<String>,
+) {
+    match el {
+        Element::Scroll {
+            part, sight, child, ..
+        } => {
+            out.push((part.as_str().to_string(), *sight, 0));
+            collect_element_sights(child, out, active_virtual);
+        }
+        Element::List {
+            part, sight, items, ..
+        } => {
+            let id = part.as_str().to_string();
+            active_virtual.insert(id.clone());
+            out.push((id, *sight, items.len()));
+            for item in items {
+                collect_element_sights(item, out, active_virtual);
+            }
+        }
+        Element::Stream {
+            part, sight, rows, ..
+        } => {
+            let id = part.as_str().to_string();
+            active_virtual.insert(id.clone());
+            out.push((id, *sight, rows.len()));
+            for row in rows {
+                collect_element_sights(row, out, active_virtual);
+            }
+        }
+        Element::Code { part, lines, .. } => {
+            active_virtual.insert(part.as_str().to_string());
+            for line in lines {
+                if let Some(under) = &line.under {
+                    collect_element_sights(under, out, active_virtual);
+                }
+            }
+        }
+        Element::Stack { children, .. } | Element::Grid { children, .. } => {
+            for child in children {
+                collect_element_sights(child, out, active_virtual);
+            }
+        }
+        Element::Panel { child, .. }
+        | Element::Group { child, .. }
+        | Element::Fold { body: child, .. }
+        | Element::Pick { content: child, .. } => {
+            collect_element_sights(child, out, active_virtual);
+        }
+        Element::Split {
+            primary, secondary, ..
+        } => {
+            collect_element_sights(primary, out, active_virtual);
+            collect_element_sights(secondary, out, active_virtual);
+        }
+        Element::Memo { child, .. } => collect_element_sights(child, out, active_virtual),
+        _ => {}
+    }
 }
 
 /// Mounts `app` and `performer` onto the DOM element matched by `selector`
@@ -482,29 +849,51 @@ where
         .document()
         .ok_or_else(|| "missing document".to_string())?;
 
-    // Inject adaptive stylesheet if none is linked or embedded.
-    if document
-        .query_selector("link[href$='surco.css'], style[data-surco-style]")
-        .ok()
-        .flatten()
-        .is_none()
-        && let Some(head) = document.head()
-        && let Ok(style_el) = document.create_element("style")
-    {
-        let _ = style_el.set_attribute("data-surco-style", "1");
-        style_el.set_text_content(Some(&adaptive_stylesheet()));
-        let _ = head.append_child(&style_el);
+    let mut listeners: Vec<ListenerRegistration> = Vec::new();
+
+    // Apply custom `Root.dark`/`Root.light` themes via CSSOM (`setProperty`),
+    // never injecting CSP-blocked `<style>` elements.
+    if root.dark != Theme::dark() || root.light != Theme::light() {
+        let dark_theme = root.dark;
+        let light_theme = root.light;
+        let mql = window
+            .match_media("(prefers-color-scheme: dark)")
+            .ok()
+            .flatten();
+        let is_dark = mql.as_ref().is_some_and(|m| m.matches());
+        apply_theme_cssom(&document, if is_dark { &dark_theme } else { &light_theme });
+        if let Some(mql) = mql {
+            let mql_target: web_sys::EventTarget = mql.clone().into();
+            let doc_clone = document.clone();
+            listeners.push(attach_listener(
+                &mql_target,
+                "change",
+                move |_ev: Event| {
+                    let theme = if mql.matches() {
+                        &dark_theme
+                    } else {
+                        &light_theme
+                    };
+                    apply_theme_cssom(&doc_clone, theme);
+                },
+            )?);
+        }
     }
 
-    let raf_closure: Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>> = Rc::new(RefCell::new(None));
+    let routing = RoutingMode::from_root(&root.element);
+    let raf_id: Rc<RefCell<Option<i32>>> = Rc::new(RefCell::new(None));
+    let raf_closure: RafClosure = Rc::new(RefCell::new(None));
     let mailbox = Mailbox::new(None);
     let state = Rc::new(RefCell::new(HostState {
         window: window.clone(),
         document: document.clone(),
         root: root.element.clone(),
+        routing,
+        last_route: String::new(),
         turns: Turns::new(app, performer, mailbox),
         boxes_ctx: Boxes::default(),
         ui: HostUiState::default(),
+        last_sights: HashMap::new(),
         last_vdom: None,
         last_title: String::new(),
         composing_part: None,
@@ -519,7 +908,7 @@ where
         last_pinch_dist: None,
         frame_times: Vec::with_capacity(64),
         pending_event_ts: None,
-        raf_scheduled: false,
+        raf_id: Rc::clone(&raf_id),
         raf_closure: Rc::clone(&raf_closure),
     }));
 
@@ -541,21 +930,20 @@ where
             st.handle_ask(ask);
         }
         st.render_and_patch();
-        if let Ok(path) = window.location().pathname()
-            && !path.is_empty()
+        if let Some(path) = st.routing.current_route(&window)
             && path != "/"
         {
+            st.last_route = path.clone();
             st.dispatch(Input::Navigate(Route::replace(path)), None);
         }
     }
 
-    let mut closures: Vec<Closure<dyn FnMut(Event)>> = Vec::new();
     let root_target: web_sys::EventTarget = root.element.clone().into();
     let win_target: web_sys::EventTarget = window.clone().into();
     let doc_target: web_sys::EventTarget = document.clone().into();
 
     // Keydown on window so shortcuts work even when focus is on body or a dialog.
-    closures.push(attach_listener(&win_target, "keydown", {
+    listeners.push(attach_listener(&win_target, "keydown", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let Ok(ke) = ev.dyn_into::<KeyboardEvent>() else {
@@ -602,17 +990,18 @@ where
                                     && let Ok(next_el) = next_node.dyn_into::<DomElement>()
                                     && let Some(val) = next_el.get_attribute("data-value")
                                 {
-                                    ke.prevent_default();
-                                    if let Ok(html) = next_el.dyn_into::<HtmlElement>() {
-                                        focus_no_scroll(&html);
-                                    }
-                                    st.dispatch(
+                                    if st.dispatch(
                                         Input::Select {
                                             field: PartId::new(part),
                                             value: val,
                                         },
                                         Some(ts),
-                                    );
+                                    ) {
+                                        ke.prevent_default();
+                                        if let Ok(html) = next_el.dyn_into::<HtmlElement>() {
+                                            focus_no_scroll(&html);
+                                        }
+                                    }
                                     return;
                                 }
                             }
@@ -624,14 +1013,15 @@ where
                     if (is_space || is_unchecked_enter)
                         && let Some(value) = el.get_attribute("data-value")
                     {
-                        ke.prevent_default();
-                        st.dispatch(
+                        if st.dispatch(
                             Input::Select {
                                 field: PartId::new(part),
                                 value,
                             },
                             Some(ts),
-                        );
+                        ) {
+                            ke.prevent_default();
+                        }
                         return;
                     }
                 }
@@ -652,13 +1042,14 @@ where
                     return;
                 }
             }
-            ke.prevent_default();
-            st.dispatch(Input::Key(stroke), Some(ts));
+            if st.dispatch(Input::Key(stroke), Some(ts)) {
+                ke.prevent_default();
+            }
         }
     })?);
 
     // Click delegation at root (Button, Pick, Copy, Canvas box/edge, Notify, Popover outside click).
-    closures.push(attach_listener(&root_target, "click", {
+    listeners.push(attach_listener(&root_target, "click", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let Ok(me) = ev.dyn_into::<MouseEvent>() else {
@@ -772,7 +1163,6 @@ where
                     ),
                     Some(ts),
                 );
-                return;
             }
         }
     })?);
@@ -780,7 +1170,7 @@ where
     // Delegated secondary-click / context menu (`Input::Context(PartId)`).
     // Calls `prevent_default()` ONLY when the application returns `Step::handled()`
     // so unhandled elements keep the browser's native context menu.
-    closures.push(attach_listener(&root_target, "contextmenu", {
+    listeners.push(attach_listener(&root_target, "contextmenu", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let ts = ev.time_stamp();
@@ -828,7 +1218,7 @@ where
     })?);
 
     // Controlled Field `input`, `compositionstart`, and `compositionend`.
-    closures.push(attach_listener(&root_target, "compositionstart", {
+    listeners.push(attach_listener(&root_target, "compositionstart", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             if let Ok(ce) = ev.dyn_into::<CompositionEvent>()
@@ -841,7 +1231,7 @@ where
         }
     })?);
 
-    closures.push(attach_listener(&root_target, "compositionend", {
+    listeners.push(attach_listener(&root_target, "compositionend", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let ts = ev.time_stamp();
@@ -865,7 +1255,7 @@ where
         }
     })?);
 
-    closures.push(attach_listener(&root_target, "input", {
+    listeners.push(attach_listener(&root_target, "input", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let ts = ev.time_stamp();
@@ -892,7 +1282,7 @@ where
     })?);
 
     // `Select` and `Toggle` change events.
-    closures.push(attach_listener(&root_target, "change", {
+    listeners.push(attach_listener(&root_target, "change", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let ts = ev.time_stamp();
@@ -930,7 +1320,7 @@ where
     })?);
 
     // Emit `Input::Focus(PartId)` when focus enters an interactive `[data-part]` control.
-    closures.push(attach_listener(&root_target, "focusin", {
+    listeners.push(attach_listener(&root_target, "focusin", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let ts = ev.time_stamp();
@@ -955,7 +1345,7 @@ where
         }
     })?);
 
-    closures.push(attach_listener(&root_target, "focusout", {
+    listeners.push(attach_listener(&root_target, "focusout", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             if let Ok(mut st) = state.try_borrow_mut() {
@@ -971,11 +1361,11 @@ where
     })?);
 
     // Drag and drop (`Input::Drop`).
-    closures.push(attach_listener(&root_target, "dragover", |ev: Event| {
+    listeners.push(attach_listener(&root_target, "dragover", |ev: Event| {
         ev.prevent_default();
     })?);
 
-    closures.push(attach_listener(&root_target, "drop", {
+    listeners.push(attach_listener(&root_target, "drop", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let Ok(de) = ev.dyn_into::<DragEvent>() else {
@@ -992,21 +1382,62 @@ where
             let Some(dt) = de.data_transfer() else {
                 return;
             };
-            if let Some(files) = dt.files()
-                && files.length() > 0
-                && let Some(file) = files.item(0)
-            {
-                let dropped = Dropped::File {
-                    name: file.name(),
-                    bytes: Vec::new(),
-                };
-                state.borrow_mut().dispatch(
-                    Input::Drop {
-                        target: PartId::new(part),
-                        items: vec![dropped],
-                    },
-                    Some(ts),
-                );
+            let mut dropped_files = Vec::new();
+            if let Some(files) = dt.files() {
+                for idx in 0..files.length() {
+                    if let Some(file) = files.item(idx) {
+                        dropped_files.push(file);
+                    }
+                }
+            }
+            if !dropped_files.is_empty() {
+                let weak_state = Rc::downgrade(&state);
+                spawn_local(async move {
+                    let mut items = Vec::new();
+                    let mut oversize_name: Option<String> = None;
+                    for file in dropped_files {
+                        let name = file.name();
+                        let size = file.size();
+                        if !size.is_finite() || size > MAX_DROP_FILE_BYTES as f64 {
+                            if oversize_name.is_none() {
+                                oversize_name = Some(name);
+                            }
+                            continue;
+                        }
+                        if let Ok(buf) = JsFuture::from(file.array_buffer()).await {
+                            let bytes = Uint8Array::new(&buf).to_vec();
+                            if bytes.len() <= MAX_DROP_FILE_BYTES {
+                                items.push(Dropped::File { name, bytes });
+                            } else if oversize_name.is_none() {
+                                oversize_name = Some(name);
+                            }
+                        }
+                    }
+                    let Some(state) = weak_state.upgrade() else {
+                        return;
+                    };
+                    let Ok(mut st) = state.try_borrow_mut() else {
+                        return;
+                    };
+                    if !items.is_empty() {
+                        // Start frame timing at dispatch time (do not bill async file I/O to frame time).
+                        st.dispatch(
+                            Input::Drop {
+                                target: PartId::new(part),
+                                items,
+                            },
+                            None,
+                        );
+                    }
+                    if let Some(name) = oversize_name {
+                        st.ui.notification = Some((
+                            "File too large".to_string(),
+                            format!("{name} exceeds the 16 MiB limit"),
+                        ));
+                        st.notify_action = None;
+                        st.render_and_patch();
+                    }
+                });
                 return;
             }
             if let Ok(text) = dt.get_data("text/plain")
@@ -1024,7 +1455,7 @@ where
     })?);
 
     // Pointer events for Canvas pan/pinch/port-drag and Split divider resize.
-    closures.push(attach_listener(&root_target, "pointerdown", {
+    listeners.push(attach_listener(&root_target, "pointerdown", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let Ok(pe) = ev.dyn_into::<PointerEvent>() else {
@@ -1092,7 +1523,7 @@ where
         }
     })?);
 
-    closures.push(attach_listener(&root_target, "pointermove", {
+    listeners.push(attach_listener(&root_target, "pointermove", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let Ok(pe) = ev.dyn_into::<PointerEvent>() else {
@@ -1195,7 +1626,7 @@ where
         }
     })?);
 
-    closures.push(attach_listener(&root_target, "pointerup", {
+    listeners.push(attach_listener(&root_target, "pointerup", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let Ok(pe) = ev.dyn_into::<PointerEvent>() else {
@@ -1240,7 +1671,7 @@ where
     })?);
 
     // Cancelled pointer ends gesture cleanly without mutating application state.
-    closures.push(attach_listener(&root_target, "pointercancel", {
+    listeners.push(attach_listener(&root_target, "pointercancel", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             if let Ok(pe) = ev.dyn_into::<PointerEvent>() {
@@ -1257,54 +1688,83 @@ where
         }
     })?);
 
-    // Wheel / Ctrl+wheel trackpad pinch on Canvas.
-    closures.push(attach_listener(&root_target, "wheel", {
-        let state = Rc::clone(&state);
-        move |ev: Event| {
-            let Ok(we) = ev.dyn_into::<WheelEvent>() else {
-                return;
-            };
-            let Some(target) = we.target().and_then(|t| t.dyn_into::<DomElement>().ok()) else {
-                return;
-            };
-            let Ok(Some(wrap)) = target.closest("[data-canvas]") else {
-                return;
-            };
-            let Some(part) = wrap.get_attribute("data-part") else {
-                return;
-            };
-            we.prevent_default();
-            let mut st = state.borrow_mut();
-            let entry = st
-                .ui
-                .canvas_transforms
-                .entry(part)
-                .or_insert((0.0, 0.0, 1.0));
-            if we.ctrl_key() {
-                let factor = if we.delta_y() < 0.0 { 1.1 } else { 0.9 };
-                entry.2 = (entry.2 * factor).clamp(0.25, 4.0);
-            } else {
-                entry.0 -= we.delta_x() as f32;
-                entry.1 -= we.delta_y() as f32;
+    // Wheel / Ctrl+wheel trackpad pinch on Canvas (explicitly non-passive).
+    listeners.push(attach_listener_with_options(
+        &root_target,
+        "wheel",
+        false,
+        false,
+        {
+            let state = Rc::clone(&state);
+            move |ev: Event| {
+                let Ok(we) = ev.dyn_into::<WheelEvent>() else {
+                    return;
+                };
+                let Some(target) = we.target().and_then(|t| t.dyn_into::<DomElement>().ok()) else {
+                    return;
+                };
+                let Ok(Some(wrap)) = target.closest("[data-canvas]") else {
+                    return;
+                };
+                let Some(part) = wrap.get_attribute("data-part") else {
+                    return;
+                };
+                we.prevent_default();
+                let mut st = state.borrow_mut();
+                let entry = st
+                    .ui
+                    .canvas_transforms
+                    .entry(part)
+                    .or_insert((0.0, 0.0, 1.0));
+                if we.ctrl_key() {
+                    let factor = if we.delta_y() < 0.0 { 1.1 } else { 0.9 };
+                    entry.2 = (entry.2 * factor).clamp(0.25, 4.0);
+                } else {
+                    entry.0 -= we.delta_x() as f32;
+                    entry.1 -= we.delta_y() as f32;
+                }
+                st.render_and_patch();
             }
-            st.render_and_patch();
-        }
-    })?);
+        },
+    )?);
 
     // Browser Back/Forward (`popstate`) -> `Input::Navigate`.
-    closures.push(attach_listener(&win_target, "popstate", {
+    listeners.push(attach_listener(&win_target, "popstate", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let ts = ev.time_stamp();
             let mut st = state.borrow_mut();
-            if let Ok(path) = st.window.location().pathname() {
+            let path = st
+                .routing
+                .current_route(&st.window)
+                .unwrap_or_else(|| "/".to_string());
+            if st.last_route != path {
+                st.last_route = path.clone();
                 st.dispatch(Input::Navigate(Route::replace(path)), Some(ts));
             }
         }
     })?);
 
+    if routing == RoutingMode::Hash {
+        listeners.push(attach_listener(&win_target, "hashchange", {
+            let state = Rc::clone(&state);
+            move |ev: Event| {
+                let ts = ev.time_stamp();
+                let mut st = state.borrow_mut();
+                let path = st
+                    .routing
+                    .current_route(&st.window)
+                    .unwrap_or_else(|| "/".to_string());
+                if st.last_route != path {
+                    st.last_route = path.clone();
+                    st.dispatch(Input::Navigate(Route::replace(path)), Some(ts));
+                }
+            }
+        })?);
+    }
+
     // Visibility change -> immediate `Pulse` when tab becomes visible again.
-    closures.push(attach_listener(&doc_target, "visibilitychange", {
+    listeners.push(attach_listener(&doc_target, "visibilitychange", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let ts = ev.time_stamp();
@@ -1317,7 +1777,7 @@ where
     })?);
 
     // Viewport resize -> re-evaluate `View.beside` and keep open Popover clamped.
-    closures.push(attach_listener(&win_target, "resize", {
+    listeners.push(attach_listener(&win_target, "resize", {
         let state = Rc::clone(&state);
         move |ev: Event| {
             let ts = ev.time_stamp();
@@ -1330,52 +1790,84 @@ where
         }
     })?);
 
-    // Capture-phase scroll -> keep fixed-position Popover anchored to its scrolled trigger.
-    closures.push(attach_capture_listener(&win_target, "scroll", {
-        let state = Rc::clone(&state);
-        move |_ev: Event| {
-            if let Ok(st) = state.try_borrow()
-                && let Some(anchor) = st.last_popover_anchor.as_deref()
-            {
-                let _ = st.reposition_popover(anchor);
+    // Capture-phase passive scroll -> keep anchored Popover clamped AND sync
+    // virtualized container scroll offsets into `ui.scroll_rows`.
+    listeners.push(attach_listener_with_options(
+        &win_target,
+        "scroll",
+        true,
+        true,
+        {
+            let state = Rc::clone(&state);
+            move |ev: Event| {
+                if let Ok(mut st) = state.try_borrow_mut() {
+                    if let Some(anchor) = st.last_popover_anchor.clone() {
+                        let _ = st.reposition_popover(&anchor);
+                    }
+                    if let Some(target) = ev.target().and_then(|t| t.dyn_into::<DomElement>().ok())
+                    {
+                        st.handle_container_scroll(&target);
+                    }
+                }
             }
-        }
-    })?);
+        },
+    )?);
 
     Ok(Mounted {
-        _closures: closures,
-        _raf: raf_closure,
+        window,
+        _listeners: listeners,
+        raf_id,
+        raf: raf_closure,
     })
 }
 
 fn attach_listener<F>(
     target: &web_sys::EventTarget,
-    kind: &str,
+    kind: &'static str,
     handler: F,
-) -> Result<Closure<dyn FnMut(Event)>, String>
+) -> Result<ListenerRegistration, String>
 where
     F: FnMut(Event) + 'static,
 {
-    let cb = Closure::wrap(Box::new(handler) as Box<dyn FnMut(Event)>);
+    let closure = Closure::wrap(Box::new(handler) as Box<dyn FnMut(Event)>);
     target
-        .add_event_listener_with_callback(kind, cb.as_ref().unchecked_ref())
+        .add_event_listener_with_callback(kind, closure.as_ref().unchecked_ref())
         .map_err(|_| format!("addEventListener({kind}) failed"))?;
-    Ok(cb)
+    Ok(ListenerRegistration {
+        target: target.clone(),
+        kind,
+        capture: false,
+        closure,
+    })
 }
 
-fn attach_capture_listener<F>(
+fn attach_listener_with_options<F>(
     target: &web_sys::EventTarget,
-    kind: &str,
+    kind: &'static str,
+    capture: bool,
+    passive: bool,
     handler: F,
-) -> Result<Closure<dyn FnMut(Event)>, String>
+) -> Result<ListenerRegistration, String>
 where
     F: FnMut(Event) + 'static,
 {
-    let cb = Closure::wrap(Box::new(handler) as Box<dyn FnMut(Event)>);
+    let closure = Closure::wrap(Box::new(handler) as Box<dyn FnMut(Event)>);
+    let opts = AddEventListenerOptions::new();
+    opts.set_capture(capture);
+    opts.set_passive(passive);
     target
-        .add_event_listener_with_callback_and_bool(kind, cb.as_ref().unchecked_ref(), true)
-        .map_err(|_| format!("addEventListener({kind}, capture) failed"))?;
-    Ok(cb)
+        .add_event_listener_with_callback_and_add_event_listener_options(
+            kind,
+            closure.as_ref().unchecked_ref(),
+            &opts,
+        )
+        .map_err(|_| format!("addEventListener({kind}, options) failed"))?;
+    Ok(ListenerRegistration {
+        target: target.clone(),
+        kind,
+        capture,
+        closure,
+    })
 }
 
 fn utf16_to_utf8(text: &str, utf16_idx: usize) -> usize {

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use surco_catalog::{Family, StoryKind, catalog};
 use surco_core::components::{Code, Heading, Prose};
 use surco_core::{Doc, Glyphs, Input, Motion, Posture, View};
+use surco_web::csp::static_page_csp_meta;
 use surco_web::{Page, adaptive_stylesheet, esc};
 
 /// Summary returned by [`export_static`].
@@ -18,8 +19,19 @@ pub struct ExportSummary {
 }
 
 /// Exports the entire Surco catalog as self-contained static HTML pages under
-/// `out_dir`, plus `index.html` and `style.css`.
+/// `out_dir`, plus `index.html`, `style.css`, and (when present) the browser
+/// bundle under `app/` stamped with `data-routing="hash"`.
 pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
+    let discovered = find_web_bundle_dir();
+    export_static_with_bundle(out_dir, discovered.as_deref())
+}
+
+/// Exports the Surco catalog to `out_dir`, optionally embedding the browser
+/// bundle from `bundle_dir` under `app/` with hash routing enabled.
+pub fn export_static_with_bundle(
+    out_dir: &Path,
+    bundle_dir: Option<&Path>,
+) -> io::Result<ExportSummary> {
     fs::create_dir_all(out_dir)?;
     fs::write(out_dir.join("style.css"), adaptive_stylesheet())?;
 
@@ -81,9 +93,11 @@ pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
     }
 
     let mut has_web_app = false;
-    if let Some(bundle_dir) = find_web_bundle_dir()
-        && copy_web_bundle(&bundle_dir, out_dir).is_ok()
+    if let Some(bundle_dir) = bundle_dir
+        && bundle_dir.join("index.html").is_file()
+        && bundle_dir.join("pkg").is_dir()
     {
+        copy_web_bundle(bundle_dir, out_dir)?;
         has_web_app = true;
     }
 
@@ -113,7 +127,27 @@ fn find_web_bundle_dir() -> Option<PathBuf> {
 
 fn copy_web_bundle(src: &Path, dest: &Path) -> io::Result<()> {
     let app_dir = dest.join("app");
-    copy_dir_recursive(src, &app_dir)
+    copy_dir_recursive(src, &app_dir)?;
+    let index_path = app_dir.join("index.html");
+    if index_path.is_file() {
+        let html = fs::read_to_string(&index_path)?;
+        let stamped = stamp_hash_routing(&html);
+        fs::write(&index_path, stamped)?;
+    }
+    Ok(())
+}
+
+fn stamp_hash_routing(html: &str) -> String {
+    if html.contains(r#"data-routing="history""#) {
+        html.replace(r#"data-routing="history""#, r#"data-routing="hash""#)
+    } else if html.contains(r#"id="surco-root""#) && !html.contains("data-routing=") {
+        html.replace(
+            r#"id="surco-root""#,
+            r#"id="surco-root" data-routing="hash""#,
+        )
+    } else {
+        html.to_string()
+    }
 }
 
 fn copy_dir_recursive(src: &Path, dest: &Path) -> io::Result<()> {
@@ -159,8 +193,9 @@ fn render_index(
         ""
     };
     let css = adaptive_stylesheet();
+    let csp = static_page_csp_meta(None);
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'\">\n<title>Surco Catalog</title>\n<style>\n{css}\n</style>\n</head>\n<body>\n<main class=\"s-doc s-stack s-axis-v s-gap-lg\" style=\"max-width:60rem;margin:0 auto\">\n<header><h1 class=\"s-type-title1\">Surco Catalog</h1><p class=\"s-type-caption\">{story_count} stories across {} families</p>{app_banner}</header>\n{sections}\n</main>\n</body>\n</html>\n",
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n<title>Surco Catalog</title>\n<style>\n{css}\n</style>\n</head>\n<body>\n<main class=\"s-doc s-stack s-axis-v s-gap-lg\" style=\"max-width:60rem;margin:0 auto\">\n<header><h1 class=\"s-type-title1\">Surco Catalog</h1><p class=\"s-type-caption\">{story_count} stories across {} families</p>{app_banner}</header>\n{sections}\n</main>\n</body>\n</html>\n",
         by_family.len()
     )
 }

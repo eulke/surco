@@ -1,5 +1,40 @@
-//! Pure-Rust SHA-256 + base64 encoder for strict Content-Security-Policy
-//! inline script hashes (`'sha256-...'`).
+//! Canonical Content-Security-Policy definitions and pure-Rust SHA-256 + base64
+//! encoder for strict inline script hashes (`'sha256-...'`).
+//!
+//! Per W3C CSP3 §8.1, `frame-ancestors` is valid only in HTTP response headers
+//! and must not appear in `<meta http-equiv="Content-Security-Policy">`.
+
+macro_rules! web_app_csp_meta_lit {
+    () => {
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'"
+    };
+}
+
+/// Strict CSP policy for interactive WebAssembly bundles embedded in `<meta>`.
+///
+/// Omits `frame-ancestors` per W3C CSP3 §8.1 while keeping `style-src 'self'`
+/// (no `<style>` tag injection) and `style-src-attr 'unsafe-inline'` for
+/// CSSOM/layout style properties.
+pub const WEB_APP_CSP_META: &str = web_app_csp_meta_lit!();
+
+/// Strict CSP policy for HTTP `Content-Security-Policy` headers serving
+/// interactive WebAssembly bundles.
+pub const WEB_APP_CSP_HEADER: &str = concat!(web_app_csp_meta_lit!(), "; frame-ancestors 'none'");
+
+/// Builds the `<meta>` CSP policy for static exported HTML pages.
+///
+/// Permits both linked same-origin stylesheets (`'self'`) and embedded
+/// `<style>` blocks (`'unsafe-inline'`), and authorizes only the hashed copy
+/// script when `script_hash` is provided. Omits `frame-ancestors` per CSP3 §8.1.
+#[must_use]
+pub fn static_page_csp_meta(script_hash: Option<&str>) -> String {
+    match script_hash.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(hash) => format!(
+            "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src {hash}; img-src 'self'; font-src 'self'; base-uri 'none'"
+        ),
+        None => "default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; base-uri 'none'".to_string(),
+    }
+}
 
 const K: [u32; 64] = [
     0x428a_2f98,
@@ -187,5 +222,27 @@ mod tests {
             script_hash("abc"),
             "'sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0='"
         );
+    }
+
+    #[test]
+    fn csp_policies_follow_csp3_meta_and_header_rules() {
+        assert!(!WEB_APP_CSP_META.contains("frame-ancestors"));
+        assert!(WEB_APP_CSP_META.contains("style-src 'self'"));
+        assert!(WEB_APP_CSP_META.contains("style-src-attr 'unsafe-inline'"));
+        assert!(WEB_APP_CSP_META.contains("base-uri 'none'"));
+
+        assert!(WEB_APP_CSP_HEADER.starts_with(WEB_APP_CSP_META));
+        assert!(WEB_APP_CSP_HEADER.contains("frame-ancestors 'none'"));
+
+        let hashed = static_page_csp_meta(Some("'sha256-abc='"));
+        assert!(!hashed.contains("frame-ancestors"));
+        assert!(hashed.contains("style-src 'self' 'unsafe-inline'"));
+        assert!(hashed.contains("script-src 'sha256-abc='"));
+        assert!(hashed.contains("base-uri 'none'"));
+
+        let no_script = static_page_csp_meta(None);
+        assert!(!no_script.contains("frame-ancestors"));
+        assert!(!no_script.contains("script-src"));
+        assert!(no_script.contains("style-src 'self' 'unsafe-inline'"));
     }
 }

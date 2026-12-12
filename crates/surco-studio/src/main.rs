@@ -23,8 +23,7 @@ use surco_core::components::{Cell, Column, Headline, Holds, Problem, Prose, Row,
 use surco_core::{Doc, Leaving, Mark, NoopPerformer};
 use surco_studio::{StudioApp, export_static, export_summary_doc};
 use surco_tui::{Config, run};
-
-const WEB_CSP: &str = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'";
+use surco_web::csp::WEB_APP_CSP_HEADER;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -194,13 +193,24 @@ fn handle_http(mut stream: TcpStream, root: &Path) {
     if !target.is_file() && !rel.contains('.') {
         target = root.join("index.html");
     }
-    let Ok(body) = fs::read(&target) else {
+    let Ok(mut body) = fs::read(&target) else {
         let _ = write!(
             stream,
             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         );
         return;
     };
+    // Root-mounted History SPA servers serve `index.html` at arbitrary route
+    // depths (e.g. `/story/foo`), so anchor relative `./surco.css` and `./boot.js`
+    // to `/` while leaving the on-disk bundle relative for subpath exports.
+    if target.extension().and_then(|e| e.to_str()) == Some("html")
+        && let Ok(html) = String::from_utf8(body.clone())
+    {
+        body = html
+            .replace(r#"href="./surco.css""#, r#"href="/surco.css""#)
+            .replace(r#"src="./boot.js""#, r#"src="/boot.js""#)
+            .into_bytes();
+    }
     let mime = match target.extension().and_then(|e| e.to_str()) {
         Some("html") => "text/html; charset=utf-8",
         Some("js" | "mjs") => "text/javascript; charset=utf-8",
@@ -210,7 +220,7 @@ fn handle_http(mut stream: TcpStream, root: &Path) {
         _ => "application/octet-stream",
     };
     let header = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nContent-Security-Policy: {WEB_CSP}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nContent-Security-Policy: {WEB_APP_CSP_HEADER}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());

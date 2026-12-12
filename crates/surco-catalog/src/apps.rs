@@ -336,6 +336,18 @@ impl App for Catalog200App {
                 self.overlay_open = true;
                 Step::handled()
             }
+            Input::Pick(part) => {
+                if let Some(seg) = part.as_str().rsplit('/').next()
+                    && let Some(idx_str) = seg.strip_prefix("row-")
+                    && let Ok(idx) = idx_str.parse::<usize>()
+                    && idx < self.total
+                {
+                    self.selected = idx;
+                    Step::handled()
+                } else {
+                    Step::ignored()
+                }
+            }
             Input::Key(Stroke::Char('q')) | Input::Key(Stroke::Interrupt) => {
                 Step::leave(Leaving::Done)
             }
@@ -434,7 +446,29 @@ impl App for CanvasApp {
             Input::Key(Stroke::Char('q')) | Input::Key(Stroke::Interrupt) => {
                 Step::leave(Leaving::Done)
             }
-            Input::Key(stroke) => {
+            Input::Key(Stroke::Decline) => {
+                if self.canvas.connecting_from().is_some() || self.canvas.chosen().is_some() {
+                    let _ = self.canvas.take(CanvasInput::Key(Stroke::Decline));
+                    Step::handled()
+                } else {
+                    Step::ignored()
+                }
+            }
+            Input::Key(stroke)
+                if matches!(
+                    stroke,
+                    Stroke::Tab
+                        | Stroke::BackTab
+                        | Stroke::Left
+                        | Stroke::Right
+                        | Stroke::Up
+                        | Stroke::Down
+                        | Stroke::Enter
+                        | Stroke::Char('c' | 'a')
+                        | Stroke::Delete
+                        | Stroke::Backspace
+                ) =>
+            {
                 let _ = self.canvas.take(CanvasInput::Key(stroke));
                 Step::handled()
             }

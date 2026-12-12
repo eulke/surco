@@ -75,6 +75,10 @@ fn studio_walks_families_acts_on_prompt_and_canvas_and_exits_cleanly() {
     driver.key(Stroke::Enter);
     assert!(driver.app().is_acting());
     driver.key(Stroke::Tab);
+    // First Escape clears CanvasApp selection while staying inside the embedded app.
+    driver.key(Stroke::Decline);
+    assert!(driver.app().is_acting());
+    // Second Escape (when CanvasApp ignores Decline) returns to the catalog.
     driver.key(Stroke::Decline);
     assert!(!driver.app().is_acting());
 
@@ -104,5 +108,42 @@ fn static_export_writes_index_stylesheet_and_every_story_page() {
         let html = fs::read_to_string(&page_path).expect("read page");
         assert!(html.contains("<!doctype html>"));
         assert!(html.contains("Content-Security-Policy"));
+        assert!(!html.contains("frame-ancestors"));
+        assert!(html.contains("style-src 'self' 'unsafe-inline'"));
     }
+}
+
+#[test]
+fn static_export_stamps_hash_routing_and_relative_assets_on_web_bundle() {
+    let bundle_dir = tempfile::tempdir().expect("bundle dir");
+    fs::create_dir_all(bundle_dir.path().join("pkg")).expect("pkg dir");
+    fs::write(
+        bundle_dir.path().join("index.html"),
+        format!(
+            "<!doctype html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{}\"><link rel=\"stylesheet\" href=\"./surco.css\"></head><body><div id=\"surco-root\" data-routing=\"history\">Loading…</div><script type=\"module\" src=\"./boot.js\"></script></body></html>",
+            surco_web::csp::WEB_APP_CSP_META
+        ),
+    )
+    .expect("write bundle index");
+    fs::write(bundle_dir.path().join("surco.css"), "body{}").expect("css");
+    fs::write(bundle_dir.path().join("boot.js"), "").expect("js");
+
+    let out_dir = tempfile::tempdir().expect("out dir");
+    let summary = surco_studio::export_static_with_bundle(out_dir.path(), Some(bundle_dir.path()))
+        .expect("export with bundle");
+    assert_eq!(summary.pages_written, catalog().len() + 1);
+
+    let root_index = fs::read_to_string(out_dir.path().join("index.html")).expect("root index");
+    assert!(root_index.contains(r#"href="app/index.html""#));
+    assert!(root_index.contains("style-src 'self' 'unsafe-inline'"));
+    assert!(!root_index.contains("frame-ancestors"));
+
+    let app_index =
+        fs::read_to_string(out_dir.path().join("app/index.html")).expect("exported app index");
+    assert!(app_index.contains(r#"data-routing="hash""#));
+    assert!(!app_index.contains(r#"data-routing="history""#));
+    assert!(app_index.contains(r#"href="./surco.css""#));
+    assert!(app_index.contains(r#"src="./boot.js""#));
+    assert!(!app_index.contains(r#"href="/surco.css""#));
+    assert!(!app_index.contains(r#"src="/boot.js""#));
 }

@@ -59,7 +59,11 @@ pub fn render_screen(screen: &ScreenBoxes) -> Rendered {
         out.push_str(&ctx.element(about));
         out.push_str("</div>");
     }
-    out.push_str(r#"<div class="s-workspace">"#);
+    if screen.side.is_some() {
+        out.push_str(r#"<div class="s-workspace s-side-right">"#);
+    } else {
+        out.push_str(r#"<div class="s-workspace s-no-side">"#);
+    }
     out.push_str(r#"<main class="s-main">"#);
     out.push_str(&ctx.element(&screen.main));
     out.push_str("</main>");

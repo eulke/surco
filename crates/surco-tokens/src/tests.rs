@@ -56,15 +56,15 @@ fn light_palette_matches_baseline_rgb_values() {
     assert_eq!(light.tone_rgb(Tone::Plain), None);
     assert_eq!(light.tone_rgb(Tone::Command), None);
     assert_eq!(light.tone_rgb(Tone::Strong), Some(Rgb(14, 12, 18)));
-    assert_eq!(light.tone_rgb(Tone::Muted), Some(Rgb(112, 106, 101)));
+    assert_eq!(light.tone_rgb(Tone::Muted), Some(Rgb(104, 98, 94)));
     assert_eq!(light.tone_rgb(Tone::Faint), Some(Rgb(149, 145, 139)));
-    assert_eq!(light.tone_rgb(Tone::Done), Some(Rgb(41, 122, 67)));
-    assert_eq!(light.tone_rgb(Tone::Failed), Some(Rgb(190, 64, 46)));
-    assert_eq!(light.tone_rgb(Tone::Running), Some(Rgb(27, 116, 142)));
+    assert_eq!(light.tone_rgb(Tone::Done), Some(Rgb(38, 113, 62)));
+    assert_eq!(light.tone_rgb(Tone::Failed), Some(Rgb(176, 59, 43)));
+    assert_eq!(light.tone_rgb(Tone::Running), Some(Rgb(25, 107, 131)));
     assert_eq!(light.tone_rgb(Tone::NeedsYou), Some(Rgb(158, 47, 155)));
-    assert_eq!(light.tone_rgb(Tone::Caution), Some(Rgb(144, 99, 0)));
-    assert_eq!(light.tone_rgb(Tone::Added), Some(Rgb(41, 121, 66)));
-    assert_eq!(light.tone_rgb(Tone::Removed), Some(Rgb(180, 60, 44)));
+    assert_eq!(light.tone_rgb(Tone::Caution), Some(Rgb(133, 91, 0)));
+    assert_eq!(light.tone_rgb(Tone::Added), Some(Rgb(38, 113, 62)));
+    assert_eq!(light.tone_rgb(Tone::Removed), Some(Rgb(176, 59, 43)));
 
     assert_eq!(light.syntax_rgb(Syntax::Keyword), Rgb(61, 90, 166));
     assert_eq!(light.syntax_rgb(Syntax::Type), Rgb(138, 89, 17));
@@ -76,7 +76,7 @@ fn light_palette_matches_baseline_rgb_values() {
     assert_eq!(light.syntax_rgb(Syntax::Macro), Rgb(29, 120, 106));
 
     assert_eq!(light.fill_rgb(Fill::Tint), Some(Rgb(246, 233, 243)));
-    assert_eq!(light.fill_rgb(Fill::Selection), Some(Rgb(252, 245, 250)));
+    assert_eq!(light.fill_rgb(Fill::Selection), Some(Rgb(236, 218, 238)));
     assert_eq!(light.fill_rgb(Fill::Code), Some(Rgb(244, 242, 238)));
     assert_eq!(light.fill_rgb(Fill::Added), Some(Rgb(223, 240, 227)));
     assert_eq!(light.fill_rgb(Fill::Removed), Some(Rgb(246, 222, 219)));
@@ -117,6 +117,19 @@ fn builtin_dark_and_light_themes_pass_baseline_floors() {
 
     assert_eq!(assert_wcag_floors(&Theme::dark()), Ok(()));
     assert_eq!(assert_wcag_floors(&Theme::light()), Ok(()));
+
+    for theme in [Theme::dark(), Theme::light()] {
+        assert!(
+            contrast(theme.fills.selection, theme.page.ground) >= 1.20,
+            "{:?} selection must be clearly visible on ground",
+            theme.ground
+        );
+        assert!(
+            contrast(theme.fills.selection, theme.page.panel) >= 1.15,
+            "{:?} selection must be clearly visible on panel",
+            theme.ground
+        );
+    }
 }
 
 #[test]
@@ -289,7 +302,7 @@ fn style_erase_page_and_ansi_resolution() {
         Style {
             bold: false,
             dim: false,
-            fg: Some(Color::Rgb(41, 122, 67)),
+            fg: Some(Color::Rgb(38, 113, 62)),
             bg: Some(Color::Rgb(246, 233, 243)),
         }
     );

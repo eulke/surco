@@ -7,12 +7,17 @@
 #![cfg(feature = "browser")]
 
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use surco_test::browser::{Browser, BrowserDriver, LocalServer};
 
+// `safaridriver` only supports a single active browser automation session at a time.
+static BROWSER_LOCK: Mutex<()> = Mutex::new(());
+
 #[test]
 fn studio_runs_live_in_real_browser_under_16ms_p95() {
+    let _serial = BROWSER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(browser_name) = std::env::var("SURCO_BROWSER") else {
         return;
     };
@@ -459,4 +464,326 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
         dropdown_res.contains("prod:prod"),
         "dropdown failed to sync: {dropdown_res}"
     );
+}
+
+#[test]
+fn subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop() {
+    let _serial = BROWSER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let Ok(browser_name) = std::env::var("SURCO_BROWSER") else {
+        return;
+    };
+    let browser = Browser::parse(&browser_name).expect("valid SURCO_BROWSER");
+    let web_dir = std::env::var("SURCO_WEB_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("target/surco-web"));
+    assert!(
+        web_dir.join("index.html").is_file(),
+        "missing built web bundle at {} (run `cargo xtask web` first)",
+        web_dir.display()
+    );
+
+    // Stage an exported site layout (`./app/index.html` stamped with `data-routing="hash"`)
+    // served strictly under `/surco/` (returning 404 on any root `/surco.css` or `/boot.js`).
+    let site_dir = tempfile::tempdir().expect("tempdir for subpath site");
+    let site = site_dir.path().to_path_buf();
+    let app_dir = site.join("app");
+    copy_dir_all(&web_dir, &app_dir).expect("copy bundle to site/app");
+    let app_index_path = app_dir.join("index.html");
+    let app_html = std::fs::read_to_string(&app_index_path).expect("read app/index.html");
+    assert!(
+        app_html.contains(r#"href="./surco.css""#) && app_html.contains(r#"src="./boot.js""#),
+        "bundle must use relative ./surco.css and ./boot.js"
+    );
+    std::fs::write(
+        &app_index_path,
+        app_html.replace(r#"data-routing="history""#, r#"data-routing="hash""#),
+    )
+    .expect("stamp hash routing");
+
+    let server =
+        LocalServer::start_under_prefix(site.clone(), "/surco").expect("start subpath server");
+    let driver = BrowserDriver::launch(browser).expect("launch webdriver");
+    let _ = driver.set_viewport(1280, 820);
+    let app_url = format!("{}surco/app/index.html", server.url());
+    driver
+        .goto(&app_url)
+        .expect("navigate to /surco/app/index.html");
+
+    driver
+        .wait_for(
+            "document.querySelector('[data-part=\"chrome-bar\"]') !== null",
+            Duration::from_secs(15),
+        )
+        .expect("studio mounted under /surco/app/index.html");
+
+    // 1. Verify HTTP 200 on every required subpath asset (and zero 404s, ignoring favicon.ico).
+    let reqs = server.requests();
+    for required in [
+        "/surco/app/index.html",
+        "/surco/app/surco.css",
+        "/surco/app/boot.js",
+        "/surco/app/pkg/surco_studio_web.js",
+        "/surco/app/pkg/surco_studio_web_bg.wasm",
+    ] {
+        assert!(
+            reqs.iter().any(|(p, s)| p == required && *s == 200),
+            "expected HTTP 200 for {required}; served={reqs:?}"
+        );
+    }
+    let bad_reqs: Vec<&(String, u16)> = reqs
+        .iter()
+        .filter(|(p, s)| *s != 200 && !p.ends_with("/favicon.ico"))
+        .collect();
+    assert!(
+        bad_reqs.is_empty(),
+        "unexpected non-200 requests under /surco/: {bad_reqs:?}"
+    );
+
+    // 2. Verify zero CSP violations asynchronously, stylesheet loaded, Legend single keycap,
+    //    clamped popover, guarded keydown preventDefault, and hash routing preserving pathname.
+    let subpath_res = driver
+        .eval_async(
+            r#"
+            const done = arguments[arguments.length - 1];
+            const cspErrors = [];
+            document.addEventListener('securitypolicyviolation', (e) => {
+                cspErrors.push(e.violatedDirective + ':' + e.blockedURI);
+            });
+            const metaCsp = document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') || '';
+
+            // Verify Legend button has single keycap `<kbd>s</kbd>` and label `source` (not `s source`).
+            const sourceBtn = Array.from(document.querySelectorAll('.s-footer .s-btn'))
+                .find((b) => b.getAttribute('data-stroke') === 'char:s');
+            const sourceBtnFound = sourceBtn !== null && sourceBtn !== undefined;
+            const sourceKbd = sourceBtn?.querySelector('kbd')?.textContent?.trim() || '';
+            const sourceBtnText = sourceBtn ? sourceBtn.textContent.trim() : '';
+
+            // Verify unhandled Meta+r, Meta+c, and Tab inside open overlay do NOT call preventDefault().
+            const evCmdR = new KeyboardEvent('keydown', { key: 'r', metaKey: true, bubbles: true, cancelable: true });
+            window.dispatchEvent(evCmdR);
+            const evCmdC = new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true, cancelable: true });
+            window.dispatchEvent(evCmdC);
+
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true, cancelable: true }));
+            const evTabInDialog = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+            window.dispatchEvent(evTabInDialog);
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+
+            // Open Popover ('o'), verify it clamps inside viewport, then close with Escape.
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', bubbles: true, cancelable: true }));
+            const pop = document.querySelector('[data-part="overlay-popover"]');
+            const popRect = pop ? pop.getBoundingClientRect() : null;
+            const popClamped = popRect
+                ? popRect.left >= 0 && popRect.top >= 0
+                    && popRect.right <= window.innerWidth + 1
+                    && popRect.bottom <= window.innerHeight + 1
+                : false;
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+
+            // Navigate down and verify hash routing updates location.hash while keeping /surco/app/index.html.
+            const evDown = new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true });
+            window.dispatchEvent(evDown);
+
+            // Yield a macrotask so any queued CSP3 securitypolicyviolation events flush before reading.
+            setTimeout(() => {
+                done(JSON.stringify({
+                    pathname: location.pathname,
+                    hash: location.hash,
+                    metaHasFrameAncestors: metaCsp.includes('frame-ancestors'),
+                    cmdRPrevented: evCmdR.defaultPrevented,
+                    cmdCPrevented: evCmdC.defaultPrevented,
+                    tabInDialogPrevented: evTabInDialog.defaultPrevented,
+                    downPrevented: evDown.defaultPrevented,
+                    sourceBtnFound,
+                    sourceKbd,
+                    sourceBtnText,
+                    popClamped,
+                    cspCount: cspErrors.length,
+                    cspErrors,
+                    sheetsLoaded: document.styleSheets.length,
+                }));
+            }, 60);
+            "#,
+        )
+        .expect("evaluate subpath checks");
+    assert!(
+        subpath_res.contains(r#"\"pathname\":\"/surco/app/index.html\""#),
+        "hash routing must preserve /surco/app/index.html pathname: {subpath_res}"
+    );
+    assert!(
+        subpath_res.contains(r##"\"hash\":\"#/story/"##),
+        "hash routing must write #/story/... fragment: {subpath_res}"
+    );
+    assert!(
+        subpath_res.contains(r#"\"metaHasFrameAncestors\":false"#),
+        "meta CSP must not contain frame-ancestors: {subpath_res}"
+    );
+    assert!(
+        subpath_res.contains(r#"\"cmdRPrevented\":false"#)
+            && subpath_res.contains(r#"\"cmdCPrevented\":false"#)
+            && subpath_res.contains(r#"\"tabInDialogPrevented\":false"#)
+            && subpath_res.contains(r#"\"downPrevented\":true"#),
+        "unhandled Meta+r/Meta+c/dialog-Tab must not preventDefault while handled ArrowDown must: {subpath_res}"
+    );
+    assert!(
+        subpath_res.contains(r#"\"sourceBtnFound\":true"#)
+            && subpath_res.contains(r#"\"sourceKbd\":\"s\""#)
+            && subpath_res.contains(r#"\"sourceBtnText\":\"ssource\""#)
+            && !subpath_res.contains("s source"),
+        "legend button must exist with single keycap (not duplicated): {subpath_res}"
+    );
+    assert!(
+        subpath_res.contains(r#"\"popClamped\":true"#),
+        "popover under /surco/app/index.html must stay clamped in viewport: {subpath_res}"
+    );
+    assert!(
+        subpath_res.contains(r#"\"cspCount\":0"#),
+        "must have zero CSP violations: {subpath_res}"
+    );
+    assert!(
+        !subpath_res.contains(r#"\"sheetsLoaded\":0"#),
+        "relative ./surco.css stylesheet must be loaded: {subpath_res}"
+    );
+
+    // 3. Cold-load deep hash URL `#/story/applications/catalog-200`, enter Catalog200App,
+    //    scroll past row 150, click row 150, and verify Esc closes its Help overlay cleanly.
+    driver
+        .goto("about:blank")
+        .expect("reset before cold hash load");
+    driver
+        .goto(&format!("{app_url}#/story/applications/catalog-200"))
+        .expect("cold-load hash route to catalog-200");
+    driver
+        .wait_for(
+            "document.querySelector('[data-part=\"chrome-bar\"]') !== null && location.hash === '#/story/applications/catalog-200' && document.body.innerText.includes('row-000')",
+            Duration::from_secs(15),
+        )
+        .expect("catalog-200 story selected on cold hash load");
+    let _ = driver.eval(
+        "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true;",
+    );
+    driver
+        .wait_for(
+            "document.querySelector('[data-part=\"chrome-bar\"]') === null && document.querySelector('[data-virtual-part][data-total-rows=\"200\"]') !== null",
+            Duration::from_secs(10),
+        )
+        .expect("entered live Catalog200App with 200-row virtualized list");
+
+    // Scroll `.s-scroll` near row 160 and verify row 150+ materializes in DOM.
+    let _ = driver.eval(
+        r#"
+        const scroller = document.querySelector('[data-part="main/scroll"]');
+        if (scroller) {
+            scroller.scrollTop = Math.floor(scroller.scrollHeight * 0.80);
+            scroller.dispatchEvent(new Event('scroll', { bubbles: false }));
+        }
+        return true;
+        "#,
+    );
+    driver
+        .wait_for(
+            "document.querySelector('[data-part$=\"/row-150\"]') !== null",
+            Duration::from_secs(5),
+        )
+        .expect("200-row virtualized list must materialize row-150 on scroll");
+    // Center row-150 and settle any virtual window adjustment before issuing
+    // WebDriver click so Firefox/Safari/Chrome all click an already-settled row.
+    let _ = driver.eval(
+        r#"
+        const scroller = document.querySelector('[data-part="main/scroll"]');
+        const row = document.querySelector('[data-part$="/row-150"]');
+        if (scroller && row) {
+            row.scrollIntoView({ block: 'center', inline: 'nearest' });
+            scroller.dispatchEvent(new Event('scroll', { bubbles: false }));
+            document.querySelector('[data-part$="/row-150"]')?.scrollIntoView({ block: 'center', inline: 'nearest' });
+        }
+        return true;
+        "#,
+    );
+    driver
+        .click_selector("[data-part$=\"/row-150\"]")
+        .expect("click row-150");
+    driver
+        .wait_for(
+            "document.querySelector('[data-part=\"slot-side\"]')?.innerText.includes('row-150')",
+            Duration::from_secs(5),
+        )
+        .expect("clicking row-150 must update Detail side pane");
+
+    // Open Catalog200App Help overlay (`?`), press Esc -> closes overlay while staying in Catalog200App!
+    let esc_res = driver
+        .eval(
+            r#"
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: '?', bubbles: true }));
+            const opened = document.querySelector('[data-part="overlay-dialog"]') !== null;
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            const overlayGone = document.querySelector('[data-part="overlay-dialog"]') === null;
+            const stillInApp = document.querySelector('[data-total-rows="200"]') !== null;
+            window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            const backInStudio = document.querySelector('[data-part="chrome-bar"]') !== null;
+            return JSON.stringify({ opened, overlayGone, stillInApp, backInStudio });
+            "#,
+        )
+        .expect("test embedded Esc forwarding");
+    assert!(
+        esc_res.contains(r#"\"opened\":true"#)
+            && esc_res.contains(r#"\"overlayGone\":true"#)
+            && esc_res.contains(r#"\"stillInApp\":true"#)
+            && esc_res.contains(r#"\"backInStudio\":true"#),
+        "StudioApp must forward Esc to embedded app before exiting: {esc_res}"
+    );
+
+    // 3. Verify synthetic File drop reads real file bytes (not 0 bytes).
+    let _ = driver.eval(
+        r#"
+        const dt = new DataTransfer();
+        dt.items.add(new File(['hello surco'], 'note.txt', { type: 'text/plain' }));
+        const target = document.querySelector('[data-part="slot-main"]');
+        if (target) {
+            target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        }
+        return true;
+        "#,
+    );
+    driver
+        .wait_for(
+            "document.body.innerText.includes('note.txt (11 bytes)')",
+            Duration::from_secs(5),
+        )
+        .expect("Input::Drop must read real File bytes");
+
+    // 4. Oversize (> 16 MiB) File drop is rejected without crashing and notifies user.
+    let _ = driver.eval(
+        r#"
+        const dt = new DataTransfer();
+        const huge = new File([new Uint8Array(16 * 1024 * 1024 + 1)], 'huge.bin');
+        dt.items.add(huge);
+        const target = document.querySelector('[data-part="slot-main"]');
+        if (target) {
+            target.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        }
+        return true;
+        "#,
+    );
+    driver
+        .wait_for(
+            "document.querySelector('[data-part=\"surco-notify\"]')?.innerText.includes('16 MiB')",
+            Duration::from_secs(5),
+        )
+        .expect("oversize >16 MiB file drop must show limit notification");
+}
+
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &dst_path)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
 }

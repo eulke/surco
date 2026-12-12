@@ -29,175 +29,194 @@ pub fn adaptive_stylesheet() -> String {
 }
 
 fn token_vars_block(theme: &Theme) -> String {
-    let scheme = match theme.ground {
-        Ground::Light => "light",
-        Ground::Dark => "dark",
-    };
-    format!(":root{{color-scheme:{scheme};{}}}", theme_vars(theme))
+    format!(
+        ":root{{color-scheme:{};{}}}",
+        theme_color_scheme(theme),
+        theme_vars(theme)
+    )
 }
 
-fn theme_vars(theme: &Theme) -> String {
-    let mut out = String::new();
+pub(crate) const fn theme_color_scheme(theme: &Theme) -> &'static str {
+    match theme.ground {
+        Ground::Light => "light",
+        Ground::Dark => "dark",
+    }
+}
+
+/// Returns all `--s-*` CSS custom property `(name, value)` pairs for `theme`.
+///
+/// Shared between stylesheet emission and live CSSOM `setProperty(...)` theme
+/// application so custom themes never inject CSP-blocked `<style>` tags.
+pub(crate) fn theme_css_properties(theme: &Theme) -> Vec<(&'static str, String)> {
+    let mut props = Vec::with_capacity(50);
 
     // Page tokens
-    push_rgb(&mut out, "ground", theme.page.ground);
-    push_rgb(&mut out, "panel", theme.page.panel);
-    push_rgb(&mut out, "ink", theme.page.ink);
-    push_rgb(&mut out, "rule", theme.page.rule);
-    push_rgb(&mut out, "wash", theme.page.wash);
-    push_rgb(&mut out, "focus", theme.page.focus);
+    push_rgb(&mut props, "--s-ground", theme.page.ground);
+    push_rgb(&mut props, "--s-panel", theme.page.panel);
+    push_rgb(&mut props, "--s-ink", theme.page.ink);
+    push_rgb(&mut props, "--s-rule", theme.page.rule);
+    push_rgb(&mut props, "--s-wash", theme.page.wash);
+    push_rgb(&mut props, "--s-focus", theme.page.focus);
 
     // Semantic foreground tones
-    push_rgb(&mut out, "strong", theme.tones.strong);
-    push_rgb(&mut out, "muted", theme.tones.muted);
-    push_rgb(&mut out, "faint", theme.tones.faint);
-    push_rgb(&mut out, "done", theme.tones.done);
-    push_rgb(&mut out, "failed", theme.tones.failed);
-    push_rgb(&mut out, "running", theme.tones.running);
-    push_rgb(&mut out, "needs", theme.tones.needs_you);
-    push_rgb(&mut out, "caution", theme.tones.caution);
-    push_rgb(&mut out, "add-fg", theme.tones.added);
-    push_rgb(&mut out, "rem-fg", theme.tones.removed);
+    push_rgb(&mut props, "--s-strong", theme.tones.strong);
+    push_rgb(&mut props, "--s-muted", theme.tones.muted);
+    push_rgb(&mut props, "--s-faint", theme.tones.faint);
+    push_rgb(&mut props, "--s-done", theme.tones.done);
+    push_rgb(&mut props, "--s-failed", theme.tones.failed);
+    push_rgb(&mut props, "--s-running", theme.tones.running);
+    push_rgb(&mut props, "--s-needs", theme.tones.needs_you);
+    push_rgb(&mut props, "--s-caution", theme.tones.caution);
+    push_rgb(&mut props, "--s-add-fg", theme.tones.added);
+    push_rgb(&mut props, "--s-rem-fg", theme.tones.removed);
 
     // Background fills
-    push_rgb(&mut out, "tint", theme.fills.tint);
-    push_rgb(&mut out, "sel", theme.fills.selection);
-    push_rgb(&mut out, "code", theme.fills.code);
-    push_rgb(&mut out, "add-bg", theme.fills.added);
-    push_rgb(&mut out, "rem-bg", theme.fills.removed);
-    push_rgb(&mut out, "pill-ink", theme.fills.pill_ink);
+    push_rgb(&mut props, "--s-tint", theme.fills.tint);
+    push_rgb(&mut props, "--s-sel", theme.fills.selection);
+    push_rgb(&mut props, "--s-code", theme.fills.code);
+    push_rgb(&mut props, "--s-add-bg", theme.fills.added);
+    push_rgb(&mut props, "--s-rem-bg", theme.fills.removed);
+    push_rgb(&mut props, "--s-pill-ink", theme.fills.pill_ink);
 
     // Syntax colors
-    push_rgb(&mut out, "kw", theme.syntax.keyword);
-    push_rgb(&mut out, "ty", theme.syntax.ty);
-    push_rgb(&mut out, "fn", theme.syntax.function);
-    push_rgb(&mut out, "str", theme.syntax.text);
-    push_rgb(&mut out, "num", theme.syntax.number);
-    push_rgb(&mut out, "cmt", theme.syntax.comment);
-    push_rgb(&mut out, "at", theme.syntax.attribute);
-    push_rgb(&mut out, "ma", theme.syntax.macro_name);
+    push_rgb(&mut props, "--s-kw", theme.syntax.keyword);
+    push_rgb(&mut props, "--s-ty", theme.syntax.ty);
+    push_rgb(&mut props, "--s-fn", theme.syntax.function);
+    push_rgb(&mut props, "--s-str", theme.syntax.text);
+    push_rgb(&mut props, "--s-num", theme.syntax.number);
+    push_rgb(&mut props, "--s-cmt", theme.syntax.comment);
+    push_rgb(&mut props, "--s-at", theme.syntax.attribute);
+    push_rgb(&mut props, "--s-ma", theme.syntax.macro_name);
 
     // Unitless spacing & radius resolved against a 0.25rem host base unit (4px @ 16px root)
     let space_base = 0.25f32;
     push_rem(
-        &mut out,
-        "space-xs",
+        &mut props,
+        "--s-space-xs",
         f32::from(theme.spacing.xs) * space_base,
     );
     push_rem(
-        &mut out,
-        "space-sm",
+        &mut props,
+        "--s-space-sm",
         f32::from(theme.spacing.sm) * space_base,
     );
     push_rem(
-        &mut out,
-        "space-md",
+        &mut props,
+        "--s-space-md",
         f32::from(theme.spacing.md) * space_base,
     );
     push_rem(
-        &mut out,
-        "space-lg",
+        &mut props,
+        "--s-space-lg",
         f32::from(theme.spacing.lg) * space_base,
     );
     push_rem(
-        &mut out,
-        "space-xl",
+        &mut props,
+        "--s-space-xl",
         f32::from(theme.spacing.xl) * space_base,
     );
     push_rem(
-        &mut out,
-        "space-xxl",
+        &mut props,
+        "--s-space-xxl",
         f32::from(theme.spacing.xxl) * space_base,
     );
 
     let radius_base = space_base / 2.0;
     push_rem(
-        &mut out,
-        "radius-none",
+        &mut props,
+        "--s-radius-none",
         f32::from(theme.radius.none) * radius_base,
     );
     push_rem(
-        &mut out,
-        "radius-xs",
+        &mut props,
+        "--s-radius-xs",
         f32::from(theme.radius.xs) * radius_base,
     );
     push_rem(
-        &mut out,
-        "radius-sm",
+        &mut props,
+        "--s-radius-sm",
         f32::from(theme.radius.sm) * radius_base,
     );
     push_rem(
-        &mut out,
-        "radius-md",
+        &mut props,
+        "--s-radius-md",
         f32::from(theme.radius.md) * radius_base,
     );
     push_rem(
-        &mut out,
-        "radius-lg",
+        &mut props,
+        "--s-radius-lg",
         f32::from(theme.radius.lg) * radius_base,
     );
     push_rem(
-        &mut out,
-        "radius-full",
+        &mut props,
+        "--s-radius-full",
         f32::from(theme.radius.full.min(999)) * radius_base,
     );
 
     // Typography ratios in rem
     push_rem(
-        &mut out,
-        "type-title1",
+        &mut props,
+        "--s-type-title1",
         f32::from(theme.typography.title1.ratio_milli) / 1000.0,
     );
     push_rem(
-        &mut out,
-        "type-title2",
+        &mut props,
+        "--s-type-title2",
         f32::from(theme.typography.title2.ratio_milli) / 1000.0,
     );
     push_rem(
-        &mut out,
-        "type-title3",
+        &mut props,
+        "--s-type-title3",
         f32::from(theme.typography.title3.ratio_milli) / 1000.0,
     );
     push_rem(
-        &mut out,
-        "type-body",
+        &mut props,
+        "--s-type-body",
         f32::from(theme.typography.body.ratio_milli) / 1000.0,
     );
     push_rem(
-        &mut out,
-        "type-label",
+        &mut props,
+        "--s-type-label",
         f32::from(theme.typography.label.ratio_milli) / 1000.0,
     );
     push_rem(
-        &mut out,
-        "type-caption",
+        &mut props,
+        "--s-type-caption",
         f32::from(theme.typography.caption.ratio_milli) / 1000.0,
     );
     push_rem(
-        &mut out,
-        "type-code",
+        &mut props,
+        "--s-type-code",
         f32::from(theme.typography.code.ratio_milli) / 1000.0,
     );
 
     // Motion durations
-    push_ms(&mut out, "motion-instant", theme.motion.instant_ms);
-    push_ms(&mut out, "motion-fast", theme.motion.fast_ms);
-    push_ms(&mut out, "motion-normal", theme.motion.normal_ms);
-    push_ms(&mut out, "motion-slow", theme.motion.slow_ms);
+    push_ms(&mut props, "--s-motion-instant", theme.motion.instant_ms);
+    push_ms(&mut props, "--s-motion-fast", theme.motion.fast_ms);
+    push_ms(&mut props, "--s-motion-normal", theme.motion.normal_ms);
+    push_ms(&mut props, "--s-motion-slow", theme.motion.slow_ms);
 
+    props
+}
+
+fn theme_vars(theme: &Theme) -> String {
+    let mut out = String::new();
+    for (name, val) in theme_css_properties(theme) {
+        let _ = write!(out, "{name}:{val};");
+    }
     out
 }
 
-fn push_rgb(out: &mut String, name: &str, rgb: Rgb) {
-    let _ = write!(out, "--s-{name}:#{:02x}{:02x}{:02x};", rgb.0, rgb.1, rgb.2);
+fn push_rgb(out: &mut Vec<(&'static str, String)>, name: &'static str, rgb: Rgb) {
+    out.push((name, format!("#{:02x}{:02x}{:02x}", rgb.0, rgb.1, rgb.2)));
 }
 
-fn push_rem(out: &mut String, name: &str, value: f32) {
-    let _ = write!(out, "--s-{name}:{value:.3}rem;");
+fn push_rem(out: &mut Vec<(&'static str, String)>, name: &'static str, value: f32) {
+    out.push((name, format!("{value:.3}rem")));
 }
 
-fn push_ms(out: &mut String, name: &str, value: u16) {
-    let _ = write!(out, "--s-{name}:{value}ms;");
+fn push_ms(out: &mut Vec<(&'static str, String)>, name: &'static str, value: u16) {
+    out.push((name, format!("{value}ms")));
 }
 
 const BASE_CSS: &str = r#"*,*::before,*::after{box-sizing:border-box}
@@ -270,7 +289,8 @@ a{color:var(--s-running);text-underline-offset:0.15em}
 .s-facts dt{color:var(--s-muted);font-size:var(--s-type-caption)}
 .s-facts dd{margin:0}
 .s-split{display:grid;grid-template-columns:minmax(0,var(--s-split-ratio,50%)) minmax(0,1fr);gap:var(--s-space-md)}
-@media (max-width:48rem){.s-split{grid-template-columns:minmax(0,1fr)}}
+.s-split.s-split-resizable{grid-template-columns:minmax(0,var(--s-split-ratio,50%)) auto minmax(0,1fr)}
+@media (max-width:48rem){.s-split,.s-split.s-split-resizable{grid-template-columns:minmax(0,1fr)}.s-split-handle{display:none}}
 .s-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--s-grid-min,18ch)),1fr));gap:var(--s-space-md)}
 .s-fold{border:1px solid var(--s-rule);border-radius:var(--s-radius-sm);padding:var(--s-space-sm) var(--s-space-md);background:var(--s-panel)}
 .s-fold summary{cursor:pointer;font-weight:600}

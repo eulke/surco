@@ -21,7 +21,7 @@ use surco_core::components::{OverlayBoxes, OverlayKind, ScreenBoxes};
 use surco_core::glyphs::Glyphs;
 use surco_core::line::Line;
 use surco_core::link::Target;
-use surco_core::prompt::Stroke;
+use surco_core::prompt::{Key, Mods, Stroke};
 use surco_tokens::{Fill, Space, Syntax, Tone, TypeRole};
 
 /// Row count threshold above which `List`, `Stream`, and `Code` render a
@@ -184,6 +184,46 @@ pub fn encode_stroke(stroke: Stroke) -> String {
 /// Decodes a `data-stroke` attribute produced by [`encode_stroke`].
 #[must_use]
 pub fn decode_stroke(raw: &str) -> Option<Stroke> {
+    if let Some(rest) = raw.strip_prefix("chord:") {
+        let (mods_str, key_str) = rest.split_once(':')?;
+        let mut mods = Mods::default();
+        for ch in mods_str.chars() {
+            match ch {
+                'C' => mods.control = true,
+                'A' => mods.alt = true,
+                'S' => mods.shift = true,
+                'M' => mods.command = true,
+                _ => return None,
+            }
+        }
+        if !mods.any() {
+            return None;
+        }
+        let key = match key_str {
+            "space" => Key::Char(' '),
+            "enter" => Key::Enter,
+            "tab" => Key::Tab,
+            "backspace" => Key::Backspace,
+            "del" | "delete" => Key::Delete,
+            "left" => Key::Left,
+            "right" => Key::Right,
+            "up" => Key::Up,
+            "down" => Key::Down,
+            "home" => Key::Home,
+            "end" => Key::End,
+            "pgup" | "pageup" => Key::PageUp,
+            "pgdn" | "pagedown" => Key::PageDown,
+            other => {
+                let mut chars = other.chars();
+                let ch = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                Key::Char(ch)
+            }
+        };
+        return Some(Stroke::Chord(mods, key));
+    }
     match raw {
         "enter" => Some(Stroke::Enter),
         "esc" => Some(Stroke::Decline),
@@ -200,10 +240,11 @@ pub fn decode_stroke(raw: &str) -> Option<Stroke> {
         "pageup" => Some(Stroke::PageUp),
         "pagedown" => Some(Stroke::PageDown),
         "ctrl+c" => Some(Stroke::Interrupt),
-        _ => raw
-            .strip_prefix("char:")
-            .and_then(|rest| rest.chars().next())
-            .map(Stroke::Char),
+        _ => raw.strip_prefix("char:").and_then(|rest| {
+            let mut chars = rest.chars();
+            let ch = chars.next()?;
+            chars.next().is_none().then_some(Stroke::Char(ch))
+        }),
     }
 }
 
@@ -741,7 +782,9 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
             let mut ol = VElement::new("ol")
                 .attr("class", "s-code-lines")
                 .attr("data-virtual-part", part.as_str())
-                .attr("data-total-rows", lines.len().to_string());
+                .attr("data-total-rows", lines.len().to_string())
+                .attr("data-window-start", start.to_string())
+                .attr("data-window-end", end.to_string());
             if start > 0 {
                 ol = ol.child(spacer_li(start));
             }
@@ -856,12 +899,16 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
                 .into_node()
         }
         Element::Scroll {
-            part, label, child, ..
+            part,
+            label,
+            sight,
+            child,
         } => VElement::new("div")
             .attr("class", "s-scroll")
             .attr("role", "region")
             .attr("aria-label", label.as_str())
             .attr("tabindex", "0")
+            .attr("data-sight", encode_sight(*sight))
             .part(part.as_str())
             .child(build_element_vdom(child, ui))
             .into_node(),
@@ -871,18 +918,21 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
             sight,
             items,
         } => {
-            let ptr = match sight {
-                BoxSight::Pointer(i) => Some(*i),
-                _ => None,
-            };
-            let (start, end) =
-                virtual_window(items.len(), ui.scroll_rows.get(part.as_str()).copied(), ptr);
+            let sight_hint = sight_anchor(*sight, items.len());
+            let (start, end) = virtual_window(
+                items.len(),
+                ui.scroll_rows.get(part.as_str()).copied(),
+                sight_hint,
+            );
             let mut el = VElement::new("div")
                 .attr("class", "s-list")
                 .attr("role", "listbox")
                 .attr("aria-label", label.as_str())
+                .attr("data-sight", encode_sight(*sight))
                 .attr("data-virtual-part", part.as_str())
                 .attr("data-total-rows", items.len().to_string())
+                .attr("data-window-start", start.to_string())
+                .attr("data-window-end", end.to_string())
                 .part(part.as_str());
             if start > 0 {
                 el = el.child(spacer_div(start));
@@ -896,17 +946,27 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
             el.into_node()
         }
         Element::Stream {
-            part, label, rows, ..
+            part,
+            label,
+            sight,
+            rows,
         } => {
-            let (start, end) =
-                virtual_window(rows.len(), ui.scroll_rows.get(part.as_str()).copied(), None);
+            let sight_hint = sight_anchor(*sight, rows.len());
+            let (start, end) = virtual_window(
+                rows.len(),
+                ui.scroll_rows.get(part.as_str()).copied(),
+                sight_hint,
+            );
             let mut el = VElement::new("div")
                 .attr("class", "s-stream")
                 .attr("role", "log")
                 .attr("aria-live", "polite")
                 .attr("aria-label", label.as_str())
+                .attr("data-sight", encode_sight(*sight))
                 .attr("data-virtual-part", part.as_str())
                 .attr("data-total-rows", rows.len().to_string())
+                .attr("data-window-start", start.to_string())
+                .attr("data-window-end", end.to_string())
                 .part(part.as_str());
             if start > 0 {
                 el = el.child(spacer_div(start));
@@ -933,8 +993,13 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
                 .copied()
                 .unwrap_or(*ratio_percent)
                 .clamp(15, 85);
+            let cls = if *resizable {
+                "s-split s-split-resizable"
+            } else {
+                "s-split"
+            };
             let mut el = VElement::new("div")
-                .attr("class", "s-split")
+                .attr("class", cls)
                 .attr("style", format!("--s-split-ratio:{ratio}%"))
                 .part(part.as_str())
                 .child(build_element_vdom(primary, ui));
@@ -1230,7 +1295,25 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
     }
 }
 
-fn virtual_window(
+fn encode_sight(sight: BoxSight) -> String {
+    match sight {
+        BoxSight::Start => "start".to_string(),
+        BoxSight::End => "end".to_string(),
+        BoxSight::Row(r) => format!("row:{r}"),
+        BoxSight::Pointer(p) => format!("ptr:{p}"),
+    }
+}
+
+pub(crate) fn sight_anchor(sight: BoxSight, total: usize) -> Option<usize> {
+    match sight {
+        BoxSight::Start => None,
+        BoxSight::Row(r) => Some(r.min(total.saturating_sub(1))),
+        BoxSight::End => Some(total.saturating_sub(1)),
+        BoxSight::Pointer(p) => Some(p.min(total.saturating_sub(1))),
+    }
+}
+
+pub(crate) fn virtual_window(
     total: usize,
     scroll_row: Option<usize>,
     pointer: Option<usize>,
@@ -1989,5 +2072,127 @@ mod tests {
         let (l, t) = clamp_popover_position(None, 300.0, 140.0, 1280.0, 820.0);
         assert_eq!(l, 1280.0 - 300.0 - 24.0);
         assert_eq!(t, 48.0);
+    }
+
+    #[test]
+    fn encode_and_decode_stroke_round_trip_all_variants_including_chords() {
+        let cases = [
+            Stroke::Enter,
+            Stroke::Decline,
+            Stroke::Tab,
+            Stroke::BackTab,
+            Stroke::Backspace,
+            Stroke::Delete,
+            Stroke::Left,
+            Stroke::Right,
+            Stroke::Up,
+            Stroke::Down,
+            Stroke::Home,
+            Stroke::End,
+            Stroke::PageUp,
+            Stroke::PageDown,
+            Stroke::Interrupt,
+            Stroke::Char('q'),
+            Stroke::Char(' '),
+            Stroke::Char(':'),
+            Stroke::Chord(Mods::CTRL, Key::Char('s')),
+            Stroke::Chord(Mods::CMD, Key::Char('k')),
+            Stroke::Chord(Mods::ALT, Key::Char(' ')),
+            Stroke::Chord(Mods::CTRL, Key::Char(':')),
+            Stroke::Chord(Mods::SHIFT, Key::Enter),
+            Stroke::Chord(
+                Mods {
+                    control: true,
+                    alt: true,
+                    shift: true,
+                    command: true,
+                },
+                Key::PageDown,
+            ),
+            Stroke::Chord(Mods::CTRL, Key::Tab),
+            Stroke::Chord(Mods::ALT, Key::Backspace),
+            Stroke::Chord(Mods::CMD, Key::Delete),
+            Stroke::Chord(Mods::SHIFT, Key::Left),
+            Stroke::Chord(Mods::SHIFT, Key::Right),
+            Stroke::Chord(Mods::ALT, Key::Up),
+            Stroke::Chord(Mods::ALT, Key::Down),
+            Stroke::Chord(Mods::CMD, Key::Home),
+            Stroke::Chord(Mods::CMD, Key::End),
+            Stroke::Chord(Mods::CTRL, Key::PageUp),
+        ];
+        for stroke in cases {
+            let encoded = encode_stroke(stroke);
+            assert_eq!(
+                decode_stroke(&encoded),
+                Some(stroke),
+                "round-trip failed for {stroke:?} ({encoded})"
+            );
+        }
+        assert_eq!(decode_stroke("chord::s"), None);
+        assert_eq!(decode_stroke("chord:X:s"), None);
+        assert_eq!(decode_stroke("chord:C:"), None);
+        assert_eq!(decode_stroke("chord:C:unknown"), None);
+        assert_eq!(decode_stroke("char:ab"), None);
+    }
+
+    #[test]
+    fn resizable_split_uses_three_track_class_and_virtual_list_tracks_scroll_and_sight() {
+        let split_res = Element::Split {
+            part: surco_core::PartId::new("sp"),
+            ratio_percent: 40,
+            collapse_at_ch: 60,
+            resizable: true,
+            primary: Box::new(Element::Text {
+                role: TypeRole::Body,
+                lines: vec![Line::new().plain("left")],
+                wrap: true,
+            }),
+            secondary: Box::new(Element::Text {
+                role: TypeRole::Body,
+                lines: vec![Line::new().plain("right")],
+                wrap: true,
+            }),
+        };
+        let VNode::Element(res_el) = build_element_vdom(&split_res, &HostUiState::default()) else {
+            panic!("expected split element");
+        };
+        assert_eq!(
+            res_el.attr_value("class"),
+            Some("s-split s-split-resizable")
+        );
+        assert_eq!(res_el.children.len(), 3);
+
+        let items: Vec<Element> = (0..200)
+            .map(|i| Element::Pick {
+                part: surco_core::PartId::new(format!("row-{i}")),
+                label: format!("row-{i}"),
+                selected: i == 160,
+                content: Box::new(Element::Text {
+                    role: TypeRole::Body,
+                    lines: vec![Line::new().plain(format!("row-{i}"))],
+                    wrap: false,
+                }),
+            })
+            .collect();
+        let list = Element::List {
+            part: surco_core::PartId::new("big-list"),
+            label: "big".to_string(),
+            sight: BoxSight::End,
+            items,
+        };
+        let VNode::Element(end_el) = build_element_vdom(&list, &HostUiState::default()) else {
+            panic!("expected list element");
+        };
+        assert_eq!(end_el.attr_value("data-sight"), Some("end"));
+        assert_eq!(end_el.attr_value("data-window-start"), Some("120"));
+        assert_eq!(end_el.attr_value("data-window-end"), Some("200"));
+        assert!(vnode_contains_part(&VNode::Element(end_el), "row-199"));
+
+        let mut ui = HostUiState::default();
+        ui.scroll_rows.insert("big-list".to_string(), 155);
+        let VNode::Element(scrolled_el) = build_element_vdom(&list, &ui) else {
+            panic!("expected list element");
+        };
+        assert!(vnode_contains_part(&VNode::Element(scrolled_el), "row-155"));
     }
 }
