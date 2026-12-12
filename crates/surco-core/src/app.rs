@@ -149,6 +149,13 @@ pub enum Input<N> {
     Key(Stroke),
     Paste(String),
     Pick(PartId),
+    /// Emitted when the user invokes a secondary click / context menu on a named
+    /// part on graphical hosts (for example, right-click on web or desktop).
+    ///
+    /// Applications return [`Step::ignored`] when a part has no context menu so
+    /// hosts preserve default platform behavior (such as native browser copy,
+    /// paste, spellcheck, or inspect menus).
+    Context(PartId),
     Edit {
         field: PartId,
         value: String,

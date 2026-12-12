@@ -11,7 +11,7 @@
 //! history (`Cmd+[` / `Cmd+]`), and records the last 1,000 frame durations.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -54,6 +54,10 @@ use crate::window::{FrameStats, Menu, Tray, TrayAction, TrayHandle, Window, Wind
 const FRAME_RING_CAP: usize = 1000;
 const CANVAS_SCALE: f32 = 9.0;
 const MAX_VIRTUAL_ROWS: usize = 120;
+const POPOVER_WIDTH_PX: f32 = 300.0;
+const POPOVER_FALLBACK_HEIGHT_PX: f32 = 160.0;
+const POPOVER_MARGIN_PX: f32 = 8.0;
+const POPOVER_GAP_PX: f32 = 6.0;
 
 /// Private GPUI action carrying a Surco [`Stroke`] from native OS menu bars.
 #[derive(Clone, PartialEq, Eq)]
@@ -176,6 +180,55 @@ pub(crate) fn compute_initial_bounds(
     } else {
         Bounds::new(point(px(0.0), px(0.0)), size(px(width), px(height)))
     }
+}
+
+/// Computes clamped `(left, top)` origin in window coordinates for an anchored
+/// [`OverlayKind::Popover`].
+///
+/// Prefers placing the popover just below `anchor` aligned to its left edge,
+/// flips above `anchor` when insufficient space remains below, and clamps both
+/// axes inside `viewport`. Falls back to top-right when `anchor` is `None`.
+#[must_use]
+pub(crate) fn compute_popover_origin(
+    anchor: Option<Bounds<Pixels>>,
+    popover_size: gpui::Size<Pixels>,
+    viewport: gpui::Size<Pixels>,
+) -> Point<Pixels> {
+    let vw = f32::from(viewport.width).max(1.0);
+    let vh = f32::from(viewport.height).max(1.0);
+    let pw = f32::from(popover_size.width).clamp(1.0, vw);
+    let ph = f32::from(popover_size.height).clamp(1.0, vh);
+    let margin_x = POPOVER_MARGIN_PX.min(((vw - pw) * 0.5).max(0.0));
+    let margin_y = POPOVER_MARGIN_PX.min(((vh - ph) * 0.5).max(0.0));
+    let max_x = (vw - pw - margin_x).max(margin_x);
+    let max_y = (vh - ph - margin_y).max(margin_y);
+
+    let valid_anchor = anchor.filter(|a| {
+        f32::from(a.origin.x).is_finite()
+            && f32::from(a.origin.y).is_finite()
+            && f32::from(a.size.height).is_finite()
+    });
+    let Some(a) = valid_anchor else {
+        let fallback_x = (vw - pw - 24.0).clamp(margin_x, max_x);
+        let fallback_y = 48.0_f32.clamp(margin_y, max_y);
+        return point(px(fallback_x.round()), px(fallback_y.round()));
+    };
+
+    let ax = f32::from(a.origin.x);
+    let ay = f32::from(a.origin.y);
+    let ah = f32::from(a.size.height);
+
+    let left = ax.clamp(margin_x, max_x);
+    let below_y = ay + ah + POPOVER_GAP_PX;
+    let above_y = ay - POPOVER_GAP_PX - ph;
+    let top = if below_y + ph + margin_y <= vh {
+        below_y.clamp(margin_y, max_y)
+    } else if above_y >= margin_y {
+        above_y.min(max_y)
+    } else {
+        below_y.clamp(margin_y, max_y)
+    };
+    point(px(left.round()), px(top.round()))
 }
 
 /// Installs Surco [`Menu`] definitions into GPUI's native menu bar.
@@ -354,11 +407,17 @@ pub struct DesktopHost<A: App, P: Performs<A>> {
     pub notification: Option<(String, String, Option<NotifyAction>)>,
     /// Overlay focus restoration target.
     overlay_open: bool,
+    overlay_is_popover: bool,
     overlay_return_part: Option<String>,
+    /// Bounded layout-reposition refresh passes for the active popover.
+    last_popover_sig: Option<(String, i32, i32)>,
+    popover_refresh_budget: Rc<Cell<u8>>,
     last_screen_focus: Option<PartId>,
     pub focused_part: Option<String>,
     /// Last painted part bounds for tests and accessibility probes.
     pub part_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// Non-overlay real `PartId`s rendered on the current frame (for backdrop hit-testing).
+    context_parts: HashSet<String>,
     /// Last 1,000 frame durations.
     pub frame_times: Vec<Duration>,
     pub first_paint: Rc<Cell<Option<Duration>>>,
@@ -504,10 +563,14 @@ where
             history_index: 0,
             notification: None,
             overlay_open: false,
+            overlay_is_popover: false,
             overlay_return_part: None,
+            last_popover_sig: None,
+            popover_refresh_budget: Rc::new(Cell::new(0)),
             last_screen_focus: None,
             focused_part: None,
             part_bounds: Rc::default(),
+            context_parts: HashSet::new(),
             frame_times: Vec::with_capacity(64),
             first_paint: Rc::default(),
             base_title: String::new(),
@@ -822,24 +885,82 @@ where
     }
 
     /// Dispatches one [`Input`] to the underlying [`App`], drains news, handles asks,
-    /// and notifies GPUI to re-render.
+    /// and notifies GPUI to re-render when handled or asks were emitted.
     pub fn dispatch(
         &mut self,
         input: Input<A::News>,
         window: Option<&mut GpuiWindow>,
         cx: &mut Context<Self>,
     ) {
+        let _ = self.dispatch_checked(input, window, cx);
+    }
+
+    /// Dispatches one [`Input`] and returns `true` when the application reported `Step::handled()`.
+    pub fn dispatch_checked(
+        &mut self,
+        input: Input<A::News>,
+        window: Option<&mut GpuiWindow>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.turns.leaving().is_some() {
-            return;
+            return false;
         }
         let outcome = self.turns.turn(input);
         let news_asks = self.turns.drain_news();
+        let has_asks = !outcome.asks.is_empty() || !news_asks.is_empty();
         let mut win = window;
         for ask in outcome.asks.into_iter().chain(news_asks) {
             self.handle_ask(ask, win.as_deref_mut(), cx);
         }
         self.sync_pulse();
-        cx.notify();
+        if outcome.handled || has_asks {
+            cx.notify();
+        }
+        outcome.handled
+    }
+
+    fn dispatch_context(
+        &mut self,
+        part: PartId,
+        window: Option<&mut GpuiWindow>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let handled = self.dispatch_checked(Input::Context(part.clone()), window, cx);
+        if handled {
+            self.open_select = None;
+            if self.active_field.as_deref() != Some(part.as_str()) {
+                self.active_field = None;
+                self.composing_range = None;
+            }
+            self.focused_part = Some(part.as_str().to_string());
+        }
+        handled
+    }
+
+    /// Finds the deepest (smallest-area) non-overlay [`PartId`] whose painted bounds contain `pos`.
+    fn part_at(&self, pos: Point<Pixels>) -> Option<PartId> {
+        let map = self.part_bounds.borrow();
+        let mut best: Option<(&str, f32)> = None;
+        for (key, bounds) in map.iter() {
+            if !self.context_parts.contains(key) || !bounds.contains(&pos) {
+                continue;
+            }
+            let area =
+                f32::from(bounds.size.width).max(0.0) * f32::from(bounds.size.height).max(0.0);
+            let replace = match best {
+                None => true,
+                Some((best_key, best_area)) => {
+                    area < best_area
+                        || ((area - best_area).abs() <= f32::EPSILON
+                            && (key.len() > best_key.len()
+                                || (key.len() == best_key.len() && key.as_str() < best_key)))
+                }
+            };
+            if replace {
+                best = Some((key.as_str(), area));
+            }
+        }
+        best.map(|(k, _)| PartId::new(k.to_string()))
     }
 
     /// Triggers a system-tray [`TrayAction`] on the running application.
@@ -1472,25 +1593,28 @@ where
                         .unwrap_or_else(|| part.child(&format!("s{i}")));
                     let frac = (seg.count as f32 / denom as f32).max(0.03);
                     let click_part = seg_part.clone();
-                    track = track.child(
-                        div()
-                            .id(SharedString::from(seg_part.as_str().to_string()))
-                            .role(AkRole::Button)
-                            .aria_label(format!("{}: {}", seg.label, seg.count))
-                            .h_full()
-                            .w(px(frac * 240.0))
-                            .bg(tone_color(&theme, seg.tone))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, win, cx| {
-                                    cx.stop_propagation();
-                                    this.active_field = None;
-                                    this.composing_range = None;
-                                    this.open_select = None;
-                                    this.dispatch(Input::Pick(click_part.clone()), Some(win), cx);
-                                }),
-                            ),
-                    );
+                    let mut seg_el = div()
+                        .id(SharedString::from(seg_part.as_str().to_string()))
+                        .role(AkRole::Button)
+                        .aria_label(format!("{}: {}", seg.label, seg.count))
+                        .h_full()
+                        .w(px(frac * 240.0))
+                        .bg(tone_color(&theme, seg.tone))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, win, cx| {
+                                cx.stop_propagation();
+                                this.active_field = None;
+                                this.composing_range = None;
+                                this.open_select = None;
+                                this.dispatch(Input::Pick(click_part.clone()), Some(win), cx);
+                            }),
+                        );
+                    if let Some(real_part) = &seg.part {
+                        seg_el = self.attach_context_click(real_part.clone(), seg_el, cx);
+                        seg_el = self.track_bounds(real_part.as_str(), seg_el);
+                    }
+                    track = track.child(seg_el);
                 }
                 wrap = wrap
                     .child(
@@ -1500,6 +1624,8 @@ where
                             .child(format!("{label} (total {denominator})")),
                     )
                     .child(track);
+                wrap = self.attach_context_click(part.clone(), wrap, cx);
+                wrap = self.track_bounds(part.as_str(), wrap);
                 wrap.into_any_element()
             }
             Element::Chart {
@@ -1534,36 +1660,45 @@ where
                         .unwrap_or_else(|| part.child(&format!("d{i}")));
                     let bar_w = ((d.value / max_v) as f32 * 180.0).max(6.0);
                     let click_part = row_part.clone();
-                    fig = fig.child(
-                        div()
-                            .id(SharedString::from(row_part.as_str().to_string()))
-                            .role(AkRole::Button)
-                            .aria_label(format!("{}: {}", d.label, d.detail))
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(8.0))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, win, cx| {
-                                    this.dispatch(Input::Pick(click_part.clone()), Some(win), cx);
-                                }),
-                            )
-                            .child(div().w(px(96.0)).child(d.label.clone()))
-                            .child(
-                                div()
-                                    .h(px(10.0))
-                                    .w(px(bar_w))
-                                    .bg(tone_color(&theme, d.tone)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(role_px(&theme, TypeRole::Caption)))
-                                    .text_color(hsla(theme.tones.muted))
-                                    .child(d.detail.clone()),
-                            ),
-                    );
+                    let mut row_el = div()
+                        .id(SharedString::from(row_part.as_str().to_string()))
+                        .role(AkRole::Button)
+                        .aria_label(format!("{}: {}", d.label, d.detail))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(8.0))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, win, cx| {
+                                cx.stop_propagation();
+                                this.active_field = None;
+                                this.composing_range = None;
+                                this.open_select = None;
+                                this.dispatch(Input::Pick(click_part.clone()), Some(win), cx);
+                            }),
+                        )
+                        .child(div().w(px(96.0)).child(d.label.clone()))
+                        .child(
+                            div()
+                                .h(px(10.0))
+                                .w(px(bar_w))
+                                .bg(tone_color(&theme, d.tone)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(role_px(&theme, TypeRole::Caption)))
+                                .text_color(hsla(theme.tones.muted))
+                                .child(d.detail.clone()),
+                        );
+                    if let Some(real_part) = &d.part {
+                        row_el = self.attach_context_click(real_part.clone(), row_el, cx);
+                        row_el = self.track_bounds(real_part.as_str(), row_el);
+                    }
+                    fig = fig.child(row_el);
                 }
+                fig = self.attach_context_click(part.clone(), fig, cx);
+                fig = self.track_bounds(part.as_str(), fig);
                 fig.into_any_element()
             }
             Element::Tree { branches } => render_tree(branches, &theme, 0),
@@ -1596,24 +1731,45 @@ where
                 }
                 for row in &lines[offset..end] {
                     let num = row.number.map_or_else(String::new, |n| format!("{n:>4} "));
-                    let mut r = div().flex().flex_row().gap(px(6.0));
-                    if row.marked {
-                        r = r.border_l_2().border_color(hsla(theme.tones.needs_you));
+                    let num_el = div()
+                        .text_color(hsla(theme.tones.muted))
+                        .text_size(px(role_px(&theme, TypeRole::Code)))
+                        .child(num);
+                    let line_el =
+                        render_line(&row.line, &theme, role_px(&theme, TypeRole::Code), false);
+                    if let Some(row_part) = &row.part {
+                        let click_part = row_part.clone();
+                        let mut r = div()
+                            .id(SharedString::from(row_part.as_str().to_string()))
+                            .flex()
+                            .flex_row()
+                            .gap(px(6.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, win, cx| {
+                                    cx.stop_propagation();
+                                    this.active_field = None;
+                                    this.composing_range = None;
+                                    this.open_select = None;
+                                    this.focused_part = Some(click_part.as_str().to_string());
+                                    this.dispatch(Input::Pick(click_part.clone()), Some(win), cx);
+                                }),
+                            );
+                        if row.marked {
+                            r = r.border_l_2().border_color(hsla(theme.tones.needs_you));
+                        }
+                        r = r.child(num_el).child(line_el);
+                        r = self.attach_context_click(row_part.clone(), r, cx);
+                        r = self.track_bounds(row_part.as_str(), r);
+                        fig = fig.child(r);
+                    } else {
+                        let mut r = div().flex().flex_row().gap(px(6.0));
+                        if row.marked {
+                            r = r.border_l_2().border_color(hsla(theme.tones.needs_you));
+                        }
+                        r = r.child(num_el).child(line_el);
+                        fig = fig.child(r);
                     }
-                    r = r
-                        .child(
-                            div()
-                                .text_color(hsla(theme.tones.muted))
-                                .text_size(px(role_px(&theme, TypeRole::Code)))
-                                .child(num),
-                        )
-                        .child(render_line(
-                            &row.line,
-                            &theme,
-                            role_px(&theme, TypeRole::Code),
-                            false,
-                        ));
-                    fig = fig.child(r);
                     if let Some(under) = &row.under {
                         fig = fig.child(
                             div()
@@ -1622,6 +1778,8 @@ where
                         );
                     }
                 }
+                fig = self.attach_context_click(part.clone(), fig, cx);
+                fig = self.track_bounds(part.as_str(), fig);
                 fig.into_any_element()
             }
             Element::Drawing { drawing } => {
@@ -1708,19 +1866,25 @@ where
                 if is_open {
                     wrap = wrap.child(self.render_element(body, window, cx));
                 }
+                wrap = self.attach_context_click(part.clone(), wrap, cx);
+                wrap = self.track_bounds(part.as_str(), wrap);
                 wrap.into_any_element()
             }
             Element::Scroll {
                 part, label, child, ..
-            } => div()
-                .id(SharedString::from(part.as_str().to_string()))
-                .role(AkRole::Region)
-                .aria_label(label.clone())
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .child(self.render_element(child, window, cx))
-                .into_any_element(),
+            } => {
+                let mut scroll = div()
+                    .id(SharedString::from(part.as_str().to_string()))
+                    .role(AkRole::Region)
+                    .aria_label(label.clone())
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .child(self.render_element(child, window, cx));
+                scroll = self.attach_context_click(part.clone(), scroll, cx);
+                scroll = self.track_bounds(part.as_str(), scroll);
+                scroll.into_any_element()
+            }
             Element::List {
                 part, label, items, ..
             } => {
@@ -1745,12 +1909,14 @@ where
                             .collect()
                     })
                     .h(px(420.0));
-                    return div()
+                    let mut wrap = div()
                         .id(SharedString::from(format!("{}-wrap", part.as_str())))
                         .role(AkRole::List)
                         .aria_label(label.clone())
-                        .child(list)
-                        .into_any_element();
+                        .child(list);
+                    wrap = self.attach_context_click(part.clone(), wrap, cx);
+                    wrap = self.track_bounds(part.as_str(), wrap);
+                    return wrap.into_any_element();
                 }
                 let mut list = div()
                     .id(SharedString::from(part.as_str().to_string()))
@@ -1762,6 +1928,8 @@ where
                 for item in items {
                     list = list.child(self.render_element(item, window, cx));
                 }
+                list = self.attach_context_click(part.clone(), list, cx);
+                list = self.track_bounds(part.as_str(), list);
                 list.into_any_element()
             }
             Element::Stream {
@@ -1779,6 +1947,8 @@ where
                 for row in &rows[offset..end] {
                     stream = stream.child(self.render_element(row, window, cx));
                 }
+                stream = self.attach_context_click(part.clone(), stream, cx);
+                stream = self.track_bounds(part.as_str(), stream);
                 stream.into_any_element()
             }
             Element::Split {
@@ -1808,15 +1978,17 @@ where
                 }
                 let p_el = self.render_element(primary, window, cx);
                 let s_el = self.render_element(secondary, window, cx);
-                split
+                let split = split
                     .child(
                         div()
                             .flex_grow(1.0)
                             .w(px(vw * (f32::from(ratio) / 100.0)))
                             .child(p_el),
                     )
-                    .child(div().flex_1().child(s_el))
-                    .into_any_element()
+                    .child(div().flex_1().child(s_el));
+                let split = self.attach_context_click(part.clone(), split, cx);
+                let split = self.track_bounds(part.as_str(), split);
+                split.into_any_element()
             }
             Element::Grid { gap, children, .. } => {
                 let mut grid = div()
@@ -1868,6 +2040,7 @@ where
                         }),
                     )
                     .child(format!("[{key_text}] {label}"));
+                btn = self.attach_context_click(part.clone(), btn, cx);
                 btn = self.track_bounds(part.as_str(), btn);
                 btn.into_any_element()
             }
@@ -1902,6 +2075,7 @@ where
                 if *selected {
                     row = row.bg(hsla(theme.fills.selection));
                 }
+                row = self.attach_context_click(part.clone(), row, cx);
                 row = self.track_bounds(&pid_str, row);
                 row.into_any_element()
             }
@@ -1998,6 +2172,7 @@ where
                 let key = pid.clone();
                 let focus_for_ime = self.focus.clone();
                 let entity_for_ime = cx.entity();
+                field_box = self.attach_context_click(part.clone(), field_box, cx);
                 field_box = field_box.relative().child(
                     canvas(
                         move |bounds, _, _| {
@@ -2108,6 +2283,7 @@ where
                             chip = self.track_bounds(&chip_pid, chip);
                             group = group.child(chip);
                         }
+                        group = self.attach_context_click(part.clone(), group, cx);
                         group = self.track_bounds(&pid_str, group);
                         wrap = wrap.child(group);
                         if !has_selection
@@ -2188,6 +2364,7 @@ where
                             )
                             .child(shown_label)
                             .child(div().text_color(hsla(theme.tones.muted)).child(chevron));
+                        trigger = self.attach_context_click(part.clone(), trigger, cx);
                         trigger = self.track_bounds(&pid_str, trigger);
                         wrap = wrap.child(trigger);
 
@@ -2359,12 +2536,13 @@ where
                     )
                     .child(track)
                     .child(text_col);
+                tog = self.attach_context_click(part.clone(), tog, cx);
                 tog = self.track_bounds(&pid_str, tog);
                 tog.into_any_element()
             }
             Element::Copy { part, command } => {
                 let cmd = command.clone();
-                div()
+                let mut copy_el = div()
                     .id(SharedString::from(part.as_str().to_string()))
                     .role(AkRole::Button)
                     .aria_label(format!("copy {command}"))
@@ -2384,11 +2562,28 @@ where
                             cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
                         }),
                     )
-                    .child(command.clone())
-                    .into_any_element()
+                    .child(command.clone());
+                copy_el = self.attach_context_click(part.clone(), copy_el, cx);
+                copy_el = self.track_bounds(part.as_str(), copy_el);
+                copy_el.into_any_element()
             }
             Element::Memo { child, .. } => self.render_element(child, window, cx),
         }
+    }
+
+    fn attach_context_click(
+        &self,
+        part: PartId,
+        el: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        el.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _, win, cx| {
+                cx.stop_propagation();
+                let _ = this.dispatch_context(part.clone(), Some(win), cx);
+            }),
+        )
     }
 
     fn track_bounds(&self, part: &str, el: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
@@ -2433,6 +2628,8 @@ where
         let down_part = part.clone();
         let up_part = part.clone();
 
+        let bounds_map = Rc::clone(&self.part_bounds);
+        let bounds_key = key.clone();
         let mut wrap = div()
             .id(SharedString::from(key))
             .role(AkRole::Region)
@@ -2447,6 +2644,7 @@ where
                 canvas(
                     move |bounds, _, _| {
                         bounds_cell.set(Some(bounds));
+                        bounds_map.borrow_mut().insert(bounds_key.clone(), bounds);
                     },
                     move |bounds, _, window, cx| {
                         paint_placed_drawing(
@@ -2469,6 +2667,7 @@ where
             );
 
         if interactive {
+            wrap = self.attach_context_click(part.clone(), wrap, cx);
             wrap = wrap
                 .on_mouse_down(
                     MouseButton::Left,
@@ -2610,13 +2809,94 @@ where
                 .w(px(360.0))
                 .child(card.size_full())
                 .into_any_element(),
-            OverlayKind::Popover { .. } => div()
-                .absolute()
-                .top(px(48.0))
-                .right(px(24.0))
-                .w(px(300.0))
-                .child(card)
-                .into_any_element(),
+            OverlayKind::Popover { anchor } => {
+                let viewport = window.viewport_size();
+                let vw = f32::from(viewport.width).max(1.0);
+                let vh = f32::from(viewport.height).max(1.0);
+                let pop_w = POPOVER_WIDTH_PX.min((vw - 16.0).max(120.0));
+                let pop_max_h = (vh - 16.0).max(80.0);
+                let anchor_key = anchor.as_str().to_string();
+                let sig = (anchor_key.clone(), vw.round() as i32, vh.round() as i32);
+                if self.last_popover_sig.as_ref() != Some(&sig) {
+                    self.last_popover_sig = Some(sig);
+                    self.popover_refresh_budget.set(2);
+                }
+                let anchor_bounds = self.bounds_of(&anchor_key);
+                let popover_size = self.bounds_of("overlay-popover").map_or_else(
+                    || size(px(pop_w), px(POPOVER_FALLBACK_HEIGHT_PX.min(pop_max_h))),
+                    |b| b.size,
+                );
+                let origin = compute_popover_origin(anchor_bounds, popover_size, viewport);
+
+                let map = Rc::clone(&self.part_bounds);
+                let refresh_budget = Rc::clone(&self.popover_refresh_budget);
+                let tracked_card = card
+                    .relative()
+                    .max_h(px(pop_max_h))
+                    .overflow_hidden()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        canvas(
+                            move |bounds, window, _| {
+                                let fresh_anchor = {
+                                    let mut guard = map.borrow_mut();
+                                    guard.insert("overlay-popover".to_string(), bounds);
+                                    guard.get(&anchor_key).copied()
+                                };
+                                let recomputed =
+                                    compute_popover_origin(fresh_anchor, bounds.size, viewport);
+                                let shifted = (f32::from(recomputed.x - origin.x)).abs() > 1.0
+                                    || (f32::from(recomputed.y - origin.y)).abs() > 1.0;
+                                if shifted && refresh_budget.get() > 0 {
+                                    refresh_budget.set(refresh_budget.get().saturating_sub(1));
+                                    window.refresh();
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+
+                let backdrop = div()
+                    .id("overlay-popover-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, win, cx| {
+                            cx.stop_propagation();
+                            this.dispatch(Input::Key(Stroke::Decline), Some(win), cx);
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, ev: &MouseDownEvent, win, cx| {
+                            cx.stop_propagation();
+                            if let Some(part) = this.part_at(ev.position)
+                                && this.dispatch_context(part, Some(win), cx)
+                            {
+                                return;
+                            }
+                            this.dispatch(Input::Key(Stroke::Decline), Some(win), cx);
+                        }),
+                    );
+
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(backdrop)
+                    .child(
+                        div()
+                            .absolute()
+                            .left(origin.x)
+                            .top(origin.y)
+                            .w(px(pop_w))
+                            .child(tracked_card),
+                    )
+                    .into_any_element()
+            }
             OverlayKind::Box | OverlayKind::Confirmation => div()
                 .absolute()
                 .inset_0()
@@ -2831,10 +3111,18 @@ where
         let screen_boxes = screen.boxes(&self.boxes_ctx);
         let theme = self.theme;
 
-        // Track rendered fields/selects and honor programmatic `Screen.focus` changes.
-        let (fields_map, selects_map) = collect_screen_controls(&screen_boxes);
-        self.field_multiline = fields_map;
-        self.rendered_selects = selects_map;
+        // Track rendered fields/selects/live bounds and honor programmatic `Screen.focus` changes.
+        let controls = collect_screen_controls(&screen_boxes);
+        self.field_multiline = controls.fields;
+        self.rendered_selects = controls.selects;
+        self.context_parts = controls.context_parts;
+        let next_is_popover = matches!(
+            screen_boxes.overlay.as_ref().map(|o| &o.kind),
+            Some(OverlayKind::Popover { .. })
+        );
+        self.part_bounds.borrow_mut().retain(|key, _| {
+            controls.live_bounds.contains(key) || (next_is_popover && key == "overlay-popover")
+        });
         if screen_boxes.focus != self.last_screen_focus {
             self.last_screen_focus = screen_boxes.focus.clone();
             if let Some(target) = &screen_boxes.focus {
@@ -2865,14 +3153,30 @@ where
         }
 
         // Track overlay open/close for strict focus restoration.
-        if screen_boxes.overlay.is_some() && !self.overlay_open {
-            self.overlay_open = true;
-            self.open_select = None;
-            self.active_field = None;
-            self.composing_range = None;
-            self.overlay_return_part = self.focused_part.clone();
-        } else if screen_boxes.overlay.is_none() && self.overlay_open {
+        if let Some(ov) = &screen_boxes.overlay {
+            let popover_anchor = match &ov.kind {
+                OverlayKind::Popover { anchor } => Some(anchor.as_str().to_string()),
+                _ => None,
+            };
+            self.overlay_is_popover = popover_anchor.is_some();
+            if !self.overlay_is_popover {
+                self.last_popover_sig = None;
+            }
+            if !self.overlay_open {
+                self.overlay_open = true;
+                self.open_select = None;
+                self.active_field = None;
+                self.composing_range = None;
+                self.overlay_return_part = popover_anchor.or_else(|| self.focused_part.clone());
+            } else if let Some(anchor) = popover_anchor {
+                self.overlay_return_part = Some(anchor);
+            }
+        } else if self.overlay_open {
             self.overlay_open = false;
+            self.overlay_is_popover = false;
+            self.last_popover_sig = None;
+            self.popover_refresh_budget.set(0);
+            self.part_bounds.borrow_mut().remove("overlay-popover");
             if let Some(saved) = self.overlay_return_part.take() {
                 if self.field_multiline.contains_key(&saved) {
                     self.active_field = Some(saved.clone());
@@ -2963,12 +3267,24 @@ where
             }))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, _, win, cx| {
+                    if this.overlay_is_popover {
+                        this.dispatch(Input::Key(Stroke::Decline), Some(win), cx);
+                        return;
+                    }
                     let cleared_field = this.active_field.take().is_some();
                     let cleared_select = this.open_select.take().is_some();
                     this.composing_range = None;
                     if cleared_field || cleared_select {
                         cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, win, cx| {
+                    if this.overlay_is_popover {
+                        this.dispatch(Input::Key(Stroke::Decline), Some(win), cx);
                     }
                 }),
             )
@@ -3010,95 +3326,159 @@ where
     }
 }
 
-fn collect_screen_controls(
-    screen: &ScreenBoxes,
-) -> (HashMap<String, bool>, HashMap<String, Vec<SelectOption>>) {
-    let mut fields = HashMap::new();
-    let mut selects = HashMap::new();
-    if let Some(el) = &screen.chrome {
-        collect_element_controls(el, &mut fields, &mut selects);
-    }
-    if let Some(el) = &screen.about {
-        collect_element_controls(el, &mut fields, &mut selects);
-    }
-    collect_element_controls(&screen.main, &mut fields, &mut selects);
-    if let Some(el) = &screen.side {
-        collect_element_controls(el, &mut fields, &mut selects);
-    }
-    if let Some(el) = &screen.meter {
-        collect_element_controls(el, &mut fields, &mut selects);
-    }
-    if let Some(el) = &screen.notice {
-        collect_element_controls(el, &mut fields, &mut selects);
-    }
-    if let Some(el) = &screen.legend {
-        collect_element_controls(el, &mut fields, &mut selects);
-    }
-    if let Some(el) = &screen.anywhere {
-        collect_element_controls(el, &mut fields, &mut selects);
-    }
-    if let Some(ov) = &screen.overlay {
-        collect_element_controls(&ov.body, &mut fields, &mut selects);
-        if let Some(leg) = &ov.legend {
-            collect_element_controls(leg, &mut fields, &mut selects);
-        }
-    }
-    (fields, selects)
+struct ScreenControls {
+    fields: HashMap<String, bool>,
+    selects: HashMap<String, Vec<SelectOption>>,
+    live_bounds: HashSet<String>,
+    context_parts: HashSet<String>,
 }
 
-fn collect_element_controls(
-    el: &Element,
-    fields: &mut HashMap<String, bool>,
-    selects: &mut HashMap<String, Vec<SelectOption>>,
-) {
+fn collect_screen_controls(screen: &ScreenBoxes) -> ScreenControls {
+    let mut out = ScreenControls {
+        fields: HashMap::new(),
+        selects: HashMap::new(),
+        live_bounds: HashSet::new(),
+        context_parts: HashSet::new(),
+    };
+    if let Some(el) = &screen.chrome {
+        collect_element_controls(el, false, &mut out);
+    }
+    if let Some(el) = &screen.about {
+        collect_element_controls(el, false, &mut out);
+    }
+    collect_element_controls(&screen.main, false, &mut out);
+    if let Some(el) = &screen.side {
+        collect_element_controls(el, false, &mut out);
+    }
+    if let Some(el) = &screen.meter {
+        collect_element_controls(el, false, &mut out);
+    }
+    if let Some(el) = &screen.notice {
+        collect_element_controls(el, false, &mut out);
+    }
+    if let Some(el) = &screen.legend {
+        collect_element_controls(el, false, &mut out);
+    }
+    if let Some(el) = &screen.anywhere {
+        collect_element_controls(el, false, &mut out);
+    }
+    if let Some(ov) = &screen.overlay {
+        collect_element_controls(&ov.body, true, &mut out);
+        if let Some(leg) = &ov.legend {
+            collect_element_controls(leg, true, &mut out);
+        }
+    }
+    out
+}
+
+fn record_tracked_part(part: &PartId, in_overlay: bool, out: &mut ScreenControls) {
+    let key = part.as_str().to_string();
+    if !in_overlay {
+        out.context_parts.insert(key.clone());
+    }
+    out.live_bounds.insert(key);
+}
+
+fn collect_element_controls(el: &Element, in_overlay: bool, out: &mut ScreenControls) {
     match el {
         Element::Field {
             part, multiline, ..
         } => {
-            fields.insert(part.as_str().to_string(), *multiline);
+            out.fields.insert(part.as_str().to_string(), *multiline);
+            record_tracked_part(part, in_overlay, out);
         }
         Element::Select {
             part,
             options,
-            style: SelectStyle::Dropdown,
+            style,
             ..
         } => {
-            selects.insert(part.as_str().to_string(), options.clone());
+            if matches!(style, SelectStyle::Dropdown) {
+                out.selects
+                    .insert(part.as_str().to_string(), options.clone());
+            }
+            record_tracked_part(part, in_overlay, out);
+            for idx in 0..options.len() {
+                out.live_bounds
+                    .insert(format!("{}/opt-{idx}", part.as_str()));
+            }
         }
         Element::Stack { children, .. } | Element::Grid { children, .. } => {
             for c in children {
-                collect_element_controls(c, fields, selects);
+                collect_element_controls(c, in_overlay, out);
             }
         }
-        Element::Panel { child, .. }
-        | Element::Group { child, .. }
-        | Element::Scroll { child, .. } => collect_element_controls(child, fields, selects),
-        Element::Fold { body, .. } => collect_element_controls(body, fields, selects),
-        Element::List { items, .. } => {
+        Element::Panel { child, .. } | Element::Group { child, .. } => {
+            collect_element_controls(child, in_overlay, out);
+        }
+        Element::Scroll { part, child, .. } => {
+            record_tracked_part(part, in_overlay, out);
+            collect_element_controls(child, in_overlay, out);
+        }
+        Element::Fold { part, body, .. } => {
+            record_tracked_part(part, in_overlay, out);
+            collect_element_controls(body, in_overlay, out);
+        }
+        Element::List { part, items, .. } => {
+            record_tracked_part(part, in_overlay, out);
             for i in items {
-                collect_element_controls(i, fields, selects);
+                collect_element_controls(i, in_overlay, out);
             }
         }
-        Element::Stream { rows, .. } => {
+        Element::Stream { part, rows, .. } => {
+            record_tracked_part(part, in_overlay, out);
             for r in rows {
-                collect_element_controls(r, fields, selects);
+                collect_element_controls(r, in_overlay, out);
             }
         }
         Element::Split {
-            primary, secondary, ..
+            part,
+            primary,
+            secondary,
+            ..
         } => {
-            collect_element_controls(primary, fields, selects);
-            collect_element_controls(secondary, fields, selects);
+            record_tracked_part(part, in_overlay, out);
+            collect_element_controls(primary, in_overlay, out);
+            collect_element_controls(secondary, in_overlay, out);
         }
-        Element::Pick { content, .. } => collect_element_controls(content, fields, selects),
-        Element::Code { lines, .. } => {
+        Element::Pick { part, content, .. } => {
+            record_tracked_part(part, in_overlay, out);
+            collect_element_controls(content, in_overlay, out);
+        }
+        Element::Code { part, lines, .. } => {
+            record_tracked_part(part, in_overlay, out);
             for l in lines {
+                if let Some(row_part) = &l.part {
+                    record_tracked_part(row_part, in_overlay, out);
+                }
                 if let Some(under) = &l.under {
-                    collect_element_controls(under, fields, selects);
+                    collect_element_controls(under, in_overlay, out);
                 }
             }
         }
-        Element::Memo { child, .. } => collect_element_controls(child, fields, selects),
+        Element::SummaryStrip { part, segments, .. } => {
+            record_tracked_part(part, in_overlay, out);
+            for seg in segments {
+                if let Some(seg_part) = &seg.part {
+                    record_tracked_part(seg_part, in_overlay, out);
+                }
+            }
+        }
+        Element::Chart { part, data, .. } => {
+            record_tracked_part(part, in_overlay, out);
+            for d in data {
+                if let Some(row_part) = &d.part {
+                    record_tracked_part(row_part, in_overlay, out);
+                }
+            }
+        }
+        Element::Button { part, .. }
+        | Element::Toggle { part, .. }
+        | Element::Copy { part, .. }
+        | Element::Canvas { part, .. } => {
+            record_tracked_part(part, in_overlay, out);
+        }
+        Element::Memo { child, .. } => collect_element_controls(child, in_overlay, out),
         Element::Text { .. }
         | Element::Table { .. }
         | Element::Rule { .. }
@@ -3106,16 +3486,9 @@ fn collect_element_controls(
         | Element::Status { .. }
         | Element::Bar { .. }
         | Element::Spark { .. }
-        | Element::SummaryStrip { .. }
-        | Element::Chart { .. }
         | Element::Tree { .. }
         | Element::Drawing { .. }
-        | Element::Art { .. }
-        | Element::Button { .. }
-        | Element::Select { .. }
-        | Element::Toggle { .. }
-        | Element::Copy { .. }
-        | Element::Canvas { .. } => {}
+        | Element::Art { .. } => {}
     }
 }
 
@@ -3540,7 +3913,7 @@ where
 
 #[cfg(test)]
 mod unit_tests {
-    use super::compute_initial_bounds;
+    use super::{compute_initial_bounds, compute_popover_origin};
     use crate::window::WindowGeometry;
     use gpui::{Bounds, point, px, size};
 
@@ -3652,5 +4025,61 @@ mod unit_tests {
         );
         assert_eq!(f32::from(b7.size.width), WindowGeometry::default().width);
         assert_eq!(f32::from(b7.size.height), WindowGeometry::default().height);
+    }
+
+    #[test]
+    fn popover_origin_anchors_below_flips_above_and_clamps_to_viewport() {
+        let viewport = size(px(1280.0), px(820.0));
+        let pop = size(px(300.0), px(160.0));
+
+        // Normal anchor: placed directly below anchor aligned to its left edge.
+        let anchor = Bounds::new(point(px(40.0), px(120.0)), size(px(220.0), px(28.0)));
+        let p = compute_popover_origin(Some(anchor), pop, viewport);
+        assert_eq!(f32::from(p.x), 40.0);
+        assert_eq!(f32::from(p.y), 154.0);
+
+        // Anchor near right edge: clamped left so popover never clips past right edge.
+        let right_anchor = Bounds::new(point(px(1140.0), px(100.0)), size(px(120.0), px(28.0)));
+        let p_right = compute_popover_origin(Some(right_anchor), pop, viewport);
+        assert_eq!(f32::from(p_right.x), 1280.0 - 300.0 - 8.0);
+        assert_eq!(f32::from(p_right.y), 134.0);
+
+        // Anchor near bottom edge: flips cleanly above anchor.
+        let bottom_anchor = Bounds::new(point(px(40.0), px(740.0)), size(px(220.0), px(28.0)));
+        let p_bottom = compute_popover_origin(Some(bottom_anchor), pop, viewport);
+        assert_eq!(f32::from(p_bottom.x), 40.0);
+        assert_eq!(f32::from(p_bottom.y), 740.0 - 6.0 - 160.0);
+
+        // Off-bottom anchor (`a.origin.y > vh`): clamped inside viewport instead of drifting off-screen.
+        let off_bottom = Bounds::new(point(px(40.0), px(900.0)), size(px(220.0), px(28.0)));
+        let p_off_bottom =
+            compute_popover_origin(Some(off_bottom), pop, size(px(1280.0), px(500.0)));
+        assert_eq!(f32::from(p_off_bottom.x), 40.0);
+        assert!(
+            f32::from(p_off_bottom.y) >= 8.0 && f32::from(p_off_bottom.y) + 160.0 <= 500.0 - 8.0
+        );
+
+        // Off-top anchor (`a.origin.y + height < 0`): clamped to top margin.
+        let off_top = Bounds::new(point(px(40.0), px(-80.0)), size(px(220.0), px(28.0)));
+        let p_off_top = compute_popover_origin(Some(off_top), pop, size(px(1280.0), px(500.0)));
+        assert_eq!(f32::from(p_off_top.x), 40.0);
+        assert_eq!(f32::from(p_off_top.y), 8.0);
+
+        // Tight viewport where popover exactly matches viewport size: adaptive margin drops to 0.
+        let tight = compute_popover_origin(
+            Some(Bounds::new(
+                point(px(120.0), px(80.0)),
+                size(px(80.0), px(24.0)),
+            )),
+            size(px(300.0), px(200.0)),
+            size(px(300.0), px(200.0)),
+        );
+        assert_eq!(f32::from(tight.x), 0.0);
+        assert_eq!(f32::from(tight.y), 0.0);
+
+        // Missing anchor falls back cleanly near top-right.
+        let p_fallback = compute_popover_origin(None, pop, viewport);
+        assert_eq!(f32::from(p_fallback.x), 1280.0 - 300.0 - 24.0);
+        assert_eq!(f32::from(p_fallback.y), 48.0);
     }
 }

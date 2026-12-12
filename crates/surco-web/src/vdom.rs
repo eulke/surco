@@ -373,6 +373,7 @@ fn build_overlay_vdom(overlay: &OverlayBoxes, ui: &HostUiState) -> VNode {
             let mut pop = VElement::new("div")
                 .attr("class", "s-popover")
                 .attr("role", "dialog")
+                .attr("tabindex", "-1")
                 .attr("aria-label", overlay.title.as_str())
                 .attr("data-overlay-kind", "popover")
                 .attr("data-anchor", anchor.as_str())
@@ -750,7 +751,10 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
                     li = li.attr("data-marked", "true");
                 }
                 if let Some(p) = &row.part {
-                    li = li.part(p.as_str()).attr("data-pick", "1");
+                    li = li
+                        .part(p.as_str())
+                        .attr("data-pick", "1")
+                        .attr("tabindex", "-1");
                 }
                 let num_text = row.number.map_or_else(String::new, |n| n.to_string());
                 let mut code_span = VElement::new("code");
@@ -789,6 +793,7 @@ pub fn build_element_vdom(element: &Element, ui: &HostUiState) -> VNode {
             let mut wrap = VElement::new("div")
                 .attr("class", "s-canvas-wrap")
                 .attr("data-canvas", "1")
+                .attr("tabindex", "-1")
                 .part(part.as_str());
             if let Some(from) = connecting_from {
                 wrap = wrap.child(
@@ -1646,6 +1651,71 @@ fn patch_children(
     *current = rebuilt;
 }
 
+/// Computes viewport-clamped `(left, top)` CSS pixel coordinates for an anchored
+/// [`OverlayKind::Popover`].
+///
+/// Prefers placing the popover just below `anchor` aligned to its left edge,
+/// flips above `anchor` if space below would clip the bottom edge, and clamps
+/// both axes inside `(vw, vh)` with an 8 px margin. Falls back to top-right
+/// when `anchor` is `None`.
+#[cfg(any(target_arch = "wasm32", test))]
+#[must_use]
+pub(crate) fn clamp_popover_position(
+    anchor: Option<(f64, f64, f64, f64)>,
+    pop_w: f64,
+    pop_h: f64,
+    vw: f64,
+    vh: f64,
+) -> (f64, f64) {
+    const MARGIN: f64 = 8.0;
+    const GAP: f64 = 6.0;
+
+    let vw = if vw.is_finite() && vw > 0.0 {
+        vw
+    } else {
+        1024.0
+    };
+    let vh = if vh.is_finite() && vh > 0.0 {
+        vh
+    } else {
+        768.0
+    };
+    let pw = if pop_w.is_finite() && pop_w > 0.0 {
+        pop_w.min(vw)
+    } else {
+        260.0_f64.min(vw)
+    };
+    let ph = if pop_h.is_finite() && pop_h > 0.0 {
+        pop_h.min(vh)
+    } else {
+        140.0_f64.min(vh)
+    };
+    let margin_x = MARGIN.min(((vw - pw) * 0.5).max(0.0));
+    let margin_y = MARGIN.min(((vh - ph) * 0.5).max(0.0));
+    let max_left = (vw - pw - margin_x).max(margin_x);
+    let max_top = (vh - ph - margin_y).max(margin_y);
+
+    let valid_anchor =
+        anchor.filter(|(l, t, _, b)| l.is_finite() && t.is_finite() && b.is_finite());
+    let Some((a_left, a_top, _a_right, a_bottom)) = valid_anchor else {
+        let fallback_left = (vw - pw - 24.0).clamp(margin_x, max_left);
+        let fallback_top = 48.0_f64.clamp(margin_y, max_top);
+        return (fallback_left.round(), fallback_top.round());
+    };
+
+    let left = a_left.clamp(margin_x, max_left);
+    let below = a_bottom + GAP;
+    let above = a_top - GAP - ph;
+    let top = if below + ph + margin_y <= vh {
+        below.clamp(margin_y, max_top)
+    } else if above >= margin_y {
+        above.min(max_top)
+    } else {
+        below.clamp(margin_y, max_top)
+    };
+    (left.round(), top.round())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1828,5 +1898,96 @@ mod tests {
             !metrics.focused_node_moved,
             "focused field wrapper must never be replaced"
         );
+    }
+
+    #[test]
+    fn popover_position_clamps_right_and_flips_or_clamps_bottom() {
+        // Normal placement below anchor.
+        let (l, t) = clamp_popover_position(
+            Some((100.0, 120.0, 220.0, 148.0)),
+            280.0,
+            140.0,
+            1280.0,
+            820.0,
+        );
+        assert_eq!(l, 100.0);
+        assert_eq!(t, 154.0);
+
+        // Near right edge: clamps left so right edge stays inside viewport margin.
+        let (l, t) = clamp_popover_position(
+            Some((1150.0, 100.0, 1260.0, 128.0)),
+            300.0,
+            140.0,
+            1280.0,
+            820.0,
+        );
+        assert_eq!(l, 1280.0 - 300.0 - 8.0);
+        assert_eq!(t, 134.0);
+
+        // Near bottom edge: flips cleanly above anchor when space exists above.
+        let (l, t) = clamp_popover_position(
+            Some((40.0, 740.0, 240.0, 770.0)),
+            280.0,
+            140.0,
+            1280.0,
+            820.0,
+        );
+        assert_eq!(l, 40.0);
+        assert_eq!(t, 740.0 - 6.0 - 140.0);
+
+        // Tiny viewport where neither above nor below fits: clamps inside [8, vh - ph - 8].
+        let (l, t) =
+            clamp_popover_position(Some((20.0, 90.0, 120.0, 110.0)), 280.0, 160.0, 320.0, 200.0);
+        assert!(l >= 8.0 && l + 280.0 <= 320.0);
+        assert!(t >= 8.0 && t + 160.0 <= 200.0);
+
+        // Off-bottom anchor (`a_top > vh`): stays clamped inside viewport instead of drifting off-screen.
+        let (l, t) = clamp_popover_position(
+            Some((40.0, 900.0, 240.0, 930.0)),
+            280.0,
+            140.0,
+            1280.0,
+            500.0,
+        );
+        assert_eq!(l, 40.0);
+        assert!(t >= 8.0 && t + 140.0 <= 500.0 - 8.0);
+
+        // Off-top anchor (`a_bottom < 0`): clamps cleanly to top margin.
+        let (l, t) = clamp_popover_position(
+            Some((40.0, -80.0, 240.0, -50.0)),
+            280.0,
+            140.0,
+            1280.0,
+            500.0,
+        );
+        assert_eq!(l, 40.0);
+        assert_eq!(t, 8.0);
+
+        // Tight viewport where popover exactly fills viewport: adaptive margin drops to 0.
+        let (l, t) = clamp_popover_position(
+            Some((120.0, 80.0, 200.0, 100.0)),
+            300.0,
+            200.0,
+            300.0,
+            200.0,
+        );
+        assert_eq!(l, 0.0);
+        assert_eq!(t, 0.0);
+
+        // Non-finite anchor falls back cleanly near top-right.
+        let (l, t) = clamp_popover_position(
+            Some((f64::NAN, 10.0, 50.0, 30.0)),
+            300.0,
+            140.0,
+            1280.0,
+            820.0,
+        );
+        assert_eq!(l, 1280.0 - 300.0 - 24.0);
+        assert_eq!(t, 48.0);
+
+        // Missing anchor falls back cleanly near top-right.
+        let (l, t) = clamp_popover_position(None, 300.0, 140.0, 1280.0, 820.0);
+        assert_eq!(l, 1280.0 - 300.0 - 24.0);
+        assert_eq!(t, 48.0);
     }
 }

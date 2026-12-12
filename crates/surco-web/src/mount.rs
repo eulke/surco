@@ -30,7 +30,10 @@ use web_sys::{
 };
 
 use crate::style::adaptive_stylesheet;
-use crate::vdom::{HostUiState, VNode, build_screen_vdom, decode_stroke, vnode_contains_part};
+use crate::vdom::{
+    HostUiState, VNode, build_screen_vdom, clamp_popover_position, decode_stroke,
+    vnode_contains_part,
+};
 
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const FRAME_RING_CAP: usize = 1000;
@@ -97,6 +100,7 @@ struct HostState<A: App, P: Performs<A>> {
     last_focused_part: Option<String>,
     overlay_open: bool,
     overlay_return_part: Option<String>,
+    last_popover_anchor: Option<String>,
     notify_action: Option<NotifyAction>,
     active_drag: Option<ActiveDrag>,
     touch_points: HashMap<i32, (f32, f32)>,
@@ -149,17 +153,22 @@ where
         }
     }
 
-    fn dispatch(&mut self, input: Input<A::News>, event_ts: Option<f64>) {
+    fn dispatch(&mut self, input: Input<A::News>, event_ts: Option<f64>) -> bool {
+        let outcome = self.turns.turn(input);
+        let news_asks = self.turns.drain_news();
+        let has_asks = !outcome.asks.is_empty() || !news_asks.is_empty();
+        if !outcome.handled && !has_asks {
+            return false;
+        }
         if self.pending_event_ts.is_none() {
             self.pending_event_ts = event_ts.or_else(|| Some(self.now_ms()));
         }
-        let outcome = self.turns.turn(input);
-        let news_asks = self.turns.drain_news();
         for ask in outcome.asks.into_iter().chain(news_asks) {
             self.handle_ask(ask);
         }
         self.render_and_patch();
         self.schedule_frame_timing();
+        outcome.handled
     }
 
     fn handle_ask(&mut self, ask: Ask) {
@@ -212,9 +221,15 @@ where
         let next_overlay = screen_boxes.overlay.as_ref().map(|o| o.kind.clone());
         let focus_target = screen_boxes.focus.as_ref().map(|p| p.as_str().to_string());
 
-        // Save triggering PartId before opening an overlay.
-        if next_overlay.is_some() && !self.overlay_open {
-            self.overlay_return_part = self.active_part_id();
+        // Save triggering PartId before opening (or re-anchoring) an overlay.
+        match &next_overlay {
+            Some(OverlayKind::Popover { anchor }) => {
+                self.overlay_return_part = Some(anchor.as_str().to_string());
+            }
+            Some(_) if !self.overlay_open => {
+                self.overlay_return_part = self.active_part_id();
+            }
+            _ => {}
         }
 
         let next_vdom = build_screen_vdom(&screen_boxes, &self.ui);
@@ -261,12 +276,58 @@ where
         self.sync_overlay(next_overlay, focus_target.as_deref());
     }
 
+    fn reposition_popover(&self, anchor: &str) -> Option<HtmlElement> {
+        let pop = self
+            .root
+            .query_selector("[data-part='overlay-popover']")
+            .ok()
+            .flatten()?;
+        let pop_html = pop.dyn_into::<HtmlElement>().ok()?;
+        // Reset previous coordinates before measuring so re-anchoring from near
+        // the right viewport edge measures natural width instead of a squeezed box.
+        let style = pop_html.style();
+        let _ = style.set_property("left", "0px");
+        let _ = style.set_property("top", "0px");
+        let anchor_sel = format!("[data-part='{}']", css_escape(anchor));
+        let anchor_rect = self
+            .root
+            .query_selector(&anchor_sel)
+            .ok()
+            .flatten()
+            .map(|el| {
+                let r = el.get_bounding_client_rect();
+                (r.left(), r.top(), r.right(), r.bottom())
+            });
+        let pop_rect = pop_html.get_bounding_client_rect();
+        let vw = self
+            .window
+            .inner_width()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1024.0);
+        let vh = self
+            .window
+            .inner_height()
+            .ok()
+            .and_then(|v| v.as_f64())
+            .unwrap_or(768.0);
+        let (left, top) =
+            clamp_popover_position(anchor_rect, pop_rect.width(), pop_rect.height(), vw, vh);
+        let _ = style.set_property("left", &format!("{left:.0}px"));
+        let _ = style.set_property("top", &format!("{top:.0}px"));
+        Some(pop_html)
+    }
+
     fn sync_overlay(&mut self, next_overlay: Option<OverlayKind>, focus_target: Option<&str>) {
         if let Some(kind) = next_overlay {
             let was_open = self.overlay_open;
             self.overlay_open = true;
+            // Clear IME state before moving focus into a modal/popover so a
+            // synchronous `focusout` / `compositionend` never leaves it stuck.
+            self.composing_part = None;
             match kind {
                 OverlayKind::Box | OverlayKind::Confirmation | OverlayKind::Drawer => {
+                    self.last_popover_anchor = None;
                     let is_drawer = matches!(kind, OverlayKind::Drawer);
                     if let Some(body) = self.document.body() {
                         let _ = if is_drawer {
@@ -288,33 +349,22 @@ where
                     }
                 }
                 OverlayKind::Popover { anchor } => {
-                    if let Ok(Some(pop)) = self.root.query_selector("[data-part='overlay-popover']")
-                        && let Ok(pop_html) = pop.dyn_into::<HtmlElement>()
+                    if let Some(body) = self.document.body() {
+                        let _ = body.class_list().remove_1("s-drawer-open");
+                    }
+                    let anchor_changed =
+                        self.last_popover_anchor.as_deref() != Some(anchor.as_str());
+                    self.last_popover_anchor = Some(anchor.as_str().to_string());
+                    if let Some(pop_html) = self.reposition_popover(anchor.as_str())
+                        && (!was_open || anchor_changed)
                     {
-                        let anchor_sel = format!("[data-part='{}']", css_escape(anchor.as_str()));
-                        if let Ok(Some(anchor_el)) = self.root.query_selector(&anchor_sel) {
-                            let rect = anchor_el.get_bounding_client_rect();
-                            let vw = self
-                                .window
-                                .inner_width()
-                                .ok()
-                                .and_then(|v| v.as_f64())
-                                .unwrap_or(1024.0);
-                            let left = rect.left().clamp(8.0, (vw - 260.0).max(8.0));
-                            let top = (rect.bottom() + 6.0).max(8.0);
-                            let _ = pop_html
-                                .style()
-                                .set_property("left", &format!("{left:.0}px"));
-                            let _ = pop_html.style().set_property("top", &format!("{top:.0}px"));
-                        }
-                        if !was_open {
-                            focus_no_scroll(&pop_html);
-                        }
+                        focus_no_scroll(&pop_html);
                     }
                 }
             }
         } else if self.overlay_open {
             self.overlay_open = false;
+            self.last_popover_anchor = None;
             if let Some(body) = self.document.body() {
                 let _ = body.class_list().remove_1("s-drawer-open");
             }
@@ -462,6 +512,7 @@ where
         last_focused_part: None,
         overlay_open: false,
         overlay_return_part: None,
+        last_popover_anchor: None,
         notify_action: None,
         active_drag: None,
         touch_points: HashMap::new(),
@@ -638,6 +689,25 @@ where
                 return;
             }
 
+            // Dismiss non-blocking popover when clicking anywhere outside it.
+            if st.overlay_open
+                && st
+                    .root
+                    .query_selector("[data-overlay-kind='popover']")
+                    .ok()
+                    .flatten()
+                    .is_some()
+                && target
+                    .closest("[data-overlay-kind='popover']")
+                    .ok()
+                    .flatten()
+                    .is_none()
+            {
+                me.prevent_default();
+                st.dispatch(Input::Key(Stroke::Decline), Some(ts));
+                return;
+            }
+
             if let Ok(Some(copy_el)) = target.closest("[data-copy]")
                 && let Some(cmd) = copy_el.get_attribute("data-copy")
             {
@@ -704,20 +774,53 @@ where
                 );
                 return;
             }
+        }
+    })?);
 
-            // Dismiss non-blocking popover when clicking outside it.
+    // Delegated secondary-click / context menu (`Input::Context(PartId)`).
+    // Calls `prevent_default()` ONLY when the application returns `Step::handled()`
+    // so unhandled elements keep the browser's native context menu.
+    closures.push(attach_listener(&root_target, "contextmenu", {
+        let state = Rc::clone(&state);
+        move |ev: Event| {
+            let ts = ev.time_stamp();
+            let target = ev.target().and_then(|t| {
+                t.clone()
+                    .dyn_into::<DomElement>()
+                    .ok()
+                    .or_else(|| t.dyn_into::<Node>().ok().and_then(|n| n.parent_element()))
+            });
+            let Some(target) = target else {
+                return;
+            };
+            let mut st = state.borrow_mut();
+
+            let inside_popover = target
+                .closest("[data-overlay-kind='popover']")
+                .ok()
+                .flatten()
+                .is_some();
+
+            if let Ok(Some(part_el)) = target.closest("[data-part]:not([data-memo-rev])")
+                && let Some(part) = part_el.get_attribute("data-part")
+                && !part.is_empty()
+                && st.dispatch(Input::Context(PartId::new(part)), Some(ts))
+            {
+                ev.prevent_default();
+                return;
+            }
+
+            // Dismiss an open popover when right-clicking outside it without
+            // opening a replacement context menu, while preserving the browser's
+            // native context menu on the clicked target.
             if st.overlay_open
+                && !inside_popover
                 && st
                     .root
                     .query_selector("[data-overlay-kind='popover']")
                     .ok()
                     .flatten()
                     .is_some()
-                && target
-                    .closest("[data-overlay-kind='popover']")
-                    .ok()
-                    .flatten()
-                    .is_none()
             {
                 st.dispatch(Input::Key(Stroke::Decline), Some(ts));
             }
@@ -731,8 +834,9 @@ where
             if let Ok(ce) = ev.dyn_into::<CompositionEvent>()
                 && let Some(el) = ce.target().and_then(|t| t.dyn_into::<DomElement>().ok())
                 && let Some(part) = el.get_attribute("data-part")
+                && let Ok(mut st) = state.try_borrow_mut()
             {
-                state.borrow_mut().composing_part = Some(part);
+                st.composing_part = Some(part);
             }
         }
     })?);
@@ -744,7 +848,9 @@ where
             let Some(el) = ev.target().and_then(|t| t.dyn_into::<DomElement>().ok()) else {
                 return;
             };
-            let mut st = state.borrow_mut();
+            let Ok(mut st) = state.try_borrow_mut() else {
+                return;
+            };
             st.composing_part = None;
             if let Some((part, value, sel)) = read_field_state(&el) {
                 st.dispatch(
@@ -766,7 +872,9 @@ where
             let Some(el) = ev.target().and_then(|t| t.dyn_into::<DomElement>().ok()) else {
                 return;
             };
-            let mut st = state.borrow_mut();
+            let Ok(mut st) = state.try_borrow_mut() else {
+                return;
+            };
             if st.composing_part.is_some() {
                 return;
             }
@@ -794,10 +902,13 @@ where
             let Some(part) = el.get_attribute("data-part") else {
                 return;
             };
+            let Ok(mut st) = state.try_borrow_mut() else {
+                return;
+            };
             if el.has_attribute("data-select")
                 && let Ok(sel) = el.clone().dyn_into::<HtmlSelectElement>()
             {
-                state.borrow_mut().dispatch(
+                st.dispatch(
                     Input::Select {
                         field: PartId::new(part),
                         value: sel.value(),
@@ -807,7 +918,7 @@ where
             } else if el.has_attribute("data-toggle")
                 && let Ok(inp) = el.dyn_into::<HtmlInputElement>()
             {
-                state.borrow_mut().dispatch(
+                st.dispatch(
                     Input::Toggle {
                         field: PartId::new(part),
                         checked: inp.checked(),
@@ -919,6 +1030,9 @@ where
             let Ok(pe) = ev.dyn_into::<PointerEvent>() else {
                 return;
             };
+            if pe.pointer_type() == "mouse" && pe.button() != 0 {
+                return;
+            }
             let Some(target) = pe.target().and_then(|t| t.dyn_into::<DomElement>().ok()) else {
                 return;
             };
@@ -1202,7 +1316,7 @@ where
         }
     })?);
 
-    // Viewport resize -> re-evaluate `View.beside`.
+    // Viewport resize -> re-evaluate `View.beside` and keep open Popover clamped.
     closures.push(attach_listener(&win_target, "resize", {
         let state = Rc::clone(&state);
         move |ev: Event| {
@@ -1210,6 +1324,21 @@ where
             let mut st = state.borrow_mut();
             let beside = st.current_view().beside;
             st.dispatch(Input::Fits(beside), Some(ts));
+            if let Some(anchor) = st.last_popover_anchor.clone() {
+                let _ = st.reposition_popover(&anchor);
+            }
+        }
+    })?);
+
+    // Capture-phase scroll -> keep fixed-position Popover anchored to its scrolled trigger.
+    closures.push(attach_capture_listener(&win_target, "scroll", {
+        let state = Rc::clone(&state);
+        move |_ev: Event| {
+            if let Ok(st) = state.try_borrow()
+                && let Some(anchor) = st.last_popover_anchor.as_deref()
+            {
+                let _ = st.reposition_popover(anchor);
+            }
         }
     })?);
 
@@ -1231,6 +1360,21 @@ where
     target
         .add_event_listener_with_callback(kind, cb.as_ref().unchecked_ref())
         .map_err(|_| format!("addEventListener({kind}) failed"))?;
+    Ok(cb)
+}
+
+fn attach_capture_listener<F>(
+    target: &web_sys::EventTarget,
+    kind: &str,
+    handler: F,
+) -> Result<Closure<dyn FnMut(Event)>, String>
+where
+    F: FnMut(Event) + 'static,
+{
+    let cb = Closure::wrap(Box::new(handler) as Box<dyn FnMut(Event)>);
+    target
+        .add_event_listener_with_callback_and_bool(kind, cb.as_ref().unchecked_ref(), true)
+        .map_err(|_| format!("addEventListener({kind}, capture) failed"))?;
     Ok(cb)
 }
 

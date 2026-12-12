@@ -320,7 +320,7 @@ a{color:var(--s-running);text-underline-offset:0.15em}
 .s-dialog::backdrop{background:rgba(0,0,0,0.45)}
 .s-drawer{margin:0 0 0 auto;height:100vh;max-height:100vh;width:min(28rem,100vw);max-width:100vw;border-radius:0;border-right:none}
 @media (max-width:48rem){.s-drawer{width:100vw;max-width:100vw;margin:0;border:none;overflow-y:auto}body.s-drawer-open{overflow:hidden}}
-.s-popover{position:fixed;z-index:40;background:var(--s-panel);color:var(--s-ink);border:1px solid var(--s-rule);border-radius:var(--s-radius-md);padding:var(--s-space-md);max-width:24rem;box-shadow:0 0.5rem 1.5rem rgba(0,0,0,0.25)}
+.s-popover{position:fixed;z-index:40;background:var(--s-panel);color:var(--s-ink);border:1px solid var(--s-rule);border-radius:var(--s-radius-md);padding:var(--s-space-md);max-width:min(24rem,calc(100vw - 1rem));max-height:calc(100vh - 1rem);overflow-y:auto;box-shadow:0 0.5rem 1.5rem rgba(0,0,0,0.25)}
 .s-notify{position:fixed;right:var(--s-space-lg);bottom:var(--s-space-lg);z-index:35;background:var(--s-panel);border:1px solid var(--s-needs);border-radius:var(--s-radius-md);padding:var(--s-space-sm) var(--s-space-md);display:flex;align-items:center;gap:var(--s-space-sm)}
 .s-split-handle{width:0.35rem;cursor:col-resize;background:var(--s-rule);border-radius:var(--s-radius-xs)}
 .s-canvas-wrap{position:relative;overflow:hidden;border:1px solid var(--s-rule);border-radius:var(--s-radius-sm);background:var(--s-panel);touch-action:none}

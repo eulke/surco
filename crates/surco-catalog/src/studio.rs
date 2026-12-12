@@ -28,12 +28,12 @@ enum ActiveMode {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum OpenOverlay {
     None,
     Help,
     Drawer,
-    Popover,
+    Popover { anchor: PartId },
 }
 
 /// Interactive Surco catalog application running identically on terminal,
@@ -107,6 +107,25 @@ impl StudioApp {
         } else {
             false
         }
+    }
+
+    fn parse_story_part(&self, part: &PartId) -> Option<usize> {
+        let s = part.as_str();
+        if let Some(idx_str) = s.strip_prefix("story-")
+            && let Ok(idx) = idx_str.parse::<usize>()
+            && idx < self.stories.len()
+        {
+            return Some(idx);
+        }
+        if s.starts_with("side/")
+            && let Some(seg) = s.rsplit('/').next()
+            && let Some(idx_str) = seg.strip_prefix("row-").or_else(|| seg.strip_prefix('r'))
+            && let Ok(idx) = idx_str.parse::<usize>()
+            && idx < self.stories.len()
+        {
+            return Some(idx);
+        }
+        None
     }
 
     fn current_route(&self) -> Route {
@@ -202,9 +221,34 @@ impl App for StudioApp {
                     self.overlay = OpenOverlay::None;
                     Step::handled()
                 }
-                Input::Key(Stroke::Char('o')) if self.overlay == OpenOverlay::Popover => {
+                Input::Key(Stroke::Char('i'))
+                    if matches!(self.overlay, OpenOverlay::Popover { .. })
+                        && self.posture != Posture::Terminal =>
+                {
+                    self.overlay = OpenOverlay::Drawer;
+                    Step::handled()
+                }
+                Input::Key(Stroke::Char('s'))
+                    if matches!(self.overlay, OpenOverlay::Popover { .. }) =>
+                {
+                    self.show_source = !self.show_source;
                     self.overlay = OpenOverlay::None;
                     Step::handled()
+                }
+                Input::Key(Stroke::Char('o'))
+                    if matches!(self.overlay, OpenOverlay::Popover { .. }) =>
+                {
+                    self.overlay = OpenOverlay::None;
+                    Step::handled()
+                }
+                Input::Context(part) if matches!(self.overlay, OpenOverlay::Popover { .. }) => {
+                    if let Some(idx) = self.parse_story_part(&part) {
+                        self.select(idx);
+                        self.overlay = OpenOverlay::Popover { anchor: part };
+                        self.navigate_step()
+                    } else {
+                        Step::ignored()
+                    }
                 }
                 Input::Key(Stroke::Interrupt) => Step::leave(Leaving::Interrupted),
                 Input::Pulse(_) | Input::Laid(_) | Input::Fits(_) => Step::handled(),
@@ -269,6 +313,7 @@ impl App for StudioApp {
                         Input::Key(stroke) => app.update(Input::Key(stroke)),
                         Input::Paste(p) => app.update(Input::Paste(p)),
                         Input::Pick(id) => app.update(Input::Pick(id)),
+                        Input::Context(id) => app.update(Input::Context(id)),
                         Input::Edit {
                             field,
                             value,
@@ -349,7 +394,9 @@ impl App for StudioApp {
                 Step::handled()
             }
             Input::Key(Stroke::Char('o')) if self.posture != Posture::Terminal => {
-                self.overlay = OpenOverlay::Popover;
+                self.overlay = OpenOverlay::Popover {
+                    anchor: PartId::new("chrome/p0/select"),
+                };
                 Step::handled()
             }
             Input::Key(Stroke::Char('n')) if self.posture != Posture::Terminal => {
@@ -365,22 +412,20 @@ impl App for StudioApp {
             Input::Key(Stroke::Char('q')) => Step::leave(Leaving::Done),
             Input::Key(Stroke::Interrupt) => Step::leave(Leaving::Interrupted),
             Input::Pick(part) => {
-                let s = part.as_str();
-                if let Some(idx_str) = s.strip_prefix("story-")
-                    && let Ok(idx) = idx_str.parse::<usize>()
-                {
+                if let Some(idx) = self.parse_story_part(&part) {
                     self.select(idx);
                     return self.navigate_step();
                 }
-                if let Some(idx_str) = s.rsplit('/').next().and_then(|seg| seg.strip_prefix('r'))
-                    && s.starts_with("side/")
-                    && let Ok(idx) = idx_str.parse::<usize>()
-                {
-                    self.select(idx);
-                    return self.navigate_step();
-                }
-                self.notice = Some(Noted::new(Mark::Done, format!("picked: {s}")));
+                self.notice = Some(Noted::new(Mark::Done, format!("picked: {}", part.as_str())));
                 Step::handled()
+            }
+            Input::Context(part) => {
+                if let Some(idx) = self.parse_story_part(&part) {
+                    self.select(idx);
+                    self.overlay = OpenOverlay::Popover { anchor: part };
+                    return self.navigate_step();
+                }
+                Step::ignored()
             }
             Input::Select { field, value } => {
                 if field.as_str().contains("chrome")
@@ -566,7 +611,7 @@ impl App for StudioApp {
             screen = screen.noted(noted.clone());
         }
 
-        match self.overlay {
+        match &self.overlay {
             OpenOverlay::None => {}
             OpenOverlay::Help => {
                 let fam_list = Family::ALL
@@ -612,22 +657,79 @@ impl App for StudioApp {
                     .legend(Legend::new().key(Stroke::Decline, "close")),
                 );
             }
-            OpenOverlay::Popover => {
-                screen = screen.overlay(
-                    Overlay::new(
-                        "Quick Actions",
-                        Doc::new().with(Prose::new(
-                            "Use depth and source controls in the top chrome bar, or press Esc to close.",
-                        )),
+            OpenOverlay::Popover { anchor } => {
+                let effective_anchor = if anchor.as_str().starts_with("side/") && !on.beside {
+                    PartId::new("chrome/p0/select")
+                } else {
+                    anchor.clone()
+                };
+                let is_story_context =
+                    anchor.as_str().starts_with("side/") || anchor.as_str().starts_with("story-");
+                let (pop_title, pop_body, pop_legend) = if is_story_context {
+                    let story_id = story.map_or("catalog", |s| s.id);
+                    let mut leg = Legend::new().key(Stroke::Char('s'), "source");
+                    if on.posture != Posture::Terminal {
+                        leg = leg.key(Stroke::Char('i'), "inspector");
+                    }
+                    leg = leg.key(Stroke::Decline, "close");
+                    (
+                        format!("Actions — {story_title}"),
+                        format!("Secondary actions for {story_id}."),
+                        leg,
                     )
-                    .kind(OverlayKind::Popover {
-                        anchor: PartId::new("chrome/p0/select"),
-                    })
-                    .legend(Legend::new().key(Stroke::Decline, "close")),
+                } else {
+                    (
+                        "Quick Actions".to_string(),
+                        "Use depth and source controls in the top chrome bar, or press Esc to close."
+                            .to_string(),
+                        Legend::new().key(Stroke::Decline, "close"),
+                    )
+                };
+                screen = screen.overlay(
+                    Overlay::new(pop_title, Doc::new().with(Prose::new(pop_body)))
+                        .kind(OverlayKind::Popover {
+                            anchor: effective_anchor,
+                        })
+                        .legend(pop_legend),
                 );
             }
         }
 
         screen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn context_input_opens_anchored_popover_for_story_row_and_ignores_other_parts() {
+        let mut app = StudioApp::new();
+        let _ = app.update(Input::Posture(Posture::Web));
+
+        // Unhandled part must return Step::ignored() so graphical hosts keep native menus.
+        let ignored = app.update(Input::Context(PartId::new("chrome-bar")));
+        assert!(!ignored.handled);
+        let view = View {
+            posture: Posture::Web,
+            beside: true,
+            ..View::default()
+        };
+        assert!(app.view(&view).overlay.is_none());
+
+        // Secondary click on sidebar story row 1 opens an anchored Popover on that row.
+        let row_part = PartId::new("side/doc/p0/row-1");
+        let handled = app.update(Input::Context(row_part.clone()));
+        assert!(handled.handled);
+        assert_eq!(app.current_story().map(|s| s.id), Some(app.stories[1].id));
+        let screen = app.view(&view);
+        let overlay = screen.overlay.expect("popover opened");
+        assert_eq!(overlay.kind, OverlayKind::Popover { anchor: row_part });
+
+        // Pressing Escape dismisses cleanly.
+        let closed = app.update(Input::Key(Stroke::Decline));
+        assert!(closed.handled);
+        assert!(app.view(&view).overlay.is_none());
     }
 }
