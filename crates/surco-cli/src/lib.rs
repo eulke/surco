@@ -120,4 +120,50 @@ mod tests {
         assert!(lines[0].contains("build ; compiling"), "{lines:?}");
         assert!(lines[1].contains("+ build ; ready"), "{lines:?}");
     }
+
+    #[test]
+    fn hold_scripted_honors_exact_45_and_160_widths_and_resumes_after_suspend() {
+        let long_label = "x".repeat(140);
+        let mut prompt_wide = TypedAnswerPrompt::new(Line::new().plain(long_label.clone()));
+        let (res_wide, frames_wide) = hold_scripted(
+            &mut prompt_wide,
+            [
+                Event::Stroke(Stroke::Char('o')),
+                Event::Suspend,
+                Event::Stroke(Stroke::Char('k')),
+                Event::Stroke(Stroke::Enter),
+            ],
+            Glyphs::Unicode,
+            160,
+            Paint::Plain,
+            &Theme::dark(),
+        );
+        assert_eq!(res_wide.expect("answered after suspend").value, "ok");
+        assert!(
+            frames_wide[0].iter().any(|l| l.contains(&long_label)),
+            "160-col hold must not clamp width down to 120: {:?}",
+            frames_wide[0]
+        );
+        assert!(
+            frames_wide.len() >= 4,
+            "suspend must redraw prompt and continue rather than aborting"
+        );
+
+        let mut prompt_narrow = TypedAnswerPrompt::new(Line::new().plain(long_label));
+        let (_res_narrow, frames_narrow) = hold_scripted(
+            &mut prompt_narrow,
+            [Event::Stroke(Stroke::Enter)],
+            Glyphs::Unicode,
+            45,
+            Paint::Plain,
+            &Theme::dark(),
+        );
+        for line in &frames_narrow[0] {
+            let w = surco_core::width::cell_width(&strip_sgr(line));
+            assert!(
+                w <= 45,
+                "45-col hold must not clamp width up to 60 (got {w} cells): {line:?}"
+            );
+        }
+    }
 }

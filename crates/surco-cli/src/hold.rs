@@ -102,10 +102,11 @@ pub fn hold_with_theme<P: Asks>(
                 draw_prompt(prompt, env, columns, paint, theme, &mut region, &mut out)?;
             }
             Ok(Event::Suspend) => {
-                let _ = region.clear(&mut out);
-                drop(region);
-                reader.shutdown();
-                return Err(NoAnswer::Interrupted);
+                region.suspend(&mut out)?;
+                columns = terminal_size()
+                    .map(|(c, _)| usize::from(c))
+                    .unwrap_or(columns);
+                draw_prompt(prompt, env, columns, paint, theme, &mut region, &mut out)?;
             }
             Ok(Event::Closed) | Err(_) => break Err(NoAnswer::Closed),
         }
@@ -172,8 +173,7 @@ pub fn hold_scripted<P: Asks>(
                 frames.push(render_prompt_lines(prompt, glyphs, columns, paint, theme).0);
             }
             Event::Suspend => {
-                result = Err(NoAnswer::Interrupted);
-                break;
+                frames.push(render_prompt_lines(prompt, glyphs, columns, paint, theme).0);
             }
             Event::Closed => {
                 result = Err(NoAnswer::Closed);
@@ -206,7 +206,7 @@ fn render_prompt_lines<P: Asks>(
 ) -> (Vec<String>, Option<(usize, usize)>) {
     let cells = Cells {
         glyphs,
-        width: Width::of(Some(columns), None),
+        width: Width::exact(columns.max(1)),
         motion: Motion::Still,
         letters: match glyphs {
             Glyphs::Ascii => Letters::Ascii,
