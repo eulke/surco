@@ -2,6 +2,7 @@
 //! through `portable-pty` (zero external scripting runtimes).
 
 use std::io::{Read, Write};
+use std::num::NonZeroU16;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -211,12 +212,19 @@ fn surco_binary_renders_cleanly_at_45_and_160_cols_without_width_clamping() {
         });
 
         let mut captured = Vec::new();
+        let mut vt = vt100::Parser::new(
+            NonZeroU16::new(rows).expect("non-zero rows"),
+            NonZeroU16::new(cols).expect("non-zero cols"),
+            0,
+        );
         let mut dsr_cursor = 0usize;
         let deadline = Instant::now() + Duration::from_secs(8);
         let mut mounted = false;
+        let mut max_row_len = 0usize;
         while Instant::now() < deadline {
             if let Ok(chunk) = rx.recv_timeout(Duration::from_millis(50)) {
                 captured.extend_from_slice(&chunk);
+                vt.process(&chunk);
                 let slice = &captured[dsr_cursor..];
                 let mut i = 0;
                 while i + 4 <= slice.len() {
@@ -229,7 +237,14 @@ fn surco_binary_renders_cleanly_at_45_and_160_cols_without_width_clamping() {
                     }
                 }
                 dsr_cursor = captured.len().saturating_sub(3);
-                if String::from_utf8_lossy(&captured).contains("Surco Studio") {
+                let screen_text = vt.screen().contents();
+                if screen_text.contains("Headline") && screen_text.contains("q quit") {
+                    max_row_len = vt
+                        .screen()
+                        .rows(0, cols)
+                        .map(|r| r.trim_end().chars().count())
+                        .max()
+                        .unwrap_or(0);
                     mounted = true;
                     break;
                 }
@@ -237,9 +252,11 @@ fn surco_binary_renders_cleanly_at_45_and_160_cols_without_width_clamping() {
         }
         assert!(
             mounted,
-            "surco did not render initial frame at {cols}x{rows}; captured: {:?}",
-            String::from_utf8_lossy(&captured)
+            "surco did not render initial frame at {cols}x{rows} (max_row_len={max_row_len}); screen: {:?}",
+            vt.screen().contents()
         );
+        let rendered_rows: Vec<String> = vt.screen().rows(0, cols).collect();
+        let pre_quit_bytes = captured.clone();
 
         // Send a burst of navigation keys (`jjjj`) followed by quit (`q`) to verify
         // burst coalescing and clean exit at both narrow (45) and wide (160) widths.
@@ -290,104 +307,47 @@ fn surco_binary_renders_cleanly_at_45_and_160_cols_without_width_clamping() {
             "duplicate BSU/ESU markers detected at {cols}x{rows}"
         );
 
-        let max_col = max_painted_column(&text);
         if cols == 160 {
             assert!(
-                max_col > 120 && max_col <= 160,
-                "160-col PTY must paint past the old 120-col clamp (measured max_col={max_col})"
+                max_row_len > 120 && max_row_len <= 160,
+                "160-col PTY must paint past the old 120-col clamp (measured max_row_len={max_row_len}; rows={rendered_rows:?})"
             );
         } else {
             assert!(
-                max_col > 0 && max_col <= usize::from(cols),
-                "45-col PTY must stay within 45 columns without 60-col clamping (measured max_col={max_col})"
+                max_row_len > 0 && max_row_len <= usize::from(cols),
+                "45-col PTY must render cleanly within 45 columns (measured max_row_len={max_row_len})"
             );
+            // If 45 cols were clamped up to 60 cols, the 60-col horizontal rule on row 1
+            // would wrap 15 rule glyphs onto row 2, pushing "Headline" out of row 2.
+            assert!(
+                rendered_rows
+                    .get(2)
+                    .is_some_and(|r| r.trim_start().starts_with("Headline")),
+                "45-col PTY must not wrap a 60-col rule onto row 2 (rows={rendered_rows:?})"
+            );
+            // On Unix PTYs (which pass child escapes directly without ConPTY re-wrapping),
+            // feeding the 45-col stream into a 60-col terminal verifies zero cells spill past col 45.
+            #[cfg(unix)]
+            {
+                let mut wide_vt = vt100::Parser::new(
+                    NonZeroU16::new(rows).expect("rows"),
+                    NonZeroU16::new(60).expect("60 cols"),
+                    0,
+                );
+                wide_vt.process(&pre_quit_bytes);
+                let spill_max = wide_vt
+                    .screen()
+                    .rows(0, 60)
+                    .map(|r| r.trim_end().chars().count())
+                    .max()
+                    .unwrap_or(0);
+                assert!(
+                    spill_max > 0 && spill_max <= usize::from(cols),
+                    "45-col frame must not spill past 45 columns (measured spill_max={spill_max})"
+                );
+            }
+            #[cfg(not(unix))]
+            let _ = pre_quit_bytes;
         }
     }
-}
-
-/// Walks a captured ANSI terminal byte stream tracking 1-based cursor columns across
-/// CSI cursor-position (`H`/`f`), printable text, and OSC/CSI skips, returning the
-/// maximum 1-based column painted with a non-space character.
-fn max_painted_column(stream: &str) -> usize {
-    let bytes = stream.as_bytes();
-    let mut i = 0usize;
-    let mut col = 1usize;
-    let mut max_col = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            0x1b => {
-                i += 1;
-                if i >= bytes.len() {
-                    break;
-                }
-                match bytes[i] {
-                    b'[' => {
-                        i += 1;
-                        let start = i;
-                        while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
-                            i += 1;
-                        }
-                        if i < bytes.len() {
-                            let final_byte = bytes[i];
-                            let params = &stream[start..i];
-                            i += 1;
-                            if final_byte == b'H' || final_byte == b'f' {
-                                let mut parts = params.split(';');
-                                let _row = parts.next();
-                                col = parts
-                                    .next()
-                                    .and_then(|p| p.parse::<usize>().ok())
-                                    .unwrap_or(1)
-                                    .max(1);
-                            } else if final_byte == b'G' {
-                                col = params.parse::<usize>().unwrap_or(1).max(1);
-                            } else if final_byte == b'C' {
-                                col =
-                                    col.saturating_add(params.parse::<usize>().unwrap_or(1).max(1));
-                            }
-                        }
-                    }
-                    b']' => {
-                        i += 1;
-                        while i < bytes.len() {
-                            if bytes[i] == 0x07 {
-                                i += 1;
-                                break;
-                            }
-                            if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
-                                i += 2;
-                                break;
-                            }
-                            i += 1;
-                        }
-                    }
-                    _ => {
-                        i += 1;
-                    }
-                }
-            }
-            b'\r' => {
-                col = 1;
-                i += 1;
-            }
-            b'\n' => {
-                i += 1;
-            }
-            b if b < 0x20 => {
-                i += 1;
-            }
-            _ => {
-                if let Some(ch) = stream[i..].chars().next() {
-                    i += ch.len_utf8();
-                    if ch != ' ' {
-                        max_col = max_col.max(col);
-                    }
-                    col = col.saturating_add(1);
-                } else {
-                    break;
-                }
-            }
-        }
-    }
-    max_col
 }
