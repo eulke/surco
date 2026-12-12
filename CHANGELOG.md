@@ -2,6 +2,11 @@
 
 All notable changes to Surco are documented in this file. Tags never move; before `1.0.0`, breaking changes are listed first in each release section.
 
+## [0.4.0] - 2026-12-12
+
+### Breaking Changes
+- feat(core)!: add Input::Context(PartId) and dynamically anchored desktop popovers
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
