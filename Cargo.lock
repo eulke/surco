@@ -1199,6 +1199,7 @@ dependencies = [
  "surco-tokens",
  "surco-tty",
  "tempfile",
+ "unicode-segmentation",
  "vt100",
 ]
 

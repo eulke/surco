@@ -19,6 +19,7 @@ use surco_tty::{
     SYNC_BEGIN, SYNC_END, harmless, move_to, osc8_open, sgr_sequence, terminal_link_url,
     terminal_size,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Minimal [`ratatui::backend::Backend`] writing through [`surco_tty`] control
 /// sequences so `ratatui` builds cleanly with `default-features = false`.
@@ -141,12 +142,12 @@ pub struct LinkSpan {
 }
 
 /// Stateful differential frame encoder built on [`ratatui::buffer::Buffer`]
-/// plus per-frame OSC 8 hyperlink tracking.
+/// plus per-frame row-indexed OSC 8 hyperlink tracking.
 pub struct FrameDiffer {
     paint: Paint,
     theme: Theme,
     prev_buf: Option<Buffer>,
-    prev_links: Vec<LinkSpan>,
+    prev_links: Vec<Vec<LinkSpan>>,
     prev_cursor: Option<(u16, u16)>,
 }
 
@@ -196,12 +197,18 @@ impl FrameDiffer {
             }
         } else if let Some(prev) = &self.prev_buf {
             for y in 0..height {
+                let prev_row_links = self.prev_links.get(usize::from(y)).map(Vec::as_slice);
+                let next_row_links = next_links.get(usize::from(y)).map(Vec::as_slice);
+                let row_has_links = prev_row_links.is_some_and(|l| !l.is_empty())
+                    || next_row_links.is_some_and(|l| !l.is_empty());
                 for x in 0..width {
                     let prev_cell = prev.cell((x, y));
                     let next_cell = next_buf.cell((x, y));
-                    let link_changed =
-                        link_at(&self.prev_links, y, x) != link_at(&next_links, y, x);
-                    if prev_cell != next_cell || link_changed {
+                    let link_changed = row_has_links
+                        && link_in_row(prev_row_links, x) != link_in_row(next_row_links, x);
+                    let skip_changed =
+                        prev_cell.map(|c| c.diff_option) != next_cell.map(|c| c.diff_option);
+                    if prev_cell != next_cell || skip_changed || link_changed {
                         changed.push((x, y));
                     }
                 }
@@ -292,11 +299,21 @@ impl FrameDiffer {
     }
 }
 
-fn link_at(links: &[LinkSpan], row: u16, col: u16) -> Option<&str> {
-    links
-        .iter()
-        .find(|span| span.row == row && col >= span.start_col && col < span.end_col)
+fn link_in_row(row_links: Option<&[LinkSpan]>, col: u16) -> Option<&str> {
+    let spans = row_links?;
+    if spans.is_empty() {
+        return None;
+    }
+    // Spans on each row are appended strictly in ascending `start_col` order.
+    let idx = spans.partition_point(|span| span.end_col <= col);
+    spans
+        .get(idx)
+        .filter(|span| col >= span.start_col && col < span.end_col)
         .map(|span| span.url.as_str())
+}
+
+fn link_at(links: &[Vec<LinkSpan>], row: u16, col: u16) -> Option<&str> {
+    link_in_row(links.get(usize::from(row)).map(Vec::as_slice), col)
 }
 
 fn build_buffer(
@@ -305,12 +322,12 @@ fn build_buffer(
     height: u16,
     paint: Paint,
     theme: &Theme,
-) -> (Buffer, Vec<LinkSpan>) {
+) -> (Buffer, Vec<Vec<LinkSpan>>) {
     let area = Rect::new(0, 0, width, height);
     let mut buf = Buffer::empty(area);
-    let mut links = Vec::new();
     let max_rows = usize::from(height);
     let max_cols = usize::from(width);
+    let mut links: Vec<Vec<LinkSpan>> = vec![Vec::new(); max_rows];
 
     for (row_idx, line) in lines.iter().take(max_rows).enumerate() {
         let y = row_idx as u16;
@@ -344,8 +361,12 @@ fn build_buffer(
             };
             let clean = harmless(&span.text);
             let span_start = col;
-            for ch in clean.chars() {
-                let w = cell_width(&ch.to_string());
+            for raw_grapheme in UnicodeSegmentation::graphemes(clean.as_str(), true) {
+                let grapheme = match raw_grapheme {
+                    "\t" | "\n" | "\r" | "\r\n" => " ",
+                    other => other,
+                };
+                let w = cell_width(grapheme);
                 if w == 0 {
                     continue;
                 }
@@ -353,17 +374,15 @@ fn build_buffer(
                     break;
                 }
                 if let Some(cell) = buf.cell_mut((col as u16, y)) {
-                    let mut tmp = [0u8; 4];
-                    cell.set_symbol(ch.encode_utf8(&mut tmp));
+                    cell.set_symbol(grapheme);
                     cell.set_style(rstyle);
                 }
-                if w == 2
-                    && col + 1 < max_cols
-                    && let Some(next_cell) = buf.cell_mut(((col + 1) as u16, y))
-                {
-                    next_cell.set_symbol(" ");
-                    next_cell.set_style(rstyle);
-                    next_cell.set_diff_option(CellDiffOption::Skip);
+                for trail in 1..w {
+                    if let Some(next_cell) = buf.cell_mut(((col + trail) as u16, y)) {
+                        next_cell.set_symbol(" ");
+                        next_cell.set_style(rstyle);
+                        next_cell.set_diff_option(CellDiffOption::Skip);
+                    }
                 }
                 col += w;
             }
@@ -371,8 +390,9 @@ fn build_buffer(
                 && col > span_start
                 && let Some(link) = &span.link
                 && let Some(url) = terminal_link_url(link)
+                && let Some(row_links) = links.get_mut(row_idx)
             {
-                links.push(LinkSpan {
+                row_links.push(LinkSpan {
                     row: y,
                     start_col: span_start as u16,
                     end_col: col as u16,

@@ -23,11 +23,63 @@ pub enum Parsed {
     Suspend,
 }
 
+const PASTE_START: &[u8] = b"\x1b[200~";
+const PASTE_END: &[u8] = b"\x1b[201~";
+
+#[derive(Debug)]
+struct PasteAccumulator {
+    bytes: Vec<u8>,
+    overflowed: bool,
+}
+
+impl PasteAccumulator {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            overflowed: false,
+        }
+    }
+
+    fn push_capped(&mut self, slice: &[u8]) {
+        if self.overflowed || slice.is_empty() {
+            return;
+        }
+        let room = MAX_PASTE_BYTES.saturating_sub(self.bytes.len());
+        if slice.len() <= room {
+            self.bytes.extend_from_slice(slice);
+        } else {
+            self.bytes.extend_from_slice(&slice[..room]);
+            self.overflowed = true;
+        }
+    }
+
+    fn finish(mut self) -> String {
+        if self.overflowed {
+            // Trim only an incomplete trailing UTF-8 sequence (at most 3 bytes)
+            // so a cap cut mid-codepoint never appends a stray U+FFFD marker
+            // without ever disturbing valid or invalid bytes earlier in the paste.
+            let tail_start = self.bytes.len().saturating_sub(3);
+            for idx in (tail_start..self.bytes.len()).rev() {
+                let b = self.bytes[idx];
+                if (b & 0b1100_0000) == 0b1000_0000 {
+                    continue;
+                }
+                if is_incomplete_utf8(&self.bytes[idx..]) {
+                    self.bytes.truncate(idx);
+                }
+                break;
+            }
+        }
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+}
+
 /// Incremental byte-stream parser for terminal input.
 #[derive(Debug, Default)]
 pub struct Parser {
     buf: Vec<u8>,
     queued: VecDeque<Parsed>,
+    paste: Option<PasteAccumulator>,
 }
 
 impl Parser {
@@ -36,6 +88,7 @@ impl Parser {
         Self {
             buf: Vec::with_capacity(256),
             queued: VecDeque::with_capacity(16),
+            paste: None,
         }
     }
 
@@ -51,7 +104,21 @@ impl Parser {
     /// - `wait_esc`: keep a lone `ESC` or incomplete escape sequence buffered
     ///   during the short escape grace window.
     pub fn parse(&mut self, wait_utf8: bool, wait_esc: bool) {
-        while !self.buf.is_empty() {
+        loop {
+            if self.paste.is_some() {
+                if !self.step_paste(wait_utf8) {
+                    break;
+                }
+                continue;
+            }
+            if self.buf.is_empty() {
+                break;
+            }
+            if self.buf.starts_with(PASTE_START) {
+                self.buf.drain(..PASTE_START.len());
+                self.paste = Some(PasteAccumulator::new());
+                continue;
+            }
             match parse_one(&self.buf, wait_utf8, wait_esc) {
                 ParseStep::Event(consumed, ev) => {
                     self.buf.drain(..consumed);
@@ -63,6 +130,43 @@ impl Parser {
                 ParseStep::NeedMore => break,
             }
         }
+    }
+
+    /// Drains an active bracketed paste stream in bounded memory (`MAX_PASTE_BYTES`).
+    /// Once full, all remaining paste tail bytes are discarded until `\x1b[201~`
+    /// arrives so tail bytes are never interpreted as live keystrokes.
+    fn step_paste(&mut self, wait_utf8: bool) -> bool {
+        if let Some(pos) = self
+            .buf
+            .windows(PASTE_END.len())
+            .position(|w| w == PASTE_END)
+        {
+            if let Some(mut acc) = self.paste.take() {
+                acc.push_capped(&self.buf[..pos]);
+                self.buf.drain(..pos + PASTE_END.len());
+                self.queued.push_back(Parsed::Paste(acc.finish()));
+            }
+            return true;
+        }
+        if !wait_utf8 {
+            if let Some(mut acc) = self.paste.take() {
+                acc.push_capped(&self.buf);
+                self.buf.clear();
+                self.queued.push_back(Parsed::Paste(acc.finish()));
+            }
+            return false;
+        }
+        // Keep only the trailing `PASTE_END.len() - 1` bytes so a split end marker
+        // across chunks is still recognized while discarding oversize tail bytes in O(1).
+        let keep = PASTE_END.len() - 1;
+        if self.buf.len() > keep {
+            let safe_len = self.buf.len() - keep;
+            if let Some(acc) = &mut self.paste {
+                acc.push_capped(&self.buf[..safe_len]);
+            }
+            self.buf.drain(..safe_len);
+        }
+        false
     }
 
     /// Pops the next decoded event, if any.
@@ -79,7 +183,7 @@ impl Parser {
     /// Returns `true` if unparsed bytes remain in the internal buffer.
     #[must_use]
     pub fn has_buffered(&self) -> bool {
-        !self.buf.is_empty()
+        !self.buf.is_empty() || self.paste.is_some()
     }
 
     /// Returns `true` when the buffer begins with an incomplete escape sequence
@@ -87,8 +191,9 @@ impl Parser {
     /// `Alt` chord.
     #[must_use]
     pub fn needs_esc_grace(&self) -> bool {
-        self.buf.first() == Some(&b'\x1b')
-            && !self.buf.starts_with(b"\x1b[200~")
+        self.paste.is_none()
+            && self.buf.first() == Some(&b'\x1b')
+            && !self.buf.starts_with(PASTE_START)
             && !(self.buf.len() > 1 && is_incomplete_utf8(&self.buf[1..]))
     }
 }
@@ -318,25 +423,13 @@ fn add_alt(stroke: Stroke) -> Option<Stroke> {
     }
 }
 
-fn parse_csi(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
+fn parse_csi(buf: &[u8], _wait_utf8: bool, wait_esc: bool) -> ParseStep {
     if buf.len() == 2 {
         return if wait_esc {
             ParseStep::NeedMore
         } else {
             ParseStep::Event(2, Parsed::Stroke(Stroke::Chord(Mods::ALT, Key::Char('['))))
         };
-    }
-    if buf.starts_with(b"\x1b[200~") {
-        let body = &buf[6..];
-        if let Some(pos) = body.windows(6).position(|w| w == b"\x1b[201~") {
-            let text = String::from_utf8_lossy(&body[..pos]).into_owned();
-            return ParseStep::Event(6 + pos + 6, Parsed::Paste(text));
-        }
-        if wait_utf8 && buf.len() < MAX_PASTE_BYTES {
-            return ParseStep::NeedMore;
-        }
-        let text = String::from_utf8_lossy(body).into_owned();
-        return ParseStep::Event(buf.len(), Parsed::Paste(text));
     }
     if buf[2] == b'[' {
         if buf.len() == 3 {
@@ -643,5 +736,74 @@ mod tests {
                 Parsed::Stroke(Stroke::Chord(Mods::CTRL, Key::Char('a'))),
             ]
         );
+    }
+
+    #[test]
+    fn oversize_bracketed_paste_discards_tail_until_end_marker_without_live_strokes() {
+        let mut p = Parser::new();
+        p.push_bytes(b"\x1b[200~");
+        // Stream 1.5 MiB in chunks containing 'q' and Ctrl-C in the oversize tail.
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..16 {
+            p.push_bytes(&chunk);
+            p.parse(true, true);
+            assert!(
+                !p.has_queued(),
+                "paste must not emit before end marker while waiting"
+            );
+        }
+        // Tail past MAX_PASTE_BYTES contains dangerous commands (`q`, `\x03`) and a split `\x1b[201~`.
+        p.push_bytes(b"qqq\x03ddd\x1b[20");
+        p.parse(true, true);
+        assert!(
+            !p.has_queued(),
+            "oversize paste tail must be discarded and never parsed as live keystrokes"
+        );
+        p.push_bytes(b"1~x");
+        p.parse(true, true);
+
+        let Some(Parsed::Paste(text)) = p.pop() else {
+            panic!("expected capped Paste event once end marker arrived");
+        };
+        assert_eq!(text.len(), MAX_PASTE_BYTES);
+        assert!(text.bytes().all(|b| b == b'a'));
+        assert_eq!(p.pop(), Some(Parsed::Stroke(Stroke::Char('x'))));
+        assert_eq!(p.pop(), None);
+    }
+
+    #[test]
+    fn oversize_paste_trims_partial_utf8_and_handles_split_start_and_eof() {
+        // Split `\x1b[200~` start marker across chunks + 4-byte UTF-8 boundary split at MAX_PASTE_BYTES.
+        let mut p = Parser::new();
+        p.push_bytes(b"\x1b[20");
+        p.parse(true, true);
+        assert!(!p.has_queued());
+
+        p.push_bytes(b"0~");
+        let prefix = vec![b'z'; MAX_PASTE_BYTES - 2];
+        p.push_bytes(&prefix);
+        // 4-byte UTF-8 char '🦀' starts 2 bytes before the 1 MiB cap; its trailing 2 bytes overflow.
+        p.push_bytes("🦀trailing-q\x03\x1b[201~k".as_bytes());
+        p.parse(true, true);
+
+        let Some(Parsed::Paste(text)) = p.pop() else {
+            panic!("expected capped Paste event after split start marker");
+        };
+        // Incomplete 2-byte prefix of '🦀' must be trimmed cleanly without U+FFFD replacement.
+        assert_eq!(text.len(), MAX_PASTE_BYTES - 2);
+        assert!(!text.contains('\u{FFFD}'));
+        assert_eq!(p.pop(), Some(Parsed::Stroke(Stroke::Char('k'))));
+        assert_eq!(p.pop(), None);
+
+        // EOF during an unterminated bracketed paste flushes cleanly without panic.
+        p.push_bytes(b"\x1b[200~partial-before-eof");
+        p.parse(true, true);
+        assert!(!p.has_queued());
+        p.parse(false, false);
+        assert_eq!(
+            p.pop(),
+            Some(Parsed::Paste(String::from("partial-before-eof")))
+        );
+        assert_eq!(p.pop(), None);
     }
 }

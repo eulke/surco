@@ -20,21 +20,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use accesskit::Role as AkRole;
 use async_channel::{Sender, bounded, unbounded};
 use gpui::{
-    AnyElement, AnyWindowHandle, App as GpuiApp, BorderStyle, Bounds, ClipboardItem, ContentMask,
-    Context, ElementInputHandler, EntityInputHandler, FocusHandle, FontWeight, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render,
-    ScrollEvent, SharedString, Subscription, Task, TextRun, TitlebarOptions, UTF16Selection,
-    Window as GpuiWindow, WindowAppearance, WindowBounds, WindowHandle, WindowOptions, canvas, div,
+    Anchor, AnyElement, AnyWindowHandle, App as GpuiApp, BorderStyle, Bounds, ClipboardItem,
+    ContentMask, Context, ElementInputHandler, EntityInputHandler, ExternalPaths, FocusHandle,
+    FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PathBuilder, Pixels, Point, Render, ScrollEvent, ScrollStrategy, SharedString, Subscription,
+    Task, TextRun, TitlebarOptions, UTF16Selection, UniformListScrollHandle, Window as GpuiWindow,
+    WindowAppearance, WindowBounds, WindowHandle, WindowOptions, anchored, canvas, deferred, div,
     point, prelude::*, px, quad, size, uniform_list,
 };
 use surco_core::boxes::{
-    Axis, Boxes, Element, GroupRole, PanelFrame, PlacedBox, PlacedDrawing, SelectOption,
-    SelectStyle, TreeBranch,
+    Axis, BoxCodeLine, BoxSight, Boxes, Element, GroupRole, PanelFrame, PlacedBox, PlacedDrawing,
+    SelectOption, SelectStyle, TreeBranch,
 };
 use surco_core::canvas::CanvasInput;
 use surco_core::components::{OverlayBoxes, OverlayKind, ScreenBoxes};
 use surco_core::glyphs::Glyphs;
 use surco_core::line::Line;
+use surco_core::link::Target;
 use surco_core::prompt::{
     Edit, Key, Mods, Selection, Stroke, TextAreaState, TextField, snap_grapheme,
 };
@@ -54,6 +56,7 @@ use crate::window::{FrameStats, Menu, Tray, TrayAction, TrayHandle, Window, Wind
 const FRAME_RING_CAP: usize = 1000;
 const CANVAS_SCALE: f32 = 9.0;
 const MAX_VIRTUAL_ROWS: usize = 120;
+const MAX_FIELD_UNDO_DEPTH: usize = 128;
 const POPOVER_WIDTH_PX: f32 = 300.0;
 const POPOVER_FALLBACK_HEIGHT_PX: f32 = 160.0;
 const POPOVER_MARGIN_PX: f32 = 8.0;
@@ -389,13 +392,19 @@ pub struct DesktopHost<A: App, P: Performs<A>> {
     pub split_ratios: HashMap<String, u8>,
     pub fold_open: HashMap<String, bool>,
     pub scroll_offsets: HashMap<String, usize>,
+    list_scroll_handles: HashMap<String, UniformListScrollHandle>,
+    last_list_sights: HashMap<String, (BoxSight, usize)>,
     pub canvases: HashMap<String, CanvasState>,
     /// Active text field tracked for `EntityInputHandler` / IME composition.
     pub active_field: Option<String>,
     pub field_values: HashMap<String, String>,
     pub field_selections: HashMap<String, Selection>,
     field_multiline: HashMap<String, bool>,
+    field_undo: HashMap<String, Vec<(String, Selection)>>,
+    field_redo: HashMap<String, Vec<(String, Selection)>>,
     pub composing_range: Option<Range<usize>>,
+    /// Pre-composition `(field_id, value, selection)` snapshot so undo skips ephemeral preedit text.
+    composing_origin: Option<(String, String, Selection)>,
     /// Currently open `SelectStyle::Dropdown` menu keyed by `PartId`.
     pub open_select: Option<String>,
     open_select_index: usize,
@@ -416,6 +425,11 @@ pub struct DesktopHost<A: App, P: Performs<A>> {
     pub focused_part: Option<String>,
     /// Last painted part bounds for tests and accessibility probes.
     pub part_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// Per-key frame generation of `part_bounds` so `part_at` ignores scrolled-off virtualized rows.
+    part_bounds_gen: Rc<RefCell<HashMap<String, u64>>>,
+    frame_gen: u64,
+    /// Per-frame monotonic sequence giving every clickable `Span.link` a unique GPUI/AccessKit ID.
+    link_seq: Cell<usize>,
     /// Non-overlay real `PartId`s rendered on the current frame (for backdrop hit-testing).
     context_parts: HashSet<String>,
     /// Last 1,000 frame durations.
@@ -550,12 +564,17 @@ where
             split_ratios: HashMap::new(),
             fold_open: HashMap::new(),
             scroll_offsets: HashMap::new(),
+            list_scroll_handles: HashMap::new(),
+            last_list_sights: HashMap::new(),
             canvases: HashMap::new(),
             active_field: None,
             field_values: HashMap::new(),
             field_selections: HashMap::new(),
             field_multiline: HashMap::new(),
+            field_undo: HashMap::new(),
+            field_redo: HashMap::new(),
             composing_range: None,
+            composing_origin: None,
             open_select: None,
             open_select_index: 0,
             rendered_selects: HashMap::new(),
@@ -570,6 +589,9 @@ where
             last_screen_focus: None,
             focused_part: None,
             part_bounds: Rc::default(),
+            part_bounds_gen: Rc::default(),
+            frame_gen: 0,
+            link_seq: Cell::new(0),
             context_parts: HashSet::new(),
             frame_times: Vec::with_capacity(64),
             first_paint: Rc::default(),
@@ -884,6 +906,65 @@ where
         self.part_bounds.borrow().get(part_id).copied()
     }
 
+    /// Scrolls a virtualized `List`, `Stream`, or `Code` container so row `index`
+    /// is brought into the visible viewport.
+    pub fn scroll_list_to(&mut self, part_id: &str, index: usize, cx: &mut Context<Self>) {
+        let handle = self
+            .list_scroll_handles
+            .entry(part_id.to_string())
+            .or_default()
+            .clone();
+        self.scroll_offsets.insert(part_id.to_string(), index);
+        handle.scroll_to_item(index, ScrollStrategy::Center);
+        cx.notify();
+    }
+
+    fn sync_virtual_list_scroll(
+        &mut self,
+        part_id: &str,
+        sight: Option<BoxSight>,
+        count: usize,
+    ) -> UniformListScrollHandle {
+        let handle = self
+            .list_scroll_handles
+            .entry(part_id.to_string())
+            .or_default()
+            .clone();
+        if let Some(sight) = sight {
+            let prev = self.last_list_sights.get(part_id).copied();
+            let sight_changed = prev.map(|(s, _)| s) != Some(sight);
+            let grew_while_tailing = sight == BoxSight::End
+                && prev.is_some_and(|(_, prev_count)| count > prev_count)
+                && handle.is_scrolled_to_end().unwrap_or(true);
+            self.last_list_sights
+                .insert(part_id.to_string(), (sight, count));
+            if count > 0 && (sight_changed || grew_while_tailing) {
+                let row = match sight {
+                    BoxSight::Start => {
+                        handle.scroll_to_item(0, ScrollStrategy::Top);
+                        0
+                    }
+                    BoxSight::End => {
+                        handle.scroll_to_bottom();
+                        count - 1
+                    }
+                    BoxSight::Row(r) => {
+                        let target = r.min(count - 1);
+                        handle.scroll_to_item(target, ScrollStrategy::Top);
+                        target
+                    }
+                    BoxSight::Pointer(p) => {
+                        let target = p.min(count - 1);
+                        handle.scroll_to_item(target, ScrollStrategy::Nearest);
+                        target
+                    }
+                };
+                self.scroll_offsets.insert(part_id.to_string(), row);
+            }
+        }
+        handle
+    }
+
     /// Dispatches one [`Input`] to the underlying [`App`], drains news, handles asks,
     /// and notifies GPUI to re-render when handled or asks were emitted.
     pub fn dispatch(
@@ -940,9 +1021,14 @@ where
     /// Finds the deepest (smallest-area) non-overlay [`PartId`] whose painted bounds contain `pos`.
     fn part_at(&self, pos: Point<Pixels>) -> Option<PartId> {
         let map = self.part_bounds.borrow();
+        let gens = self.part_bounds_gen.borrow();
+        let filter_by_gen = !gens.is_empty();
         let mut best: Option<(&str, f32)> = None;
         for (key, bounds) in map.iter() {
             if !self.context_parts.contains(key) || !bounds.contains(&pos) {
+                continue;
+            }
+            if filter_by_gen && gens.get(key).copied() != Some(self.frame_gen) {
                 continue;
             }
             let area =
@@ -1073,14 +1159,35 @@ where
         }
     }
 
-    fn apply_field_edit(
+    fn push_field_undo(&mut self, field_id: &str, prev_val: String, prev_sel: Selection) {
+        let stack = self.field_undo.entry(field_id.to_string()).or_default();
+        if stack.len() >= MAX_FIELD_UNDO_DEPTH {
+            stack.remove(0);
+        }
+        stack.push((prev_val, prev_sel));
+        self.field_redo.remove(field_id);
+    }
+
+    fn apply_field_edit_raw(
         &mut self,
         field_id: &str,
         value: String,
         selection: Selection,
+        record_undo: bool,
         window: &mut GpuiWindow,
         cx: &mut Context<Self>,
     ) {
+        if record_undo {
+            let prev_val = self.field_values.get(field_id).cloned().unwrap_or_default();
+            if prev_val != value {
+                let prev_sel = self
+                    .field_selections
+                    .get(field_id)
+                    .copied()
+                    .unwrap_or_else(|| Selection::collapsed(prev_val.len()));
+                self.push_field_undo(field_id, prev_val, prev_sel);
+            }
+        }
         self.composing_range = None;
         self.field_values
             .insert(field_id.to_string(), value.clone());
@@ -1095,6 +1202,17 @@ where
             Some(window),
             cx,
         );
+    }
+
+    fn apply_field_edit(
+        &mut self,
+        field_id: &str,
+        value: String,
+        selection: Selection,
+        window: &mut GpuiWindow,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_field_edit_raw(field_id, value, selection, true, window, cx);
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut GpuiWindow, cx: &mut Context<Self>) {
@@ -1233,6 +1351,133 @@ where
                     window,
                     cx,
                 );
+                return;
+            }
+
+            // Copy (Cmd+C on macOS, Ctrl+C with active selection or on non-macOS).
+            let copy_chord = primary_mod
+                && !ev.keystroke.modifiers.alt
+                && !ev.keystroke.modifiers.shift
+                && ev.keystroke.key.eq_ignore_ascii_case("c");
+            if copy_chord {
+                let cur_val = self
+                    .field_values
+                    .get(&field_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let cur_sel = self
+                    .field_selections
+                    .get(&field_id)
+                    .copied()
+                    .unwrap_or_else(|| Selection::collapsed(cur_val.len()));
+                let start = snap_grapheme(&cur_val, cur_sel.anchor.min(cur_sel.head));
+                let end = snap_grapheme(&cur_val, cur_sel.anchor.max(cur_sel.head));
+                let mac_ctrl_empty = cfg!(target_os = "macos")
+                    && ev.keystroke.modifiers.control
+                    && !ev.keystroke.modifiers.platform
+                    && start == end;
+                if !mac_ctrl_empty {
+                    cx.stop_propagation();
+                    if start < end {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            cur_val[start..end].to_string(),
+                        ));
+                    }
+                    return;
+                }
+            }
+
+            // Cut (Cmd+X / Ctrl+X) inside active field.
+            if primary_mod
+                && !ev.keystroke.modifiers.alt
+                && !ev.keystroke.modifiers.shift
+                && ev.keystroke.key.eq_ignore_ascii_case("x")
+            {
+                cx.stop_propagation();
+                let mut cur_val = self
+                    .field_values
+                    .get(&field_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let cur_sel = self
+                    .field_selections
+                    .get(&field_id)
+                    .copied()
+                    .unwrap_or_else(|| Selection::collapsed(cur_val.len()));
+                let start = snap_grapheme(&cur_val, cur_sel.anchor.min(cur_sel.head));
+                let end = snap_grapheme(&cur_val, cur_sel.anchor.max(cur_sel.head));
+                if start < end {
+                    cx.write_to_clipboard(ClipboardItem::new_string(
+                        cur_val[start..end].to_string(),
+                    ));
+                    cur_val.replace_range(start..end, "");
+                    self.apply_field_edit(
+                        &field_id,
+                        cur_val,
+                        Selection::collapsed(start),
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
+
+            // Undo (Cmd+Z / Ctrl+Z) and Redo (Cmd/Ctrl+Shift+Z or Cmd/Ctrl+Y) inside active field.
+            let is_undo = primary_mod
+                && !ev.keystroke.modifiers.alt
+                && !ev.keystroke.modifiers.shift
+                && ev.keystroke.key.eq_ignore_ascii_case("z");
+            let is_redo = primary_mod
+                && !ev.keystroke.modifiers.alt
+                && ((ev.keystroke.modifiers.shift && ev.keystroke.key.eq_ignore_ascii_case("z"))
+                    || (!ev.keystroke.modifiers.shift
+                        && ev.keystroke.key.eq_ignore_ascii_case("y")));
+            if is_undo {
+                cx.stop_propagation();
+                if let Some((prev_val, prev_sel)) =
+                    self.field_undo.get_mut(&field_id).and_then(Vec::pop)
+                {
+                    let cur_val = self
+                        .field_values
+                        .get(&field_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let cur_sel = self
+                        .field_selections
+                        .get(&field_id)
+                        .copied()
+                        .unwrap_or_else(|| Selection::collapsed(cur_val.len()));
+                    let redo = self.field_redo.entry(field_id.clone()).or_default();
+                    if redo.len() >= MAX_FIELD_UNDO_DEPTH {
+                        redo.remove(0);
+                    }
+                    redo.push((cur_val, cur_sel));
+                    self.apply_field_edit_raw(&field_id, prev_val, prev_sel, false, window, cx);
+                }
+                return;
+            }
+            if is_redo {
+                cx.stop_propagation();
+                if let Some((next_val, next_sel)) =
+                    self.field_redo.get_mut(&field_id).and_then(Vec::pop)
+                {
+                    let cur_val = self
+                        .field_values
+                        .get(&field_id)
+                        .cloned()
+                        .unwrap_or_default();
+                    let cur_sel = self
+                        .field_selections
+                        .get(&field_id)
+                        .copied()
+                        .unwrap_or_else(|| Selection::collapsed(cur_val.len()));
+                    let undo = self.field_undo.entry(field_id.clone()).or_default();
+                    if undo.len() >= MAX_FIELD_UNDO_DEPTH {
+                        undo.remove(0);
+                    }
+                    undo.push((cur_val, cur_sel));
+                    self.apply_field_edit_raw(&field_id, next_val, next_sel, false, window, cx);
+                }
                 return;
             }
 
@@ -1375,8 +1620,9 @@ where
                     role,
                     TypeRole::Title1 | TypeRole::Title2 | TypeRole::Title3 | TypeRole::Label
                 );
+                let line_ctx = self.line_render_ctx();
                 for line in lines {
-                    col = col.child(render_line(line, &theme, font_size, bold));
+                    col = col.child(render_line(line, &theme, font_size, bold, line_ctx));
                 }
                 col.into_any_element()
             }
@@ -1426,13 +1672,14 @@ where
                     }
                     table = table.child(head);
                 }
+                let line_ctx = self.line_render_ctx();
                 for row in rows {
                     let mut tr = div().flex().flex_row().gap(px(12.0));
                     for cell in row {
                         tr = tr.child(
                             div()
                                 .flex_1()
-                                .child(render_line(cell, &theme, BODY_PX, false)),
+                                .child(render_line(cell, &theme, BODY_PX, false, line_ctx)),
                         );
                     }
                     table = table.child(tr);
@@ -1701,7 +1948,7 @@ where
                 fig = self.track_bounds(part.as_str(), fig);
                 fig.into_any_element()
             }
-            Element::Tree { branches } => render_tree(branches, &theme, 0),
+            Element::Tree { branches } => render_tree(branches, &theme, 0, self.line_render_ctx()),
             Element::Code {
                 part,
                 title,
@@ -1709,10 +1956,9 @@ where
                 lines,
                 ..
             } => {
-                let offset = self.scroll_offsets.get(part.as_str()).copied().unwrap_or(0);
-                let end = (offset + MAX_VIRTUAL_ROWS).min(lines.len());
                 let mut fig = div()
                     .id(SharedString::from(part.as_str().to_string()))
+                    .w_full()
                     .flex()
                     .flex_col()
                     .bg(hsla(theme.fills.code))
@@ -1729,54 +1975,42 @@ where
                             .child(hdr.clone()),
                     );
                 }
-                for row in &lines[offset..end] {
-                    let num = row.number.map_or_else(String::new, |n| format!("{n:>4} "));
-                    let num_el = div()
-                        .text_color(hsla(theme.tones.muted))
-                        .text_size(px(role_px(&theme, TypeRole::Code)))
-                        .child(num);
-                    let line_el =
-                        render_line(&row.line, &theme, role_px(&theme, TypeRole::Code), false);
-                    if let Some(row_part) = &row.part {
-                        let click_part = row_part.clone();
-                        let mut r = div()
-                            .id(SharedString::from(row_part.as_str().to_string()))
-                            .flex()
-                            .flex_row()
-                            .gap(px(6.0))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, win, cx| {
-                                    cx.stop_propagation();
-                                    this.active_field = None;
-                                    this.composing_range = None;
-                                    this.open_select = None;
-                                    this.focused_part = Some(click_part.as_str().to_string());
-                                    this.dispatch(Input::Pick(click_part.clone()), Some(win), cx);
-                                }),
-                            );
-                        if row.marked {
-                            r = r.border_l_2().border_color(hsla(theme.tones.needs_you));
-                        }
-                        r = r.child(num_el).child(line_el);
-                        r = self.attach_context_click(row_part.clone(), r, cx);
-                        r = self.track_bounds(row_part.as_str(), r);
-                        fig = fig.child(r);
-                    } else {
-                        let mut r = div().flex().flex_row().gap(px(6.0));
-                        if row.marked {
-                            r = r.border_l_2().border_color(hsla(theme.tones.needs_you));
-                        }
-                        r = r.child(num_el).child(line_el);
-                        fig = fig.child(r);
+                let has_under = lines.iter().any(|r| r.under.is_some());
+                if lines.len() > MAX_VIRTUAL_ROWS && !has_under {
+                    let count = lines.len();
+                    let list_id = SharedString::from(format!("{}/lines", part.as_str()));
+                    let lines_owned = lines.clone();
+                    let handle = self.sync_virtual_list_scroll(part.as_str(), None, count);
+                    let list = uniform_list(
+                        list_id,
+                        count,
+                        cx.processor(move |this, range: Range<usize>, window, cx| {
+                            let cur_theme = this.theme;
+                            range
+                                .filter_map(|idx| {
+                                    lines_owned.get(idx).map(|row| {
+                                        this.render_code_row(row, &cur_theme, window, cx)
+                                    })
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&handle)
+                    .w_full()
+                    .h(px(420.0));
+                    fig = fig.child(list);
+                } else {
+                    let mut body = div()
+                        .id(SharedString::from(format!("{}/lines", part.as_str())))
+                        .flex()
+                        .flex_col();
+                    if lines.len() > MAX_VIRTUAL_ROWS {
+                        body = body.overflow_y_scroll().max_h(px(480.0));
                     }
-                    if let Some(under) = &row.under {
-                        fig = fig.child(
-                            div()
-                                .pl(px(20.0))
-                                .child(self.render_element(under, window, cx)),
-                        );
+                    for row in lines {
+                        body = body.child(self.render_code_row(row, &theme, window, cx));
                     }
+                    fig = fig.child(body);
                 }
                 fig = self.attach_context_click(part.clone(), fig, cx);
                 fig = self.track_bounds(part.as_str(), fig);
@@ -1886,33 +2120,39 @@ where
                 scroll.into_any_element()
             }
             Element::List {
-                part, label, items, ..
+                part,
+                label,
+                sight,
+                items,
             } => {
-                // Windowed `uniform_list` for very large lists (e.g. 2,000 rows).
+                // Windowed `uniform_list` for long lists while preserving real row
+                // rendering, selection styling, click/context handlers, and `part_bounds`.
                 if items.len() > MAX_VIRTUAL_ROWS {
                     let count = items.len();
                     let list_id = SharedString::from(part.as_str().to_string());
                     let items_owned = items.clone();
-                    let list = uniform_list(list_id, count, move |range, _window, _cx| {
-                        range
-                            .map(|idx| {
-                                let label_txt = match items_owned.get(idx) {
-                                    Some(Element::Pick { label, .. }) => label.clone(),
-                                    _ => format!("row {idx}"),
-                                };
-                                div()
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .text_color(hsla(theme.page.ink))
-                                    .child(label_txt)
-                            })
-                            .collect()
-                    })
+                    let handle = self.sync_virtual_list_scroll(part.as_str(), Some(*sight), count);
+                    let list = uniform_list(
+                        list_id,
+                        count,
+                        cx.processor(move |this, range: Range<usize>, window, cx| {
+                            range
+                                .filter_map(|idx| {
+                                    items_owned
+                                        .get(idx)
+                                        .map(|item| this.render_element(item, window, cx))
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&handle)
+                    .w_full()
                     .h(px(420.0));
                     let mut wrap = div()
                         .id(SharedString::from(format!("{}-wrap", part.as_str())))
                         .role(AkRole::List)
                         .aria_label(label.clone())
+                        .w_full()
                         .child(list);
                     wrap = self.attach_context_click(part.clone(), wrap, cx);
                     wrap = self.track_bounds(part.as_str(), wrap);
@@ -1933,10 +2173,42 @@ where
                 list.into_any_element()
             }
             Element::Stream {
-                part, label, rows, ..
+                part,
+                label,
+                sight,
+                rows,
             } => {
-                let offset = self.scroll_offsets.get(part.as_str()).copied().unwrap_or(0);
-                let end = (offset + MAX_VIRTUAL_ROWS).min(rows.len());
+                if rows.len() > MAX_VIRTUAL_ROWS {
+                    let count = rows.len();
+                    let list_id = SharedString::from(part.as_str().to_string());
+                    let rows_owned = rows.clone();
+                    let handle = self.sync_virtual_list_scroll(part.as_str(), Some(*sight), count);
+                    let list = uniform_list(
+                        list_id,
+                        count,
+                        cx.processor(move |this, range: Range<usize>, window, cx| {
+                            range
+                                .filter_map(|idx| {
+                                    rows_owned
+                                        .get(idx)
+                                        .map(|row| this.render_element(row, window, cx))
+                                })
+                                .collect()
+                        }),
+                    )
+                    .track_scroll(&handle)
+                    .w_full()
+                    .h(px(420.0));
+                    let mut wrap = div()
+                        .id(SharedString::from(format!("{}-wrap", part.as_str())))
+                        .role(AkRole::Log)
+                        .aria_label(label.clone())
+                        .w_full()
+                        .child(list);
+                    wrap = self.attach_context_click(part.clone(), wrap, cx);
+                    wrap = self.track_bounds(part.as_str(), wrap);
+                    return wrap.into_any_element();
+                }
                 let mut stream = div()
                     .id(SharedString::from(part.as_str().to_string()))
                     .role(AkRole::Log)
@@ -1944,7 +2216,7 @@ where
                     .flex()
                     .flex_col()
                     .gap(px(2.0));
-                for row in &rows[offset..end] {
+                for row in rows {
                     stream = stream.child(self.render_element(row, window, cx));
                 }
                 stream = self.attach_context_click(part.clone(), stream, cx);
@@ -2093,8 +2365,14 @@ where
                 // IME composition invariant: never overwrite the live preedit buffer
                 // during render while composition is active on this field.
                 if !is_composing_this {
-                    let prev_same_value =
-                        self.field_values.get(&pid).map(String::as_str) == Some(value.as_str());
+                    let prev_val = self.field_values.get(&pid).map(String::as_str);
+                    let prev_same_value = prev_val == Some(value.as_str());
+                    if prev_val.is_some() && !prev_same_value {
+                        // External reset or record switch on the same PartId invalidates
+                        // prior host-local undo/redo snapshots.
+                        self.field_undo.remove(&pid);
+                        self.field_redo.remove(&pid);
+                    }
                     let prev_sel = self.field_selections.get(&pid).copied();
                     self.field_values.insert(pid.clone(), value.clone());
                     let preserve_non_empty_sel = is_active
@@ -2169,6 +2447,8 @@ where
                     )
                     .child(content_el);
                 let map = Rc::clone(&self.part_bounds);
+                let gens = Rc::clone(&self.part_bounds_gen);
+                let frame_gen = self.frame_gen;
                 let key = pid.clone();
                 let focus_for_ime = self.focus.clone();
                 let entity_for_ime = cx.entity();
@@ -2177,6 +2457,7 @@ where
                     canvas(
                         move |bounds, _, _| {
                             map.borrow_mut().insert(key.clone(), bounds);
+                            gens.borrow_mut().insert(key.clone(), frame_gen);
                         },
                         move |bounds, _, window, cx| {
                             if is_active {
@@ -2225,10 +2506,13 @@ where
                             .flex_wrap()
                             .gap(px(6.0))
                             .p(px(2.0))
-                            .rounded(px(6.0));
-                        if is_focused {
-                            group = group.border_1().border_color(hsla(theme.page.focus));
-                        }
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(if is_focused {
+                                hsla(theme.page.focus)
+                            } else {
+                                gpui::transparent_black()
+                            });
                         for (idx, opt) in options.iter().enumerate() {
                             let is_sel = has_selection && opt.value == *selected;
                             let chip_pid = format!("{pid_str}/opt-{idx}");
@@ -2380,7 +2664,8 @@ where
                                 .rounded(px(4.0))
                                 .border_1()
                                 .border_color(hsla(theme.page.focus))
-                                .bg(hsla(theme.page.panel));
+                                .bg(hsla(theme.page.panel))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
                             for (idx, opt) in options.iter().enumerate() {
                                 let is_sel = has_selection && opt.value == *selected;
                                 let is_highlighted = idx == self.open_select_index;
@@ -2425,7 +2710,22 @@ where
                                 row = self.track_bounds(&opt_pid, row);
                                 menu = menu.child(row);
                             }
-                            wrap = wrap.child(menu);
+                            // Float the open menu in a `deferred()` anchored overlay so opening
+                            // a dropdown causes zero flow layout shift to elements below.
+                            let overlay_menu =
+                                if let Some(trigger_bounds) = self.bounds_of(&pid_str) {
+                                    anchored()
+                                        .anchor(Anchor::TopLeft)
+                                        .attach(trigger_bounds, Anchor::BottomLeft)
+                                        .offset(point(px(0.0), px(4.0)))
+                                        .child(menu.min_w(trigger_bounds.size.width))
+                                } else {
+                                    anchored()
+                                        .anchor(Anchor::TopLeft)
+                                        .snap_to_window_with_margin(px(8.0))
+                                        .child(menu)
+                                };
+                            wrap = wrap.child(deferred(overlay_menu).with_priority(2));
                         }
                     }
                 }
@@ -2511,10 +2811,13 @@ where
                     .gap(px(8.0))
                     .px(px(6.0))
                     .py(px(4.0))
-                    .rounded(px(4.0));
-                if is_focused {
-                    tog = tog.border_1().border_color(hsla(theme.page.focus));
-                }
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(if is_focused {
+                        hsla(theme.page.focus)
+                    } else {
+                        gpui::transparent_black()
+                    });
                 tog = tog
                     .on_mouse_down(
                         MouseButton::Left,
@@ -2571,6 +2874,73 @@ where
         }
     }
 
+    fn render_code_row(
+        &mut self,
+        row: &BoxCodeLine,
+        theme: &Theme,
+        window: &mut GpuiWindow,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let num = row.number.map_or_else(String::new, |n| format!("{n:>4} "));
+        let num_el = div()
+            .text_color(hsla(theme.tones.muted))
+            .text_size(px(role_px(theme, TypeRole::Code)))
+            .child(num);
+        let line_el = render_line(
+            &row.line,
+            theme,
+            role_px(theme, TypeRole::Code),
+            false,
+            self.line_render_ctx(),
+        );
+        let row_el: AnyElement = if let Some(row_part) = &row.part {
+            let click_part = row_part.clone();
+            let mut r = div()
+                .id(SharedString::from(row_part.as_str().to_string()))
+                .flex()
+                .flex_row()
+                .gap(px(6.0))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, win, cx| {
+                        cx.stop_propagation();
+                        this.active_field = None;
+                        this.composing_range = None;
+                        this.open_select = None;
+                        this.focused_part = Some(click_part.as_str().to_string());
+                        this.dispatch(Input::Pick(click_part.clone()), Some(win), cx);
+                    }),
+                );
+            if row.marked {
+                r = r.border_l_2().border_color(hsla(theme.tones.needs_you));
+            }
+            r = r.child(num_el).child(line_el);
+            r = self.attach_context_click(row_part.clone(), r, cx);
+            r = self.track_bounds(row_part.as_str(), r);
+            r.into_any_element()
+        } else {
+            let mut r = div().flex().flex_row().gap(px(6.0));
+            if row.marked {
+                r = r.border_l_2().border_color(hsla(theme.tones.needs_you));
+            }
+            r.child(num_el).child(line_el).into_any_element()
+        };
+        if let Some(under) = &row.under {
+            div()
+                .flex()
+                .flex_col()
+                .child(row_el)
+                .child(
+                    div()
+                        .pl(px(20.0))
+                        .child(self.render_element(under, window, cx)),
+                )
+                .into_any_element()
+        } else {
+            row_el
+        }
+    }
+
     fn attach_context_click(
         &self,
         part: PartId,
@@ -2586,13 +2956,25 @@ where
         )
     }
 
+    fn line_render_ctx(&self) -> LineRenderCtx<'_> {
+        LineRenderCtx {
+            part_bounds: &self.part_bounds,
+            part_bounds_gen: &self.part_bounds_gen,
+            frame_gen: self.frame_gen,
+            link_seq: &self.link_seq,
+        }
+    }
+
     fn track_bounds(&self, part: &str, el: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
         let map = Rc::clone(&self.part_bounds);
+        let gens = Rc::clone(&self.part_bounds_gen);
+        let frame_gen = self.frame_gen;
         let key = part.to_string();
         el.relative().child(
             canvas(
                 move |bounds, _, _| {
                     map.borrow_mut().insert(key.clone(), bounds);
+                    gens.borrow_mut().insert(key.clone(), frame_gen);
                 },
                 |_, _, _, _| {},
             )
@@ -2629,6 +3011,8 @@ where
         let up_part = part.clone();
 
         let bounds_map = Rc::clone(&self.part_bounds);
+        let bounds_gens = Rc::clone(&self.part_bounds_gen);
+        let frame_gen = self.frame_gen;
         let bounds_key = key.clone();
         let mut wrap = div()
             .id(SharedString::from(key))
@@ -2645,6 +3029,9 @@ where
                     move |bounds, _, _| {
                         bounds_cell.set(Some(bounds));
                         bounds_map.borrow_mut().insert(bounds_key.clone(), bounds);
+                        bounds_gens
+                            .borrow_mut()
+                            .insert(bounds_key.clone(), frame_gen);
                     },
                     move |bounds, _, window, cx| {
                         paint_placed_drawing(
@@ -2829,6 +3216,8 @@ where
                 let origin = compute_popover_origin(anchor_bounds, popover_size, viewport);
 
                 let map = Rc::clone(&self.part_bounds);
+                let gens = Rc::clone(&self.part_bounds_gen);
+                let frame_gen = self.frame_gen;
                 let refresh_budget = Rc::clone(&self.popover_refresh_budget);
                 let tracked_card = card
                     .relative()
@@ -2842,6 +3231,8 @@ where
                                 let fresh_anchor = {
                                     let mut guard = map.borrow_mut();
                                     guard.insert("overlay-popover".to_string(), bounds);
+                                    gens.borrow_mut()
+                                        .insert("overlay-popover".to_string(), frame_gen);
                                     guard.get(&anchor_key).copied()
                                 };
                                 let recomputed =
@@ -2969,6 +3360,14 @@ where
                 .get(&field)
                 .copied()
                 .unwrap_or_else(|| Selection::collapsed(value.len()));
+            if let Some((_, orig_val, orig_sel)) = self
+                .composing_origin
+                .take()
+                .filter(|(id, _, _)| id == &field)
+                && orig_val != value
+            {
+                self.push_field_undo(&field, orig_val, orig_sel);
+            }
             self.dispatch(
                 Input::Edit {
                     field: PartId::new(field),
@@ -2978,6 +3377,8 @@ where
                 Some(window),
                 cx,
             );
+        } else {
+            self.composing_origin = None;
         }
     }
 
@@ -3017,8 +3418,17 @@ where
         } else {
             new_text.replace("\r\n", "\n").replace(['\r', '\n'], " ")
         };
+        let prev_val = text.clone();
         text.replace_range(start..end, &inserted);
         let caret = snap_grapheme(&text, start + inserted.len());
+        let (undo_val, undo_sel) = self
+            .composing_origin
+            .take()
+            .filter(|(id, _, _)| id == &field)
+            .map_or((prev_val, sel), |(_, ov, os)| (ov, os));
+        if undo_val != text {
+            self.push_field_undo(&field, undo_val, undo_sel);
+        }
         self.composing_range = None;
         self.field_values.insert(field.clone(), text.clone());
         self.field_selections
@@ -3051,6 +3461,14 @@ where
             .get(&field)
             .copied()
             .unwrap_or_else(|| Selection::collapsed(text.len()));
+        if self.composing_range.is_none()
+            || self
+                .composing_origin
+                .as_ref()
+                .is_none_or(|(id, _, _)| id != &field)
+        {
+            self.composing_origin = Some((field.clone(), text.clone(), sel));
+        }
         let (a, b) = match range_utf16 {
             Some(r) => (utf16_to_utf8(&text, r.start), utf16_to_utf8(&text, r.end)),
             None => match &self.composing_range {
@@ -3069,6 +3487,9 @@ where
         let mark_start = utf8_to_utf16(&text, start);
         let mark_end = utf8_to_utf16(&text, start + new_text.len());
         self.composing_range = (!new_text.is_empty()).then_some(mark_start..mark_end);
+        if self.composing_range.is_none() {
+            self.composing_origin = None;
+        }
         let caret = new_selected_range_utf16.map_or(start + new_text.len(), |r| {
             snap_grapheme(&text, start + utf16_to_utf8(new_text, r.end))
         });
@@ -3105,6 +3526,8 @@ where
 {
     fn render(&mut self, window: &mut GpuiWindow, cx: &mut Context<Self>) -> impl IntoElement {
         let frame_start = Instant::now();
+        self.frame_gen = self.frame_gen.wrapping_add(1);
+        self.link_seq.set(0);
         let view = self.current_view(window);
         let screen = self.turns.view(&view);
         self.sync_window_title(screen.title.as_deref(), window);
@@ -3123,6 +3546,22 @@ where
         self.part_bounds.borrow_mut().retain(|key, _| {
             controls.live_bounds.contains(key) || (next_is_popover && key == "overlay-popover")
         });
+        self.part_bounds_gen.borrow_mut().retain(|key, _| {
+            controls.live_bounds.contains(key) || (next_is_popover && key == "overlay-popover")
+        });
+        self.list_scroll_handles
+            .retain(|key, _| controls.live_bounds.contains(key));
+        self.last_list_sights
+            .retain(|key, _| controls.live_bounds.contains(key));
+        self.scroll_offsets
+            .retain(|key, _| controls.live_bounds.contains(key));
+        self.field_undo
+            .retain(|key, _| self.field_multiline.contains_key(key));
+        self.field_redo
+            .retain(|key, _| self.field_multiline.contains_key(key));
+        if self.composing_range.is_none() {
+            self.composing_origin = None;
+        }
         if screen_boxes.focus != self.last_screen_focus {
             self.last_screen_focus = screen_boxes.focus.clone();
             if let Some(target) = &screen_boxes.focus {
@@ -3177,6 +3616,7 @@ where
             self.last_popover_sig = None;
             self.popover_refresh_budget.set(0);
             self.part_bounds.borrow_mut().remove("overlay-popover");
+            self.part_bounds_gen.borrow_mut().remove("overlay-popover");
             if let Some(saved) = self.overlay_return_part.take() {
                 if self.field_multiline.contains_key(&saved) {
                     self.active_field = Some(saved.clone());
@@ -3289,6 +3729,20 @@ where
                 }),
             )
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let items: Vec<Dropped> = paths
+                    .paths()
+                    .iter()
+                    .map(|p| Dropped::Path(p.clone()))
+                    .collect();
+                if items.is_empty() {
+                    return;
+                }
+                let target = this
+                    .part_at(window.mouse_position())
+                    .unwrap_or_else(|| PartId::new("main"));
+                this.dispatch(Input::Drop { target, items }, Some(window), cx);
+            }))
             .child(header)
             .child(workspace)
             .child(footer);
@@ -3379,8 +3833,40 @@ fn record_tracked_part(part: &PartId, in_overlay: bool, out: &mut ScreenControls
     out.live_bounds.insert(key);
 }
 
+fn collect_line_links(line: &Line, live_bounds: &mut HashSet<String>) {
+    for span in line.spans() {
+        if let Some(url) = span.link.as_ref().and_then(resolve_desktop_link_url) {
+            live_bounds.insert(format!("link:{url}"));
+        }
+    }
+}
+
+fn collect_tree_links(branches: &[TreeBranch], live_bounds: &mut HashSet<String>) {
+    for b in branches {
+        collect_line_links(&b.label, live_bounds);
+        if !b.children.is_empty() {
+            collect_tree_links(&b.children, live_bounds);
+        }
+    }
+}
+
 fn collect_element_controls(el: &Element, in_overlay: bool, out: &mut ScreenControls) {
     match el {
+        Element::Text { lines, .. } => {
+            for line in lines {
+                collect_line_links(line, &mut out.live_bounds);
+            }
+        }
+        Element::Table { rows, .. } => {
+            for row in rows {
+                for cell in row {
+                    collect_line_links(cell, &mut out.live_bounds);
+                }
+            }
+        }
+        Element::Tree { branches } => {
+            collect_tree_links(branches, &mut out.live_bounds);
+        }
         Element::Field {
             part, multiline, ..
         } => {
@@ -3448,6 +3934,7 @@ fn collect_element_controls(el: &Element, in_overlay: bool, out: &mut ScreenCont
         Element::Code { part, lines, .. } => {
             record_tracked_part(part, in_overlay, out);
             for l in lines {
+                collect_line_links(&l.line, &mut out.live_bounds);
                 if let Some(row_part) = &l.part {
                     record_tracked_part(row_part, in_overlay, out);
                 }
@@ -3479,14 +3966,11 @@ fn collect_element_controls(el: &Element, in_overlay: bool, out: &mut ScreenCont
             record_tracked_part(part, in_overlay, out);
         }
         Element::Memo { child, .. } => collect_element_controls(child, in_overlay, out),
-        Element::Text { .. }
-        | Element::Table { .. }
-        | Element::Rule { .. }
+        Element::Rule { .. }
         | Element::Pill { .. }
         | Element::Status { .. }
         | Element::Bar { .. }
         | Element::Spark { .. }
-        | Element::Tree { .. }
         | Element::Drawing { .. }
         | Element::Art { .. } => {}
     }
@@ -3633,7 +4117,51 @@ fn render_field_content(
     col.into_any_element()
 }
 
-fn render_line(line: &Line, theme: &Theme, font_px: f32, bold: bool) -> AnyElement {
+#[derive(Clone, Copy)]
+struct LineRenderCtx<'a> {
+    part_bounds: &'a Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    part_bounds_gen: &'a Rc<RefCell<HashMap<String, u64>>>,
+    frame_gen: u64,
+    link_seq: &'a Cell<usize>,
+}
+
+fn resolve_desktop_link_url(link: &surco_core::Link) -> Option<String> {
+    match link.target() {
+        Target::Web(u) => {
+            let trimmed = u.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if (lower.starts_with("https://") || lower.starts_with("http://"))
+                && !trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f)
+            {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        }
+        Target::Mail(u) => {
+            let trimmed = u.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("mailto:")
+                && trimmed.len() > "mailto:".len()
+                && !trimmed.bytes().any(|b| b <= 0x20 || b == 0x7f)
+            {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        }
+        Target::File(p) => Some(surco_core::Link::file_url(p)),
+        Target::Within(_) => None,
+    }
+}
+
+fn render_line(
+    line: &Line,
+    theme: &Theme,
+    font_px: f32,
+    bold: bool,
+    ctx: LineRenderCtx<'_>,
+) -> AnyElement {
     let mut row = div().flex().flex_row().flex_wrap().text_size(px(font_px));
     if let Some(fill) = line.fill()
         && let Some(bg) = fill_color(theme, fill)
@@ -3641,32 +4169,84 @@ fn render_line(line: &Line, theme: &Theme, font_px: f32, bold: bool) -> AnyEleme
         row = row.bg(bg);
     }
     for span in line.spans() {
-        let mut s = div()
-            .text_color(tone_color(theme, span.tone))
-            .child(span.text.clone());
-        if bold || matches!(span.tone, Tone::Strong | Tone::Command) {
-            s = s.font_weight(FontWeight::SEMIBOLD);
+        let link_url = span.link.as_ref().and_then(resolve_desktop_link_url);
+        let color = if link_url.is_some() && span.tone == Tone::Plain {
+            hsla(theme.tones.running)
+        } else {
+            tone_color(theme, span.tone)
+        };
+        if let Some(url) = link_url {
+            let seq = ctx.link_seq.get();
+            ctx.link_seq.set(seq.wrapping_add(1));
+            let click_url = url.clone();
+            let bounds_key = format!("link:{url}");
+            let map = Rc::clone(ctx.part_bounds);
+            let gens = Rc::clone(ctx.part_bounds_gen);
+            let frame_gen = ctx.frame_gen;
+            let mut s = div()
+                .id(("link", seq))
+                .role(AkRole::Link)
+                .aria_label(span.text.clone())
+                .cursor_pointer()
+                .underline()
+                .text_color(color)
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    cx.open_url(&click_url);
+                })
+                .relative()
+                .child(span.text.clone())
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            map.borrow_mut().insert(bounds_key.clone(), bounds);
+                            gens.borrow_mut().insert(bounds_key.clone(), frame_gen);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+            if bold || matches!(span.tone, Tone::Strong | Tone::Command) {
+                s = s.font_weight(FontWeight::SEMIBOLD);
+            }
+            if let Some(fill) = span.fill
+                && let Some(bg) = fill_color(theme, fill)
+            {
+                s = s.bg(bg);
+            }
+            row = row.child(s);
+        } else {
+            let mut s = div().text_color(color).child(span.text.clone());
+            if bold || matches!(span.tone, Tone::Strong | Tone::Command) {
+                s = s.font_weight(FontWeight::SEMIBOLD);
+            }
+            if let Some(fill) = span.fill
+                && let Some(bg) = fill_color(theme, fill)
+            {
+                s = s.bg(bg);
+            }
+            row = row.child(s);
         }
-        if let Some(fill) = span.fill
-            && let Some(bg) = fill_color(theme, fill)
-        {
-            s = s.bg(bg);
-        }
-        row = row.child(s);
     }
     row.into_any_element()
 }
 
-fn render_tree(branches: &[TreeBranch], theme: &Theme, depth: usize) -> AnyElement {
+fn render_tree(
+    branches: &[TreeBranch],
+    theme: &Theme,
+    depth: usize,
+    ctx: LineRenderCtx<'_>,
+) -> AnyElement {
     let mut col = div()
         .flex()
         .flex_col()
         .pl(px((depth as f32) * 14.0))
         .gap(px(2.0));
     for b in branches {
-        col = col.child(render_line(&b.label, theme, BODY_PX, false));
+        col = col.child(render_line(&b.label, theme, BODY_PX, false, ctx));
         if !b.children.is_empty() {
-            col = col.child(render_tree(&b.children, theme, depth + 1));
+            col = col.child(render_tree(&b.children, theme, depth + 1, ctx));
         }
     }
     col.into_any_element()
@@ -3913,9 +4493,10 @@ where
 
 #[cfg(test)]
 mod unit_tests {
-    use super::{compute_initial_bounds, compute_popover_origin};
+    use super::{compute_initial_bounds, compute_popover_origin, resolve_desktop_link_url};
     use crate::window::WindowGeometry;
     use gpui::{Bounds, point, px, size};
+    use surco_core::Link;
 
     #[test]
     fn initial_bounds_honors_explicit_onscreen_and_clamps_offscreen() {
@@ -4081,5 +4662,33 @@ mod unit_tests {
         let p_fallback = compute_popover_origin(None, pop, viewport);
         assert_eq!(f32::from(p_fallback.x), 1280.0 - 300.0 - 24.0);
         assert_eq!(f32::from(p_fallback.y), 48.0);
+    }
+
+    #[test]
+    fn resolve_desktop_link_url_encodes_files_and_validates_schemes_case_insensitively() {
+        // Case-insensitive web and mailto schemes stay clickable.
+        assert_eq!(
+            resolve_desktop_link_url(&Link::parse("HTTPS://example.com/Docs").expect("web")),
+            Some(String::from("HTTPS://example.com/Docs"))
+        );
+        assert_eq!(
+            resolve_desktop_link_url(&Link::parse("MAILTO:ops@example.com").expect("mail")),
+            Some(String::from("MAILTO:ops@example.com"))
+        );
+        // Local files use percent-encoding and triple-slash root (never SMB/UNC host authority).
+        assert_eq!(
+            resolve_desktop_link_url(&Link::file("/tmp/my doc #1.txt")),
+            Some(String::from("file:///tmp/my%20doc%20%231.txt"))
+        );
+        assert_eq!(
+            resolve_desktop_link_url(&Link::file("attacker.example/share/x")),
+            Some(String::from("file:///attacker.example/share/x"))
+        );
+        assert_eq!(
+            resolve_desktop_link_url(&Link::file(r"C:\Users\demo\report 1.md")),
+            Some(String::from("file:///C:/Users/demo/report%201.md"))
+        );
+        // Within-document anchors do not invoke external OS URL handlers.
+        assert_eq!(resolve_desktop_link_url(&Link::within("section-1")), None);
     }
 }

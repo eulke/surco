@@ -178,6 +178,14 @@ impl FullScreen {
         out.flush()
     }
 
+    /// Writes and flushes an already-synchronized frame payload directly to
+    /// stdout without adding a duplicate `BSU`/`ESU` wrapper.
+    pub fn write_frame(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut out = stdout().lock();
+        out.write_all(bytes)?;
+        out.flush()
+    }
+
     /// Suspends the process on `Ctrl-Z` (Unix `SIGTSTP`), restoring the host
     /// terminal before stopping and reclaiming full-screen mode upon resume.
     /// No-op on Windows.
@@ -260,16 +268,7 @@ impl InlineRegion {
                 "terminal is not interactive",
             ));
         }
-        platform::enable_raw_mode()?;
-        let mut out = stdout();
-        let held = [PASTE_ON, HIDE_CURSOR]
-            .into_iter()
-            .try_for_each(|s| out.write_all(s.as_bytes()))
-            .and_then(|()| out.flush());
-        if let Err(err) = held {
-            let _ = release_inline(true);
-            return Err(err);
-        }
+        hold_inline()?;
         let found: Arc<PanicHook> = Arc::new(panic::take_hook());
         let previous = Arc::clone(&found);
         panic::set_hook(Box::new(move |info| {
@@ -350,6 +349,42 @@ impl InlineRegion {
         self.cursor_row = 0;
         Ok(())
     }
+
+    /// Suspends the process on `Ctrl-Z` (Unix `SIGTSTP`), clearing the inline
+    /// region and restoring terminal modes before stopping, then reclaiming raw
+    /// mode and bracketed paste upon resume. No-op on Windows or passive regions.
+    pub fn suspend(&mut self, out: &mut impl Write) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            if !self.raw {
+                return Ok(());
+            }
+            self.clear(out)?;
+            release_inline(true)?;
+            platform::suspend_self()?;
+            hold_inline()?;
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = out;
+            Ok(())
+        }
+    }
+}
+
+fn hold_inline() -> io::Result<()> {
+    platform::enable_raw_mode()?;
+    let mut out = stdout();
+    let held = [PASTE_ON, HIDE_CURSOR]
+        .into_iter()
+        .try_for_each(|s| out.write_all(s.as_bytes()))
+        .and_then(|()| out.flush());
+    if let Err(err) = held {
+        let _ = release_inline(true);
+        return Err(err);
+    }
+    Ok(())
 }
 
 impl Drop for InlineRegion {

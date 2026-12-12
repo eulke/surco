@@ -4,24 +4,27 @@
 //! Connect, and 2,000-row virtualized list performance.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gpui::{
-    ClipboardItem, Entity, EntityInputHandler, Modifiers, MouseButton, OwnedMenuItem,
-    TestAppContext, VisualTestContext, WindowAppearance, point, px, size,
+    ClipboardItem, Entity, EntityInputHandler, ExternalPaths, FileDropEvent, InputEvent, Modifiers,
+    MouseButton, OwnedMenuItem, TestAppContext, VisualTestContext, WindowAppearance, point, px,
+    size,
 };
 use surco_catalog::{CanvasApp, Catalog200App, InteractiveFormApp, StudioApp};
-use surco_core::components::{Prose, Region, Select, SelectStyle, TypedAnswer, TypedRow};
+use surco_core::boxes::{BoxCodeLine, BoxSight, Boxes, CodeLineRole, Element};
+use surco_core::components::{Prose, Region, Rows, Select, SelectStyle, TypedAnswer, TypedRow};
 use surco_core::{
-    App, Closing, Doc, Dropped, Input, Leaving, Line, Mark, NoopPerformer, PartId, Posture, Route,
-    Screen, Step, Stroke, View,
+    App, Cells, Closing, Doc, Dropped, Input, Leaving, Line, Link, Mark, Markup, NoopPerformer,
+    PartId, Piece, Posture, Route, Screen, Sight, Step, Stroke, Tone, View,
 };
 use surco_desktop::{
     DesktopHost, Menu, MenuItem, Tray, TrayAction, TrayHandle, TrayItem, Window, WindowGeometry,
 };
-use surco_tokens::Theme;
+use surco_tokens::{Theme, TypeRole};
 
 fn open_studio(
     cx: &mut TestAppContext,
@@ -1125,4 +1128,543 @@ fn secondary_click_opens_dynamically_anchored_popover_and_outside_click_dismisse
             "outside right-click dismissal must restore focus to anchor"
         );
     });
+}
+
+#[gpui::test]
+fn catalog_200_row_list_preserves_selection_clicks_and_bounds_past_row_120(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = cx.add_window_view(|_, cx| {
+        DesktopHost::new(
+            Catalog200App::new(),
+            NoopPerformer,
+            Theme::dark(),
+            Theme::light(),
+            cx,
+        )
+    });
+    cx.update(|window, cx| {
+        let focus = host.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+
+    // Scroll the 200-row virtualized `Element::List` to row 150, verify `part_bounds`
+    // is populated for row 150, click it directly, and assert `Catalog200App::selected == 150`.
+    host.update(cx, |h, cx| {
+        h.scroll_list_to("main/doc/p0/rows", 150, cx);
+    });
+    cx.run_until_parked();
+
+    let row_150_center = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/p0/row-150")
+            .expect("virtualized uniform_list must preserve part_bounds for row-150")
+            .center()
+    });
+    cx.simulate_mouse_down(row_150_center, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().selected,
+            150,
+            "clicking row-150 inside >120-row Element::List must emit Input::Pick"
+        );
+    });
+}
+
+#[gpui::test]
+fn long_code_and_stream_scroll_and_interact_past_120_rows(cx: &mut TestAppContext) {
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PickableLongCode;
+
+    impl Piece for PickableLongCode {
+        fn cells(&self, _to: &Cells) -> Vec<Line> {
+            Vec::new()
+        }
+        fn markup(&self, _to: &Markup) -> String {
+            String::new()
+        }
+        fn boxes(&self, to: &Boxes) -> Element {
+            let lines = (0..200)
+                .map(|i| BoxCodeLine {
+                    line: Line::new().plain(format!("let line_{i:03} = {i};")),
+                    number: Some(i as u32 + 1),
+                    base: None,
+                    head: None,
+                    role: CodeLineRole::Context,
+                    marked: i == 160,
+                    part: Some(to.part(&format!("line-{i}"))),
+                    under: None,
+                })
+                .collect();
+            Element::Code {
+                part: to.part("code"),
+                title: Some("long.rs".to_string()),
+                caption: None,
+                copy_text: None,
+                language: Some("rust".to_string()),
+                lines,
+                fold_after: None,
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PickableLongStream {
+        count: usize,
+    }
+
+    impl Piece for PickableLongStream {
+        fn cells(&self, _to: &Cells) -> Vec<Line> {
+            Vec::new()
+        }
+        fn markup(&self, _to: &Markup) -> String {
+            String::new()
+        }
+        fn boxes(&self, to: &Boxes) -> Element {
+            let rows = (0..self.count)
+                .map(|i| Element::Pick {
+                    part: to.part(&format!("stream-{i}")),
+                    label: format!("stream-{i:03}"),
+                    selected: false,
+                    content: Box::new(Element::Text {
+                        role: TypeRole::Body,
+                        lines: vec![Line::new().plain(format!("stream-{i:03}"))],
+                        wrap: false,
+                    }),
+                })
+                .collect();
+            Element::Stream {
+                part: to.part("stream"),
+                label: "Long Stream".to_string(),
+                sight: BoxSight::End,
+                rows,
+            }
+        }
+    }
+
+    struct LongContainersApp {
+        stream_count: usize,
+        last_pick: Option<String>,
+        last_drop_target: Option<String>,
+    }
+
+    impl App for LongContainersApp {
+        type News = ();
+        type Effect = ();
+
+        fn update(&mut self, input: Input<()>) -> Step<()> {
+            match input {
+                Input::Pick(part) => {
+                    self.last_pick = Some(part.as_str().to_string());
+                    Step::handled()
+                }
+                Input::Key(Stroke::Char('g')) => {
+                    self.stream_count = 200;
+                    Step::handled()
+                }
+                Input::Drop { target, .. } => {
+                    self.last_drop_target = Some(target.as_str().to_string());
+                    Step::handled()
+                }
+                Input::Posture(_) | Input::Pulse(_) | Input::Fits(_) | Input::Laid(_) => {
+                    Step::handled()
+                }
+                _ => Step::ignored(),
+            }
+        }
+
+        fn view(&self, _on: &View) -> Screen {
+            let main = Region::new(Doc::new().with(PickableLongCode).with(PickableLongStream {
+                count: self.stream_count,
+            }))
+            .titled(["Long"])
+            .in_sight(Sight::AtTheEnd);
+            Screen::new(main).title("Long Containers")
+        }
+    }
+
+    let (host, cx) = cx.add_window_view(|_, cx| {
+        DesktopHost::new(
+            LongContainersApp {
+                stream_count: 130,
+                last_pick: None,
+                last_drop_target: None,
+            },
+            NoopPerformer,
+            Theme::dark(),
+            Theme::light(),
+            cx,
+        )
+    });
+    cx.update(|window, cx| {
+        let focus = host.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+
+    // 1. Scroll 200-line `Element::Code` to line 160 (past old 120-row lockup), click it,
+    //    and verify `Input::Pick` arrives for line 160.
+    host.update(cx, |h, cx| {
+        h.scroll_list_to("main/doc/p0/code", 160, cx);
+    });
+    cx.run_until_parked();
+    let line_160_center = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/p0/line-160")
+            .expect("200-line Code block must materialize and track line-160")
+            .center()
+    });
+    cx.simulate_mouse_down(line_160_center, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().last_pick.as_deref(),
+            Some("main/doc/p0/line-160"),
+            "clicking line-160 inside 200-line Code must emit Input::Pick"
+        );
+    });
+
+    // 2. Verify `BoxSight::End` on `Element::Stream > 120` tails newly appended rows
+    //    automatically (130 -> 200 without manual `scroll_list_to`) and drops on the
+    //    newly visible row hit `stream-199` (not stale scrolled-off row bounds).
+    cx.simulate_keystrokes("g");
+    cx.run_until_parked();
+    let stream_199_center = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/p1/stream-199")
+            .expect("growing BoxSight::End Stream must keep tailing to stream-199")
+            .center()
+    });
+    cx.simulate_mouse_down(stream_199_center, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().last_pick.as_deref(),
+            Some("main/doc/p1/stream-199"),
+            "clicking tailed stream-199 must emit Input::Pick"
+        );
+    });
+
+    // Drop an external path onto stream-199's center and verify `part_at` resolves
+    // the currently painted row instead of an earlier scrolled-off row (`stream-129`).
+    let drop_path = PathBuf::from("/tmp/surco-tail.log");
+    cx.update(|window, cx| {
+        let paths = ExternalPaths([drop_path].into_iter().collect());
+        window.dispatch_event(
+            FileDropEvent::Entered {
+                position: stream_199_center,
+                paths,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            FileDropEvent::Submit {
+                position: stream_199_center,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(FileDropEvent::Ended.to_platform_input(), cx);
+    });
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().last_drop_target.as_deref(),
+            Some("main/doc/p1/stream-199"),
+            "external drop over scrolled virtualized row must hit painted stream-199, not stale bounds"
+        );
+    });
+}
+
+#[gpui::test]
+fn field_supports_copy_cut_paste_and_undo_redo_and_dropdown_floats_without_layout_shift(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = cx.add_window_view(|_, cx| {
+        DesktopHost::new(
+            InteractiveFormApp::new(),
+            NoopPerformer,
+            Theme::dark(),
+            Theme::light(),
+            cx,
+        )
+    });
+    cx.update(|window, cx| {
+        let focus = host.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+
+    // 1. Verify opening SelectStyle::Dropdown floats in a `deferred()` overlay with
+    //    0.0 px vertical layout shift to the Toggle rendered directly below it.
+    let toggle_before = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/dry-run/toggle")
+            .expect("toggle bounds before dropdown open")
+    });
+    let trigger_center = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/target/select")
+            .expect("dropdown trigger bounds")
+            .center()
+    });
+    cx.simulate_mouse_down(trigger_center, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    let (toggle_during, opt_prod) = host.read_with(cx, |h, _| {
+        assert_eq!(h.open_select.as_deref(), Some("main/doc/target/select"));
+        let tb = h
+            .bounds_of("main/doc/dry-run/toggle")
+            .expect("toggle bounds while dropdown open");
+        let op = h
+            .bounds_of("main/doc/target/select/opt-2")
+            .expect("floating dropdown option bounds")
+            .center();
+        (tb, op)
+    });
+    assert!(
+        (f32::from(toggle_during.origin.y) - f32::from(toggle_before.origin.y)).abs() <= 0.5,
+        "opening SelectStyle::Dropdown must not shift elements below: before={:?}, during={:?}",
+        toggle_before.origin.y,
+        toggle_during.origin.y
+    );
+    cx.simulate_mouse_down(opt_prod, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().target, "prod");
+        assert!(h.open_select.is_none());
+    });
+
+    // 2. Focus the release-tag field, type text, Copy (`Cmd/Ctrl+C`), Cut (`Cmd/Ctrl+X`),
+    //    Undo (`Cmd/Ctrl+Z`), Redo (`Cmd/Ctrl+Shift+Z`), and Paste (`Cmd/Ctrl+V`).
+    let tag_center = host.read_with(cx, |h, _| {
+        h.bounds_of("main/doc/tag/input")
+            .expect("tag field bounds")
+            .center()
+    });
+    cx.simulate_mouse_down(tag_center, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+
+    host.update_in(cx, |h, win, cx| {
+        h.replace_text_in_range(None, "v0.4.1", win, cx);
+    });
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(h.turns.app().tag.value().ends_with("v0.4.1"));
+    });
+    let full_tag = host.read_with(cx, |h, _| h.turns.app().tag.value().to_string());
+
+    let primary = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    cx.simulate_keystrokes(&format!("{primary}-a"));
+    cx.simulate_keystrokes(&format!("{primary}-c"));
+    cx.run_until_parked();
+    let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text()));
+    assert_eq!(
+        copied.as_deref(),
+        Some(full_tag.as_str()),
+        "Cmd/Ctrl+C must copy selected field text to clipboard"
+    );
+
+    cx.simulate_keystrokes(&format!("{primary}-x"));
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(
+            h.turns.app().tag.value().is_empty(),
+            "Cmd/Ctrl+X must cut selected field text: got {:?}",
+            h.turns.app().tag.value()
+        );
+    });
+
+    cx.simulate_keystrokes(&format!("{primary}-z"));
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().tag.value(),
+            full_tag,
+            "Cmd/Ctrl+Z must undo field edit"
+        );
+    });
+
+    cx.simulate_keystrokes(&format!("{primary}-shift-z"));
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(
+            h.turns.app().tag.value().is_empty(),
+            "Cmd/Ctrl+Shift+Z must redo undone field edit"
+        );
+    });
+
+    cx.simulate_keystrokes(&format!("{primary}-v"));
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().tag.value(),
+            full_tag,
+            "Cmd/Ctrl+V must paste cut text back into field"
+        );
+    });
+
+    // 3. IME composition undo must restore the pre-composition value (not ephemeral preedit text).
+    host.update_in(cx, |h, win, cx| {
+        h.replace_and_mark_text_in_range(None, "かんじ", None, win, cx);
+    });
+    cx.run_until_parked();
+    host.update_in(cx, |h, win, cx| {
+        h.replace_text_in_range(None, "漢字", win, cx);
+    });
+    cx.run_until_parked();
+    let committed_with_ime = format!("{full_tag}漢字");
+    host.read_with(cx, |h, _| {
+        assert_eq!(h.turns.app().tag.value(), committed_with_ime);
+    });
+    cx.simulate_keystrokes(&format!("{primary}-z"));
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().tag.value(),
+            full_tag,
+            "Cmd/Ctrl+Z after IME commit must restore pre-composition text, not preedit"
+        );
+    });
+
+    // 4. External record reset on the same PartId must invalidate stale host undo history.
+    host.update(cx, |h, cx| {
+        h.turns
+            .app_mut()
+            .tag
+            .set("external-reset", surco_core::Selection::collapsed(14));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(&format!("{primary}-z"));
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.turns.app().tag.value(),
+            "external-reset",
+            "Cmd/Ctrl+Z must not resurrect stale text after an external value reset"
+        );
+    });
+}
+
+#[gpui::test]
+fn clickable_span_link_opens_url_and_external_paths_drop_delivers_input_drop(
+    cx: &mut TestAppContext,
+) {
+    struct LinkAndDropApp {
+        dropped: Vec<Dropped>,
+        drop_target: Option<String>,
+    }
+
+    impl App for LinkAndDropApp {
+        type News = ();
+        type Effect = ();
+
+        fn update(&mut self, input: Input<()>) -> Step<()> {
+            match input {
+                Input::Drop { target, items } => {
+                    self.drop_target = Some(target.as_str().to_string());
+                    self.dropped = items;
+                    Step::handled()
+                }
+                Input::Posture(_) | Input::Pulse(_) | Input::Fits(_) | Input::Laid(_) => {
+                    Step::handled()
+                }
+                _ => Step::ignored(),
+            }
+        }
+
+        fn view(&self, _on: &View) -> Screen {
+            let link = Link::parse("https://surco.example/docs").expect("valid link");
+            let upper_link = Link::parse("HTTPS://surco.example/upper").expect("uppercase web");
+            // Two separate lines starting at span index 0 with the identical URL must
+            // receive distinct GPUI/AccessKit IDs without duplicate-NodeId panics.
+            let doc = Doc::new()
+                .with(Rows::new(vec![
+                    Line::new().push_linked(Tone::Plain, "Surco Docs A", link.clone()),
+                    Line::new().push_linked(Tone::Plain, "Surco Docs B", link),
+                    Line::new().push_linked(Tone::Plain, "Upper Scheme", upper_link),
+                ]))
+                .with_named(
+                    "drop-field",
+                    TypedAnswer::new(Line::new().plain("Attachment"), TypedRow::new("attachment"))
+                        .part("input"),
+                );
+            Screen::new(Region::new(doc).titled(["Links"])).title("Links and Drop")
+        }
+    }
+
+    let (host, vcx) = cx.add_window_view(|_, cx| {
+        DesktopHost::new(
+            LinkAndDropApp {
+                dropped: Vec::new(),
+                drop_target: None,
+            },
+            NoopPerformer,
+            Theme::dark(),
+            Theme::light(),
+            cx,
+        )
+    });
+    vcx.update(|window, cx| {
+        let focus = host.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    vcx.run_until_parked();
+
+    // 1. Click the linked span directly.
+    let link_center = host.read_with(vcx, |h, _| {
+        h.bounds_of("link:https://surco.example/docs")
+            .expect("linked span must record clickable bounds")
+            .center()
+    });
+    vcx.simulate_mouse_down(link_center, MouseButton::Left, Modifiers::none());
+    vcx.run_until_parked();
+
+    // 2. Simulate an OS external file drag-and-drop (`ExternalPaths`) directly onto
+    //    the `Element::Field` and verify `part_at` targets the field's exact `PartId`.
+    let drop_path = PathBuf::from("/tmp/surco-sample.txt");
+    let drop_pos = host.read_with(vcx, |h, _| {
+        h.bounds_of("main/doc/drop-field/input")
+            .expect("field bounds for external drop")
+            .center()
+    });
+    vcx.update(|window, cx| {
+        let paths = ExternalPaths([drop_path.clone()].into_iter().collect());
+        window.dispatch_event(
+            FileDropEvent::Entered {
+                position: drop_pos,
+                paths,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(
+            FileDropEvent::Submit { position: drop_pos }.to_platform_input(),
+            cx,
+        );
+        window.dispatch_event(FileDropEvent::Ended.to_platform_input(), cx);
+    });
+    vcx.run_until_parked();
+    host.read_with(vcx, |h, _| {
+        assert_eq!(
+            h.turns.app().drop_target.as_deref(),
+            Some("main/doc/drop-field/input"),
+            ".on_drop::<ExternalPaths> over Element::Field must target the field's exact PartId"
+        );
+        assert_eq!(
+            h.turns.app().dropped,
+            vec![Dropped::Path(drop_path)],
+            ".on_drop::<ExternalPaths> must dispatch Input::Drop with Dropped::Path"
+        );
+    });
+
+    // Assert the GPUI test platform received the exact URL from clicking the linked span.
+    assert_eq!(
+        cx.opened_url().as_deref(),
+        Some("https://surco.example/docs"),
+        "clicking a Span.link must call cx.open_url"
+    );
 }
