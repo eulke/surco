@@ -150,22 +150,55 @@ fn record_request(log: &Mutex<Vec<(String, u16)>>, path: &str, status: u16) {
     }
 }
 
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+
+fn read_http_request_path(stream: &mut TcpStream) -> Option<String> {
+    let mut reader = BufReader::new(stream).take(MAX_HTTP_HEADER_BYTES as u64);
+    let mut req_bytes = Vec::new();
+    let n = reader.read_until(b'\n', &mut req_bytes).ok()?;
+    if n == 0 || !req_bytes.ends_with(b"\n") {
+        return None;
+    }
+    let req_line = std::str::from_utf8(&req_bytes).ok()?;
+    let raw_path = req_line.split_whitespace().nth(1)?;
+    let path = raw_path.to_string();
+    let mut hdr = Vec::new();
+    loop {
+        hdr.clear();
+        let read = reader.read_until(b'\n', &mut hdr).ok()?;
+        if read == 0 || !hdr.ends_with(b"\n") {
+            return None;
+        }
+        if hdr == b"\r\n" || hdr == b"\n" {
+            return Some(path);
+        }
+    }
+}
+
+fn write_http_response(stream: &mut TcpStream, header: &str, body: &[u8]) {
+    let _ = stream.write_all(header.as_bytes());
+    if !body.is_empty() {
+        let _ = stream.write_all(body);
+    }
+    let _ = stream.flush();
+    let _ = stream.shutdown(std::net::Shutdown::Write);
+}
+
 fn serve_connection(
     mut stream: TcpStream,
     root_dir: &Path,
     prefix: Option<&str>,
     log: &Mutex<Vec<(String, u16)>>,
 ) {
+    // On BSD/macOS, accepted sockets inherit `O_NONBLOCK` from a nonblocking
+    // listener. Reset to blocking mode so large `.wasm` writes never abort on
+    // `WouldBlock`, and drain request headers before closing to avoid TCP RST.
+    let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let mut reader = BufReader::new(match stream.try_clone() {
-        Ok(s) => s,
-        Err(_) => return,
-    });
-    let mut req_line = String::new();
-    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let Some(raw_path) = read_http_request_path(&mut stream) else {
         return;
-    }
-    let raw_path = req_line.split_whitespace().nth(1).unwrap_or("/");
+    };
     let clean = raw_path.split('?').next().unwrap_or("/");
     let stripped = clean.trim_start_matches('/');
     let rel = if let Some(pref) = prefix {
@@ -175,15 +208,26 @@ fn serve_connection(
             rest
         } else {
             record_request(log, clean, 404);
-            let _ = write!(
-                stream,
-                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            write_http_response(
+                &mut stream,
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                &[],
             );
             return;
         }
     } else {
         stripped
     };
+    // Prevent directory traversal outside root_dir before touching the filesystem.
+    if rel.contains("..") {
+        record_request(log, clean, 403);
+        write_http_response(
+            &mut stream,
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            &[],
+        );
+        return;
+    }
     let mut target = if rel.is_empty() {
         root_dir.join("index.html")
     } else {
@@ -191,15 +235,6 @@ fn serve_connection(
     };
     if target.is_dir() {
         target = target.join("index.html");
-    }
-    // Prevent directory traversal outside root_dir.
-    if rel.contains("..") {
-        record_request(log, clean, 403);
-        let _ = write!(
-            stream,
-            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        );
-        return;
     }
     if !target.is_file() && prefix.is_none() {
         // SPA route fallback (e.g. /story/...) serves index.html in History mode only.
@@ -209,9 +244,10 @@ fn serve_connection(
     }
     let Ok(mut body) = fs::read(&target) else {
         record_request(log, clean, 404);
-        let _ = write!(
-            stream,
-            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        write_http_response(
+            &mut stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            &[],
         );
         return;
     };
@@ -246,9 +282,7 @@ fn serve_connection(
         "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n{csp_line}Cache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(&body);
-    let _ = stream.flush();
+    write_http_response(&mut stream, &header, &body);
 }
 
 /// Live W3C WebDriver session driving a real browser.
@@ -695,6 +729,7 @@ mod tests {
 
     fn http_get(port: u16, path: &str) -> String {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let req =
             format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
         stream.write_all(req.as_bytes()).expect("write req");
@@ -736,5 +771,25 @@ mod tests {
         let reqs = pages.requests();
         assert!(reqs.contains(&("/surco/app/index.html".to_string(), 200)));
         assert!(reqs.contains(&("/surco.css".to_string(), 404)));
+
+        // Large (~1 MiB) binary transfer (mirrors `.wasm` payload) must deliver
+        // every byte intact without truncating on BSD/macOS inherited O_NONBLOCK.
+        let big = vec![0xA5u8; 1024 * 1024];
+        fs::write(dir.path().join("big.wasm"), &big).expect("write big.wasm");
+        let mut s = TcpStream::connect(("127.0.0.1", spa.port())).expect("connect");
+        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+        let req = format!(
+            "GET /big.wasm HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nUser-Agent: surco-test\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+            spa.port()
+        );
+        s.write_all(req.as_bytes()).expect("write big req");
+        let mut raw = Vec::new();
+        s.read_to_end(&mut raw).expect("read big resp");
+        assert!(raw.starts_with(b"HTTP/1.1 200 OK\r\n"));
+        let sep = raw
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("header separator");
+        assert_eq!(&raw[sep + 4..], big.as_slice());
     }
 }

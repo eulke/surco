@@ -468,21 +468,23 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
         .goto("about:blank")
         .expect("reset before subpath suite");
     drop(server);
-    verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(&driver, &web_dir);
+    verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(&driver, &web_dir)
+        .expect("subpath, CSP, virtual scroll, and file drop suite");
 }
 
 fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
     driver: &BrowserDriver,
     web_dir: &Path,
-) {
+) -> Result<(), String> {
     // Stage an exported site layout (`./app/index.html` stamped with `data-routing="hash"`)
     // served strictly under `/surco/` (returning 404 on any root `/surco.css` or `/boot.js`).
-    let site_dir = tempfile::tempdir().expect("tempdir for subpath site");
+    let site_dir = tempfile::tempdir().map_err(|e| format!("tempdir for subpath site: {e}"))?;
     let site = site_dir.path().to_path_buf();
     let app_dir = site.join("app");
-    copy_dir_all(web_dir, &app_dir).expect("copy bundle to site/app");
+    copy_dir_all(web_dir, &app_dir).map_err(|e| format!("copy bundle to site/app: {e}"))?;
     let app_index_path = app_dir.join("index.html");
-    let app_html = std::fs::read_to_string(&app_index_path).expect("read app/index.html");
+    let app_html = std::fs::read_to_string(&app_index_path)
+        .map_err(|e| format!("read app/index.html: {e}"))?;
     assert!(
         app_html.contains(r#"href="./surco.css""#) && app_html.contains(r#"src="./boot.js""#),
         "bundle must use relative ./surco.css and ./boot.js"
@@ -491,22 +493,22 @@ fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
         &app_index_path,
         app_html.replace(r#"data-routing="history""#, r#"data-routing="hash""#),
     )
-    .expect("stamp hash routing");
+    .map_err(|e| format!("stamp hash routing: {e}"))?;
 
-    let server =
-        LocalServer::start_under_prefix(site.clone(), "/surco").expect("start subpath server");
+    let server = LocalServer::start_under_prefix(site, "/surco")
+        .map_err(|e| format!("start subpath server: {e}"))?;
     let _ = driver.set_viewport(1280, 820);
     let app_url = format!("{}surco/app/index.html", server.url());
     driver
         .goto(&app_url)
-        .expect("navigate to /surco/app/index.html");
+        .map_err(|e| format!("navigate to /surco/app/index.html: {e}"))?;
 
     driver
         .wait_for(
             "document.querySelector('[data-part=\"chrome-bar\"]') !== null",
             Duration::from_secs(15),
         )
-        .expect("studio mounted under /surco/app/index.html");
+        .map_err(|e| format!("studio mounted under /surco/app/index.html: {e}"))?;
 
     // 1. Verify HTTP 200 on every required subpath asset (ignoring browser auto-icon probes).
     let reqs = server.requests();
@@ -599,7 +601,7 @@ fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
             }, 60);
             "#,
         )
-        .expect("evaluate subpath checks");
+        .map_err(|e| format!("evaluate subpath checks: {e}"))?;
     assert!(
         subpath_res.contains(r#"\"pathname\":\"/surco/app/index.html\""#),
         "hash routing must preserve /surco/app/index.html pathname: {subpath_res}"
@@ -643,16 +645,16 @@ fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
     //    scroll past row 150, click row 150, and verify Esc closes its Help overlay cleanly.
     driver
         .goto("about:blank")
-        .expect("reset before cold hash load");
+        .map_err(|e| format!("reset before cold hash load: {e}"))?;
     driver
         .goto(&format!("{app_url}#/story/applications/catalog-200"))
-        .expect("cold-load hash route to catalog-200");
+        .map_err(|e| format!("cold-load hash route to catalog-200: {e}"))?;
     driver
         .wait_for(
             "document.querySelector('[data-part=\"chrome-bar\"]') !== null && location.hash === '#/story/applications/catalog-200' && document.body.innerText.includes('row-000')",
             Duration::from_secs(15),
         )
-        .expect("catalog-200 story selected on cold hash load");
+        .map_err(|e| format!("catalog-200 story selected on cold hash load: {e}"))?;
     let _ = driver.eval(
         "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true;",
     );
@@ -661,7 +663,7 @@ fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
             "document.querySelector('[data-part=\"chrome-bar\"]') === null && document.querySelector('[data-virtual-part][data-total-rows=\"200\"]') !== null",
             Duration::from_secs(10),
         )
-        .expect("entered live Catalog200App with 200-row virtualized list");
+        .map_err(|e| format!("entered live Catalog200App with 200-row virtualized list: {e}"))?;
 
     // Scroll `.s-scroll` near row 160, flush two animation frames + macrotask so Blink/Gecko
     // layout, scroll anchoring, and native `scroll` events all settle, and verify both that
@@ -698,7 +700,7 @@ fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
             });
             "#,
         )
-        .expect("scroll virtualized list and settle frames");
+        .map_err(|e| format!("scroll virtualized list and settle frames: {e}"))?;
     assert!(
         scroll_settled.contains(r#"\"has150\":true"#)
             && scroll_settled.contains(r#"\"stStayedDeep\":true"#),
@@ -720,13 +722,13 @@ fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
     );
     driver
         .click_selector("[data-part$=\"/row-150\"]")
-        .expect("click row-150");
+        .map_err(|e| format!("click row-150: {e}"))?;
     driver
         .wait_for(
             "document.querySelector('[data-part=\"slot-side\"]')?.innerText.includes('row-150')",
             Duration::from_secs(5),
         )
-        .expect("clicking row-150 must update Detail side pane");
+        .map_err(|e| format!("clicking row-150 must update Detail side pane: {e}"))?;
 
     // Open Catalog200App Help overlay (`?`), press Esc -> closes overlay while staying in Catalog200App!
     let esc_res = driver
@@ -742,7 +744,7 @@ fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
             return JSON.stringify({ opened, overlayGone, stillInApp, backInStudio });
             "#,
         )
-        .expect("test embedded Esc forwarding");
+        .map_err(|e| format!("test embedded Esc forwarding: {e}"))?;
     assert!(
         esc_res.contains(r#"\"opened\":true"#)
             && esc_res.contains(r#"\"overlayGone\":true"#)
@@ -751,7 +753,7 @@ fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
         "StudioApp must forward Esc to embedded app before exiting: {esc_res}"
     );
 
-    // 3. Verify synthetic File drop reads real file bytes (not 0 bytes).
+    // 4. Verify synthetic File drop reads real file bytes (not 0 bytes).
     let _ = driver.eval(
         r#"
         const dt = new DataTransfer();
@@ -768,9 +770,9 @@ fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
             "document.body.innerText.includes('note.txt (11 bytes)')",
             Duration::from_secs(5),
         )
-        .expect("Input::Drop must read real File bytes");
+        .map_err(|e| format!("Input::Drop must read real File bytes: {e}"))?;
 
-    // 4. Oversize (> 16 MiB) File drop is rejected without crashing and notifies user.
+    // 5. Oversize (> 16 MiB) File drop is rejected without crashing and notifies user.
     let _ = driver.eval(
         r#"
         const dt = new DataTransfer();
@@ -788,7 +790,8 @@ fn verify_subpath_hash_routing_csp_guarded_keys_virtual_scroll_and_file_drop(
             "document.querySelector('[data-part=\"surco-notify\"]')?.innerText.includes('16 MiB')",
             Duration::from_secs(5),
         )
-        .expect("oversize >16 MiB file drop must show limit notification");
+        .map_err(|e| format!("oversize >16 MiB file drop must show limit notification: {e}"))?;
+    Ok(())
 }
 
 fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {

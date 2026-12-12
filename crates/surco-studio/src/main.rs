@@ -10,11 +10,12 @@
 )]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::net::{TcpListener, TcpStream};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command as ProcessCommand, ExitCode};
 use std::thread;
+use std::time::Duration;
 
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use surco_catalog::catalog;
@@ -166,22 +167,54 @@ fn serve_web(dir: &Path, port: u16, term: &Terminal) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+
+fn read_http_request_path(stream: &mut TcpStream) -> Option<String> {
+    let mut reader = BufReader::new(stream).take(MAX_HTTP_HEADER_BYTES as u64);
+    let mut req_bytes = Vec::new();
+    let n = reader.read_until(b'\n', &mut req_bytes).ok()?;
+    if n == 0 || !req_bytes.ends_with(b"\n") {
+        return None;
+    }
+    let req_line = std::str::from_utf8(&req_bytes).ok()?;
+    let raw_path = req_line.split_whitespace().nth(1)?;
+    let path = raw_path.to_string();
+    let mut hdr = Vec::new();
+    loop {
+        hdr.clear();
+        let read = reader.read_until(b'\n', &mut hdr).ok()?;
+        if read == 0 || !hdr.ends_with(b"\n") {
+            return None;
+        }
+        if hdr == b"\r\n" || hdr == b"\n" {
+            return Some(path);
+        }
+    }
+}
+
+fn write_http_response(stream: &mut TcpStream, header: &str, body: &[u8]) {
+    let _ = stream.write_all(header.as_bytes());
+    if !body.is_empty() {
+        let _ = stream.write_all(body);
+    }
+    let _ = stream.flush();
+    let _ = stream.shutdown(Shutdown::Write);
+}
+
 fn handle_http(mut stream: TcpStream, root: &Path) {
-    let Ok(cloned) = stream.try_clone() else {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+    let Some(raw) = read_http_request_path(&mut stream) else {
         return;
     };
-    let mut reader = BufReader::new(cloned);
-    let mut req_line = String::new();
-    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
-        return;
-    }
-    let raw = req_line.split_whitespace().nth(1).unwrap_or("/");
     let clean = raw.split('?').next().unwrap_or("/");
     let rel = clean.trim_start_matches('/');
     if rel.contains("..") {
-        let _ = write!(
-            stream,
-            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        write_http_response(
+            &mut stream,
+            "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            &[],
         );
         return;
     }
@@ -194,9 +227,10 @@ fn handle_http(mut stream: TcpStream, root: &Path) {
         target = root.join("index.html");
     }
     let Ok(mut body) = fs::read(&target) else {
-        let _ = write!(
-            stream,
-            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        write_http_response(
+            &mut stream,
+            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            &[],
         );
         return;
     };
@@ -223,9 +257,7 @@ fn handle_http(mut stream: TcpStream, root: &Path) {
         "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nContent-Security-Policy: {WEB_APP_CSP_HEADER}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         body.len()
     );
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(&body);
-    let _ = stream.flush();
+    write_http_response(&mut stream, &header, &body);
 }
 
 fn launch_desktop(term: &Terminal) -> ExitCode {
