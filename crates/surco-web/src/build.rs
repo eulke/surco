@@ -75,15 +75,16 @@ pub fn build_bundle(config: &WebBuild) -> Result<WebBuildReport, String> {
 <head>\n\
 <meta charset=\"utf-8\">\n\
 <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n\
-<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'\">\n\
+<meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n\
 <title>{title}</title>\n\
-<link rel=\"stylesheet\" href=\"/surco.css\">\n\
+<link rel=\"stylesheet\" href=\"./surco.css\">\n\
 </head>\n\
 <body>\n\
-<div id=\"surco-root\">Loading…</div>\n\
-<script type=\"module\" src=\"/boot.js\"></script>\n\
+<div id=\"surco-root\" data-routing=\"history\">Loading…</div>\n\
+<script type=\"module\" src=\"./boot.js\"></script>\n\
 </body>\n\
 </html>\n",
+        csp = crate::csp::WEB_APP_CSP_META,
         title = crate::esc(&config.title),
     );
     fs::write(config.out_dir.join("index.html"), html)

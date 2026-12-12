@@ -28,3 +28,6 @@ surco-tui.workspace = true
 surco-markdown.workspace = true
 surco-web.workspace = true
 vt100.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

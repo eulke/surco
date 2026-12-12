@@ -4,7 +4,7 @@ use surco_core::boxes::{Boxes, Element, GroupRole};
 use surco_core::{Doc, Screen};
 use surco_tokens::Theme;
 
-use crate::csp::script_hash;
+use crate::csp::{script_hash, static_page_csp_meta};
 use crate::render::{TocEntry, esc, render_element, render_screen};
 use crate::style::{adaptive_stylesheet, stylesheet};
 
@@ -84,13 +84,14 @@ impl Page {
             None => adaptive_stylesheet(),
         };
         let hash = script_hash(COPY_SCRIPT);
+        let csp = static_page_csp_meta(Some(&hash));
         let title = esc(if self.title.trim().is_empty() {
             "Surco"
         } else {
             &self.title
         });
         format!(
-            "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src {hash}\">\n<title>{title}</title>\n<style>\n{css}\n</style>\n</head>\n<body>\n{body}\n<script>{COPY_SCRIPT}</script>\n</body>\n</html>\n"
+            "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n<title>{title}</title>\n<style>\n{css}\n</style>\n</head>\n<body>\n{body}\n<script>{COPY_SCRIPT}</script>\n</body>\n</html>\n"
         )
     }
 }

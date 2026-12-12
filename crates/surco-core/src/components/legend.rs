@@ -138,18 +138,22 @@ impl Piece for Legend {
             .iter()
             .enumerate()
             .map(|(idx, binding)| {
-                let label = binding.keys.label(Glyphs::Unicode);
+                let key_label = binding.keys.label(Glyphs::Unicode);
                 match binding.keys.primary_stroke() {
                     Some(stroke) => Element::Button {
                         part: to.part(&format!("k{idx}")),
                         stroke,
-                        label: format!("{label} {}", binding.does),
+                        label: if binding.does.trim().is_empty() {
+                            key_label
+                        } else {
+                            binding.does.clone()
+                        },
                         primary: false,
                     },
                     None => Element::Text {
                         lines: vec![
                             Line::new()
-                                .push(Tone::Strong, label)
+                                .push(Tone::Strong, key_label)
                                 .push(Tone::Muted, format!(" {}", binding.does)),
                         ],
                         role: TypeRole::Caption,

@@ -14,4 +14,4 @@ pub mod app;
 pub mod export;
 
 pub use app::StudioApp;
-pub use export::{ExportSummary, export_static, export_summary_doc};
+pub use export::{ExportSummary, export_static, export_static_with_bundle, export_summary_doc};

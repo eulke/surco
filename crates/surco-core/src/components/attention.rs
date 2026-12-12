@@ -199,11 +199,11 @@ impl Piece for Attention {
                     children.push(Element::Button {
                         part: to.part("key"),
                         stroke,
-                        label: format!(
-                            "{} {}",
-                            binding.keys.label(crate::glyphs::Glyphs::Unicode),
-                            binding.does
-                        ),
+                        label: if binding.does.trim().is_empty() {
+                            binding.keys.label(crate::glyphs::Glyphs::Unicode)
+                        } else {
+                            binding.does.clone()
+                        },
                         primary: true,
                     });
                 }

@@ -29,6 +29,8 @@ wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = [
+    "AddEventListenerOptions",
+    "Blob",
     "Clipboard",
     "CompositionEvent",
     "CssStyleDeclaration",

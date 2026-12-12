@@ -302,12 +302,16 @@ impl App for StudioApp {
                 return Step::ignored();
             }
             ActiveMode::App { app } => match input {
+                Input::Key(Stroke::Interrupt) => return Step::leave(Leaving::Interrupted),
                 Input::Key(Stroke::Decline) => {
-                    self.mode = ActiveMode::Browse;
-                    self.notice = Some(Noted::new(Mark::Done, "returned to catalog"));
+                    let step = app.update(Input::Key(Stroke::Decline));
+                    let left = step.asks.iter().any(|a| matches!(a, Ask::Leave(_)));
+                    if left || !step.handled {
+                        self.mode = ActiveMode::Browse;
+                        self.notice = Some(Noted::new(Mark::Done, "returned to catalog"));
+                    }
                     return Step::handled();
                 }
-                Input::Key(Stroke::Interrupt) => return Step::leave(Leaving::Interrupted),
                 other => {
                     let step = match other {
                         Input::Key(stroke) => app.update(Input::Key(stroke)),
@@ -731,5 +735,66 @@ mod tests {
         let closed = app.update(Input::Key(Stroke::Decline));
         assert!(closed.handled);
         assert!(app.view(&view).overlay.is_none());
+    }
+
+    #[test]
+    fn embedded_app_receives_escape_before_studio_exits_to_catalog() {
+        let view = View {
+            posture: Posture::Web,
+            beside: true,
+            ..View::default()
+        };
+
+        // 1. Catalog200App: `?` opens Help overlay; first Esc closes overlay (stays in app),
+        //    second Esc returns to catalog. Also Pick(".../row-150") selects row 150.
+        let mut studio = StudioApp::new();
+        let _ = studio.update(Input::Posture(Posture::Web));
+        assert!(studio.select_by_id("applications/catalog-200"));
+        let _ = studio.update(Input::Key(Stroke::Enter));
+        assert!(studio.is_acting());
+
+        let _ = studio.update(Input::Pick(PartId::new("main/doc/p0/row-150")));
+        let _ = studio.update(Input::Key(Stroke::Char('?')));
+        assert!(studio.view(&view).overlay.is_some());
+
+        let _ = studio.update(Input::Key(Stroke::Decline));
+        assert!(
+            studio.is_acting(),
+            "first Esc must dismiss Catalog200App overlay instead of leaving app"
+        );
+        assert!(studio.view(&view).overlay.is_none());
+
+        let _ = studio.update(Input::Key(Stroke::Decline));
+        assert!(
+            !studio.is_acting(),
+            "second Esc when inner app ignores Decline must return to catalog"
+        );
+
+        // 2. InteractiveFormApp: focused text field blurs on first Esc, exits on second Esc.
+        assert!(studio.select_by_id("applications/interactive-form"));
+        let _ = studio.update(Input::Key(Stroke::Enter));
+        assert!(studio.is_acting());
+        let _ = studio.update(Input::Focus(PartId::new("main/doc/tag/input")));
+        let _ = studio.update(Input::Key(Stroke::Decline));
+        assert!(
+            studio.is_acting(),
+            "first Esc must blur text field in InteractiveFormApp"
+        );
+        let _ = studio.update(Input::Key(Stroke::Decline));
+        assert!(
+            !studio.is_acting(),
+            "second Esc must leave InteractiveFormApp back to catalog"
+        );
+
+        // 3. CanvasApp: unhandled browser chords (Cmd+R / Cmd+C) return handled == false.
+        let mut canvas = crate::CanvasApp::new();
+        let cmd_r = canvas.update(Input::Key(Stroke::Chord(
+            surco_core::prompt::Mods::CMD,
+            surco_core::prompt::Key::Char('r'),
+        )));
+        assert!(
+            !cmd_r.handled,
+            "CanvasApp must ignore unhandled modifier chords so native browser shortcuts work"
+        );
     }
 }
