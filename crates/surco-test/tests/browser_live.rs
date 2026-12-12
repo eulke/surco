@@ -201,6 +201,144 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
         "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true;",
     );
     let _ = driver.set_viewport(1280, 820);
+    driver
+        .wait_for(
+            "document.querySelector('[data-pick=\"1\"][data-part^=\"side/\"]') !== null",
+            Duration::from_secs(5),
+        )
+        .expect("sidebar story rows visible at wide viewport");
+
+    // Verify delegated `contextmenu` -> `Input::Context(PartId)`:
+    // 1. Unhandled element preserves native browser context menu (`defaultPrevented === false`).
+    // 2. Handled sidebar story row cancels default (`defaultPrevented === true`), opens
+    //    an anchored Popover positioned near the row and clamped inside the viewport.
+    // 3. Right-clicking inside the popover keeps it open (`defaultPrevented === false`).
+    // 4. Right-clicking a second sidebar row re-anchors the popover (`defaultPrevented === true`).
+    // 5. Outside click dismisses and restores focus to the latest anchor; unhandled outside
+    //    right-click also dismisses while leaving `defaultPrevented === false`.
+    let ctx_res = driver
+        .eval(
+            r#"
+            const unhandledTarget = document.querySelector('[data-part="chrome-bar"]');
+            if (!unhandledTarget) return 'missing-chrome';
+            const evUnhandled = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+            unhandledTarget.dispatchEvent(evUnhandled);
+            const unhandledPrevented = evUnhandled.defaultPrevented;
+            const popoverAfterUnhandled = document.querySelector('[data-part="overlay-popover"]') !== null;
+
+            const sidePicks = Array.from(document.querySelectorAll('[data-pick="1"][data-part^="side/"]'));
+            const row = sidePicks[2] || sidePicks[0];
+            const row2 = sidePicks[0];
+            if (!row || !row2) return 'missing-row';
+            const rowPart = row.getAttribute('data-part');
+            const rowRect = row.getBoundingClientRect();
+            const evHandled = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+            row.dispatchEvent(evHandled);
+            const handledPrevented = evHandled.defaultPrevented;
+
+            const pop = document.querySelector('[data-part="overlay-popover"]');
+            const anchorAttr = pop ? pop.getAttribute('data-anchor') : null;
+            const popRect = pop ? pop.getBoundingClientRect() : null;
+            const anchoredNearRow = popRect ? Math.abs(popRect.left - rowRect.left) <= 16 : false;
+            const insideViewport = popRect
+                ? popRect.left >= 0 && popRect.top >= 0
+                    && popRect.right <= window.innerWidth + 1
+                    && popRect.bottom <= window.innerHeight + 1
+                : false;
+
+            // Right-clicking inside open popover keeps it open without preventing native menu.
+            const evInside = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+            if (pop) pop.dispatchEvent(evInside);
+            const insidePrevented = evInside.defaultPrevented;
+            const openAfterInside = document.querySelector('[data-part="overlay-popover"]') !== null;
+
+            // Right-clicking second sidebar row re-anchors popover cleanly.
+            const row2Part = row2.getAttribute('data-part');
+            const evReanchor = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+            row2.dispatchEvent(evReanchor);
+            const reanchorPrevented = evReanchor.defaultPrevented;
+            const pop2 = document.querySelector('[data-part="overlay-popover"]');
+            const reanchorMatches = pop2 ? pop2.getAttribute('data-anchor') === row2Part : false;
+
+            // Outside click dismisses the popover and restores focus to row2 anchor.
+            unhandledTarget.click();
+            const closedAfterOutsideClick = document.querySelector('[data-part="overlay-popover"]') === null;
+            const focusRestored = document.activeElement?.getAttribute('data-part') === row2Part;
+
+            // Re-open on row, then unhandled outside right-click dismisses without preventDefault.
+            const evReopen = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+            row.dispatchEvent(evReopen);
+            const evOutsideCtx = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+            unhandledTarget.dispatchEvent(evOutsideCtx);
+            const outsideCtxPrevented = evOutsideCtx.defaultPrevented;
+            const closedAfterOutsideCtx = document.querySelector('[data-part="overlay-popover"]') === null;
+
+            return JSON.stringify({
+                unhandledPrevented,
+                popoverAfterUnhandled,
+                handledPrevented,
+                anchorMatches: anchorAttr === rowPart,
+                anchoredNearRow,
+                insideViewport,
+                insidePrevented,
+                openAfterInside,
+                reanchorPrevented,
+                reanchorMatches,
+                closedAfterOutsideClick,
+                focusRestored,
+                outsideCtxPrevented,
+                closedAfterOutsideCtx
+            });
+            "#,
+        )
+        .expect("run contextmenu interaction script");
+    assert!(
+        ctx_res.contains(r#"\"unhandledPrevented\":false"#),
+        "unhandled contextmenu must NOT call preventDefault: {ctx_res}"
+    );
+    assert!(
+        ctx_res.contains(r#"\"popoverAfterUnhandled\":false"#),
+        "unhandled contextmenu must not open popover: {ctx_res}"
+    );
+    assert!(
+        ctx_res.contains(r#"\"handledPrevented\":true"#),
+        "handled contextmenu must call preventDefault: {ctx_res}"
+    );
+    assert!(
+        ctx_res.contains(r#"\"anchorMatches\":true"#),
+        "popover data-anchor must match context-clicked sidebar row: {ctx_res}"
+    );
+    assert!(
+        ctx_res.contains(r#"\"anchoredNearRow\":true"#),
+        "popover must anchor horizontally near clicked sidebar row: {ctx_res}"
+    );
+    assert!(
+        ctx_res.contains(r#"\"insideViewport\":true"#),
+        "anchored popover must stay clamped inside viewport: {ctx_res}"
+    );
+    assert!(
+        ctx_res.contains(r#"\"insidePrevented\":false"#)
+            && ctx_res.contains(r#"\"openAfterInside\":true"#),
+        "right-clicking inside popover must keep it open without preventDefault: {ctx_res}"
+    );
+    assert!(
+        ctx_res.contains(r#"\"reanchorPrevented\":true"#)
+            && ctx_res.contains(r#"\"reanchorMatches\":true"#),
+        "right-clicking a second sidebar row must re-anchor popover: {ctx_res}"
+    );
+    assert!(
+        ctx_res.contains(r#"\"closedAfterOutsideClick\":true"#),
+        "outside click must dismiss open popover: {ctx_res}"
+    );
+    assert!(
+        ctx_res.contains(r#"\"focusRestored\":true"#),
+        "dismissing popover must restore DOM focus to anchor: {ctx_res}"
+    );
+    assert!(
+        ctx_res.contains(r#"\"outsideCtxPrevented\":false"#)
+            && ctx_res.contains(r#"\"closedAfterOutsideCtx\":true"#),
+        "unhandled outside right-click must dismiss popover without preventDefault: {ctx_res}"
+    );
 
     // On Chrome, verify CDP IME composition test runs without error.
     if browser == Browser::Chrome {
@@ -288,7 +426,24 @@ fn studio_runs_live_in_real_browser_under_16ms_p95() {
         )
         .expect("tag field received live typed value");
 
-    // 4. Dropdown `<select>` selection change syncs cleanly without clobbering.
+    // 4. Right-clicking a text `<input>` preserves browser native context menu (`defaultPrevented === false`).
+    let input_ctx_res = driver
+        .eval(
+            r#"
+            const inp = document.querySelector('[data-part="main/doc/tag/input"]');
+            if (!inp) return 'missing';
+            const ev = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+            inp.dispatchEvent(ev);
+            return String(ev.defaultPrevented);
+            "#,
+        )
+        .expect("contextmenu on text input");
+    assert!(
+        input_ctx_res.contains("false"),
+        "contextmenu on unhandled text input must not call preventDefault: {input_ctx_res}"
+    );
+
+    // 5. Dropdown `<select>` selection change syncs cleanly without clobbering.
     let dropdown_res = driver
         .eval(
             r#"

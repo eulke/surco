@@ -143,6 +143,7 @@ where
             Input::Key(s) => Input::Key(s),
             Input::Paste(p) => Input::Paste(p),
             Input::Pick(id) => Input::Pick(id),
+            Input::Context(id) => Input::Context(id),
             Input::Edit {
                 field,
                 value,

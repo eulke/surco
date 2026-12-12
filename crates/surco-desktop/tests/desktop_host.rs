@@ -977,3 +977,152 @@ fn window_lifecycle_title_geometry_appearance_menus_close_and_live_tray_work(
         );
     });
 }
+
+#[gpui::test]
+fn secondary_click_opens_dynamically_anchored_popover_and_outside_click_dismisses(
+    cx: &mut TestAppContext,
+) {
+    let (host, cx) = open_studio(cx);
+
+    // 1. Right-clicking an unhandled part (top chrome select) must NOT open a popover
+    //    and must preserve an already-open dropdown (`Step::ignored()` invariant).
+    let chrome_center = host.read_with(cx, |h, _| {
+        h.bounds_of("chrome/p0/select")
+            .expect("chrome select bounds")
+            .center()
+    });
+    cx.simulate_mouse_down(chrome_center, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert_eq!(
+            h.open_select.as_deref(),
+            Some("chrome/p0/select"),
+            "left click should open chrome dropdown"
+        );
+    });
+    cx.simulate_mouse_down(chrome_center, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(
+            h.bounds_of("overlay-popover").is_none(),
+            "unhandled Input::Context must not open a popover"
+        );
+        assert_eq!(
+            h.open_select.as_deref(),
+            Some("chrome/p0/select"),
+            "unhandled Input::Context must preserve open dropdown state"
+        );
+    });
+    // Close dropdown before testing sidebar popover.
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    // 2. Right-clicking sidebar Pick row 2 emits Input::Context(part) and opens an
+    //    anchored OverlayKind::Popover positioned near the row's bounds inside viewport.
+    let (row_part, row_bounds, row0_part, row0_bounds) = host.read_with(cx, |h, _| {
+        let map = h.part_bounds.borrow();
+        let (k2, b2) = map
+            .iter()
+            .find(|(k, _)| k.starts_with("side/") && k.ends_with("/row-2"))
+            .expect("sidebar story row 2 bounds");
+        let (k0, b0) = map
+            .iter()
+            .find(|(k, _)| k.starts_with("side/") && k.ends_with("/row-0"))
+            .expect("sidebar story row 0 bounds");
+        (k2.clone(), *b2, k0.clone(), *b0)
+    });
+    let viewport = cx.update(|window, _| window.viewport_size());
+
+    cx.simulate_mouse_down(row_bounds.center(), MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+
+    let pop_bounds = host.read_with(cx, |h, _| {
+        let pb = h
+            .bounds_of("overlay-popover")
+            .expect("popover opened and bounds tracked");
+        assert!(
+            (f32::from(pb.origin.x) - f32::from(row_bounds.origin.x)).abs() <= 16.0,
+            "popover x ({:?}) should anchor near sidebar row x ({:?}), not hardcoded top-right",
+            pb.origin.x,
+            row_bounds.origin.x
+        );
+        assert!(
+            f32::from(pb.origin.x) >= 0.0
+                && f32::from(pb.origin.x + pb.size.width) <= f32::from(viewport.width) + 1.0,
+            "popover must stay horizontally clamped within viewport"
+        );
+        assert!(
+            f32::from(pb.origin.y) >= 0.0
+                && f32::from(pb.origin.y + pb.size.height) <= f32::from(viewport.height) + 1.0,
+            "popover must stay vertically clamped within viewport"
+        );
+        pb
+    });
+
+    // 3. Right-clicking INSIDE the open popover body must NOT dismiss it.
+    cx.simulate_mouse_down(pop_bounds.center(), MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(
+            h.bounds_of("overlay-popover").is_some(),
+            "right-clicking inside open popover must keep it open"
+        );
+    });
+
+    // 4. Right-clicking another sidebar row (row 0, strictly above row 2's popover)
+    //    re-anchors the popover directly to row 0 without dismissing.
+    cx.simulate_mouse_down(row0_bounds.center(), MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    let pop_bounds_row0 = host.read_with(cx, |h, _| {
+        let pb = h
+            .bounds_of("overlay-popover")
+            .expect("right-clicking second sidebar row must re-anchor popover");
+        assert!(
+            pb.origin.y < pop_bounds.origin.y,
+            "re-anchored popover for row 0 ({:?}) should sit higher than row 2 popover ({:?})",
+            pb.origin.y,
+            pop_bounds.origin.y
+        );
+        pb
+    });
+
+    // 5. Left-clicking outside the popover card dismisses it and restores focus to row 0 anchor.
+    let outside_pt = point(
+        viewport.width - px(20.0),
+        (pop_bounds_row0.origin.y + pop_bounds_row0.size.height + px(40.0))
+            .min(viewport.height - px(20.0)),
+    );
+    cx.simulate_mouse_down(outside_pt, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(
+            h.bounds_of("overlay-popover").is_none(),
+            "outside left click must dismiss open popover"
+        );
+        assert_eq!(
+            h.focused_part.as_deref(),
+            Some(row0_part.as_str()),
+            "dismissing re-anchored popover must restore focus to its latest anchor"
+        );
+    });
+
+    // 6. Re-open on row 2 via secondary click, then dismiss with an outside RIGHT-click.
+    cx.simulate_mouse_down(row_bounds.center(), MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(h.bounds_of("overlay-popover").is_some());
+    });
+    cx.simulate_mouse_down(outside_pt, MouseButton::Right, Modifiers::none());
+    cx.run_until_parked();
+    host.read_with(cx, |h, _| {
+        assert!(
+            h.bounds_of("overlay-popover").is_none(),
+            "outside right click must dismiss open popover"
+        );
+        assert_eq!(
+            h.focused_part.as_deref(),
+            Some(row_part.as_str()),
+            "outside right-click dismissal must restore focus to anchor"
+        );
+    });
+}

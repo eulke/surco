@@ -4,7 +4,7 @@
 
 Interactive applications implement `surco_core::App`:
 
-- `update(&mut self, input: Input<Self::News>) -> Step<Self::Effect>` mutates state purely and returns side-effect descriptions (`effects`) plus host requests (`asks`: `Bell`, `Copy`, `Navigate`, `Notify`, `Leave`).
+- `update(&mut self, input: Input<Self::News>) -> Step<Self::Effect>` mutates state purely and returns side-effect descriptions (`effects`) plus host requests (`asks`: `Bell`, `Copy`, `Navigate`, `Notify`, `Leave`). Graphical hosts emit `Input::Context(PartId)` on secondary clicks / context-menu requests; return `Step::ignored()` when a part has no custom context menu so hosts preserve default platform behavior (such as native browser copy, paste, spellcheck, or inspect menus), and open an anchored `OverlayKind::Popover { anchor: part }` when handled (keeping a keyboard shortcut path so terminal hosts remain fully reachable without mouse capture).
 - `view(&self, on: &View) -> Screen` produces the current layout. `on.posture` names the host shell (`Terminal`, `Web`, `Desktop`) and `on.beside` reports whether a side region fits beside `main`.
 - `pulse(&self) -> Option<Duration>` opts into periodic ticks only while animation or live polling is active; returning `None` lets hosts sleep with zero idle wakeups.
 
