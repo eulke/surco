@@ -735,6 +735,17 @@ fn shift_headings_deeper(blocks: &[Block]) -> Vec<Block> {
                 title: title.clone(),
                 body: shift_headings_deeper(body),
             },
+            Block::List { ordered, items } => Block::List {
+                ordered: *ordered,
+                items: items
+                    .iter()
+                    .map(|item| {
+                        let mut cloned = item.clone();
+                        cloned.children = shift_headings_deeper(&item.children);
+                        cloned
+                    })
+                    .collect(),
+            },
             Block::AtDepth { depth, child } => Block::AtDepth {
                 depth: *depth,
                 child: Box::new(

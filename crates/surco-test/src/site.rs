@@ -209,9 +209,13 @@ fn audit_html_page(path: &str, html: &str) -> Result<usize, String> {
         .split(';')
         .map(str::trim)
         .find_map(|dir| {
-            dir.strip_prefix("script-src")
-                .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
-                .map(|rest| rest.split_whitespace().collect())
+            let prefix = dir.get(..10)?;
+            if !prefix.eq_ignore_ascii_case("script-src") {
+                return None;
+            }
+            let rest = &dir[10..];
+            (rest.is_empty() || rest.starts_with(char::is_whitespace))
+                .then(|| rest.split_whitespace().collect())
         })
         .unwrap_or_default();
     for tok in &script_src_tokens {
@@ -737,8 +741,8 @@ mod tests {
         let err = verify_static_site(dir.path()).unwrap_err();
         assert!(err.contains("data:"), "{err}");
 
-        // Non-hash script-src source (`'self'`) -> must fail.
-        let bad_csp = format!("{csp} 'self'").replace("script-src ", "script-src 'self' ");
+        // Non-hash script-src source (`'self'`, including uppercase directive) -> must fail.
+        let bad_csp = csp.replace("script-src ", "SCRIPT-SRC 'self' ");
         fs::write(
             dir.path().join("index.html"),
             format!(

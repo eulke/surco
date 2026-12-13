@@ -1178,7 +1178,8 @@ body {
   line-height: var(--s-leading-code);
 }
 
-.s-code-pre .s-inline-code {
+.s-code-pre .s-inline-code,
+.s-code-pre .s-file-ref {
   background: transparent;
   border: none;
   border-radius: 0;

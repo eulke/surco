@@ -17,7 +17,7 @@ Terminal device ownership in Surco follows a strict single-owner rule enforced b
   - Decodes `KeyEvent` (legacy VT + Kitty keyboard), `MouseEvent` (SGR mouse with extra-button filtering), `Resize(cols, rows)`, `Paste(String)` (bounded to 1 MiB UTF-8 with drain), `FocusGained` / `FocusLost`, `Suspend`, and `Closed`.
   - Pausing the `Reader` releases stdin immediately so child processes never fight over input; resuming re-checks pending `SIGWINCH` resize signals so resizes during `$EDITOR` are never dropped.
 - **Synchronized Frame Painting (`paint`)**:
-  - `render_ansi(&CellGrid, &Theme, ColorDepth, hyperlinks)` serializes a pure `surco-term::CellGrid` with exact SGR attributes (including ANSI-16 reverse) and sanitized row-indexed OSC 8 hyperlinks.
+  - `render_ansi(&CellGrid, &Theme, ColorDepth, hyperlinks)` serializes a pure `surco_term::CellGrid` with exact SGR attributes (including ANSI-16 reverse) and sanitized row-indexed OSC 8 hyperlinks.
   - `render_synchronized_frame(...)` wraps updates in single `BSU`/`ESU` (`?2026h` / `?2026l`) frames, preserving full-width rightmost cells and clearing trailing lines cleanly when height shrinks.
   - `InlineRegion` supports flicker-free inline redraws with automatic cursor restoration on `clear()`, `suspend()`, and `Drop`.
 
