@@ -1,614 +1,552 @@
-//! [`Doc`] and [`Depth`]: ordered, depth-filtered, equality-comparable collections of open [`Piece`]s.
+//! Portable surface-agnostic document IR: [`Document`], the 15-variant [`Block`]
+//! enum, and static data-visualization specifications ([`ChartSpec`]).
+//!
+//! Write a structured report, receipt, diff, table, static chart, or static
+//! directed graph once, and render it faithfully across ANSI/ASCII terminals
+//! (`surco-term`/`surco-cli`), GitHub-Flavored Markdown & chat (`surco-markdown`),
+//! and static HTML5 + inline SVG (`surco-html`).
 
-use core::any::Any;
-use core::fmt;
-use core::str::FromStr;
-use std::sync::Arc;
+use surco_tokens::{Tone, TypeRole};
 
-use surco_tokens::Space;
+pub use crate::chart::{
+    AxisSpec, BarMode, ChartHeight, ChartKind, ChartPoint, ChartSeries, ChartSpec, CurveStyle,
+    SeriesTone, format_chart_number, nice_ticks, sanitize_value,
+};
+use crate::graph::GraphSpec;
+use crate::icon::IconKind;
+use crate::text::{CodeLineRole, Depth, HeadingLevel, RichText, WrapMode};
 
-use crate::boxes::{Boxes, Element};
-use crate::cells::Cells;
-use crate::line::Line;
-use crate::markup::Markup;
-use crate::piece::{LaysRegion, Piece, Stands};
-
-/// Progressive disclosure level for a [`Doc`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Depth {
-    /// Headline and essential facts.
-    Glance,
-    /// Standard full output.
+/// Primary layout orientation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Axis {
+    Horizontal,
     #[default]
-    Full,
-    /// Deep diagnostics and full context.
-    Dig,
+    Vertical,
 }
 
-impl Depth {
-    /// All canonical names accepted by [`FromStr`].
-    pub const ALL: [(&'static str, Self); 3] = [
-        ("glance", Self::Glance),
-        ("full", Self::Full),
-        ("dig", Self::Dig),
-    ];
-
-    /// Whether a piece attached at `self` is visible when rendering at `asked`.
-    #[must_use]
-    pub const fn shown_at(self, asked: Self) -> bool {
-        (self as u8) <= (asked as u8)
-    }
+/// Visual emphasis variant for a [`Badge`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum BadgeVariant {
+    Solid,
+    #[default]
+    Soft,
+    Outline,
 }
 
-impl fmt::Display for Depth {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Glance => f.write_str("glance"),
-            Self::Full => f.write_str("full"),
-            Self::Dig => f.write_str("dig"),
-        }
-    }
+/// Horizontal text alignment for a [`TableColumn`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ColumnAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
 }
 
-/// Error returned when parsing a [`Depth`] fails.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseDepthError(pub String);
-
-impl fmt::Display for ParseDepthError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "unknown depth `{}` (expected `glance`, `full`, or `dig`)",
-            self.0
-        )
-    }
+/// Column width hint for a [`TableColumn`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ColumnWidth {
+    #[default]
+    Auto,
+    Shrink,
+    Grow(u8),
+    Percent(u8),
 }
 
-impl std::error::Error for ParseDepthError {}
+/// Total number of orthogonal variants in [`Block`].
+pub const BLOCK_VARIANT_COUNT: usize = 15;
 
-impl FromStr for Depth {
-    type Err = ParseDepthError;
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "glance" => Ok(Self::Glance),
-            "full" => Ok(Self::Full),
-            "dig" => Ok(Self::Dig),
-            _ => Err(ParseDepthError(value.to_string())),
-        }
-    }
-}
-
-/// Private trait enabling `PartialEq` over erased [`Piece`] trait objects via `Any`.
-trait Held: Piece {
-    fn as_any(&self) -> &dyn Any;
-    fn eq_held(&self, other: &dyn Held) -> bool;
-}
-
-impl<P: Piece + PartialEq> Held for P {
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn eq_held(&self, other: &dyn Held) -> bool {
-        other
-            .as_any()
-            .downcast_ref::<P>()
-            .is_some_and(|rhs| self == rhs)
-    }
-}
-
-/// Internal memoization piece created by [`Doc::memo`].
-#[derive(Debug, Clone, PartialEq)]
-struct MemoPiece {
-    id: String,
-    revision: u64,
-    inner: Doc,
-}
-
-impl Piece for MemoPiece {
-    fn cells(&self, to: &Cells) -> Vec<Line> {
-        self.inner.cells(to)
-    }
-
-    fn markup(&self, to: &Markup) -> String {
-        self.inner.markup(to)
-    }
-
-    fn boxes(&self, to: &Boxes) -> Element {
-        to.memoized(&self.id, self.revision, |child| self.inner.boxes(child))
-    }
-
-    fn stands(&self) -> Stands {
-        self.inner
-            .entries
-            .first()
-            .map_or(Stands::Apart, |e| e.piece.stands())
-    }
-
-    fn lays_region(&self) -> Option<&dyn LaysRegion> {
-        self.inner.region_layer().map(|(_, layer)| layer)
-    }
-}
-
-/// Internal scope-naming piece created by [`Doc::with_named`].
-#[derive(Clone)]
-struct NamedPiece {
-    id: String,
-    inner: Arc<dyn Held>,
-}
-
-impl fmt::Debug for NamedPiece {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("NamedPiece")
-            .field("id", &self.id)
-            .field("inner", &self.inner)
-            .finish()
-    }
-}
-
-impl PartialEq for NamedPiece {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-            && (Arc::ptr_eq(&self.inner, &other.inner) || self.inner.eq_held(&*other.inner))
-    }
-}
-
-impl Piece for NamedPiece {
-    fn cells(&self, to: &Cells) -> Vec<Line> {
-        self.inner.cells(to)
-    }
-
-    fn markup(&self, to: &Markup) -> String {
-        self.inner.markup(to)
-    }
-
-    fn boxes(&self, to: &Boxes) -> Element {
-        self.inner.boxes(&to.within(&self.id))
-    }
-
-    fn stands(&self) -> Stands {
-        self.inner.stands()
-    }
-
-    fn cuts_without_wrapping(&self) -> bool {
-        self.inner.cuts_without_wrapping()
-    }
-
-    fn lays_region(&self) -> Option<&dyn LaysRegion> {
-        self.inner.lays_region()
-    }
-}
-
-#[derive(Clone)]
-struct Entry {
-    piece: Arc<dyn Held>,
-    depth: Depth,
-}
-
-impl fmt::Debug for Entry {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Entry")
-            .field("depth", &self.depth)
-            .field("piece", &self.piece)
-            .finish()
-    }
-}
-
-impl PartialEq for Entry {
-    fn eq(&self, other: &Self) -> bool {
-        self.depth == other.depth
-            && (Arc::ptr_eq(&self.piece, &other.piece) || self.piece.eq_held(&*other.piece))
-    }
-}
-
-/// What a surface says: an ordered list of open [`Piece`]s, each visible from a [`Depth`] on.
-///
-/// Cloning a [`Doc`] clones reference-counted pointers and copies no text.
+/// Portable top-level document container rendered by all Surco output targets.
 #[derive(Debug, Clone, Default, PartialEq)]
-pub struct Doc {
-    entries: Vec<Entry>,
+pub struct Document {
+    pub title: Option<String>,
+    pub subtitle: Option<RichText>,
+    pub metadata: Vec<KeyValueRow>,
+    pub blocks: Vec<Block>,
 }
 
-impl Doc {
+impl Document {
+    /// Creates an empty [`Document`].
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Appends `piece` visible at [`Depth::Glance`] (always shown).
+    /// Sets the document title.
     #[must_use]
-    pub fn with<P: Piece + PartialEq>(mut self, piece: P) -> Self {
-        self.push(piece);
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
         self
     }
 
-    /// Appends `piece` visible at [`Depth::Glance`] under an explicit stable
-    /// [`crate::PartId`] scope segment (`id`), independent of sibling order.
+    /// Sets the document subtitle.
     #[must_use]
-    pub fn with_named<P: Piece + PartialEq>(mut self, id: impl Into<String>, piece: P) -> Self {
-        self.push_named_at(id, piece, Depth::Glance);
+    pub fn subtitle(mut self, subtitle: impl Into<RichText>) -> Self {
+        self.subtitle = Some(subtitle.into());
         self
     }
 
-    /// Appends `piece` visible from `depth` onward under an explicit stable
-    /// [`crate::PartId`] scope segment (`id`).
+    /// Appends one metadata [`KeyValueRow`].
     #[must_use]
-    pub fn with_named_at<P: Piece + PartialEq>(
-        mut self,
-        id: impl Into<String>,
-        piece: P,
-        depth: Depth,
-    ) -> Self {
-        self.push_named_at(id, piece, depth);
+    pub fn meta(mut self, row: KeyValueRow) -> Self {
+        self.metadata.push(row);
         self
     }
 
-    /// Appends `piece` visible from `depth` onward.
+    /// Appends one [`Block`].
     #[must_use]
-    pub fn with_at<P: Piece + PartialEq>(mut self, piece: P, depth: Depth) -> Self {
-        self.push_at(piece, depth);
+    pub fn with(mut self, block: Block) -> Self {
+        self.blocks.push(block);
         self
     }
 
-    /// Appends a memoized piece boundary keyed by `(id, revision)`.
+    /// Appends multiple [`Block`]s.
+    #[must_use]
+    pub fn extend_blocks(mut self, blocks: impl IntoIterator<Item = Block>) -> Self {
+        self.blocks.extend(blocks);
+        self
+    }
+
+    /// Returns a deterministic clone filtered recursively to blocks visible at `depth`.
     ///
-    /// Graphical hosts skip rebuilding and diffing the subtree in `O(1)` when
-    /// `(PartId, revision)` matches the previous frame.
-    #[must_use]
-    pub fn memo<P, F>(self, id: impl Into<String>, revision: u64, build: F) -> Self
-    where
-        P: Piece + PartialEq,
-        F: FnOnce() -> P,
-    {
-        let inner = Doc::new().with(build());
-        self.with(MemoPiece {
-            id: id.into(),
-            revision,
-            inner,
-        })
-    }
-
-    /// Appends a collection of pieces of the same type.
-    #[must_use]
-    pub fn with_all<P: Piece + PartialEq>(mut self, pieces: impl IntoIterator<Item = P>) -> Self {
-        for piece in pieces {
-            self.push(piece);
-        }
-        self
-    }
-
-    /// Pushes `piece` visible at [`Depth::Glance`].
-    pub fn push<P: Piece + PartialEq>(&mut self, piece: P) {
-        self.push_at(piece, Depth::Glance);
-    }
-
-    /// Pushes `piece` visible at [`Depth::Glance`] under stable scope `id`.
-    pub fn push_named<P: Piece + PartialEq>(&mut self, id: impl Into<String>, piece: P) {
-        self.push_named_at(id, piece, Depth::Glance);
-    }
-
-    /// Pushes `piece` visible from `depth` onward under stable scope `id`.
-    pub fn push_named_at<P: Piece + PartialEq>(
-        &mut self,
-        id: impl Into<String>,
-        piece: P,
-        depth: Depth,
-    ) {
-        self.push_at(
-            NamedPiece {
-                id: id.into(),
-                inner: Arc::new(piece),
-            },
-            depth,
-        );
-    }
-
-    /// Pushes `piece` visible from `depth` onward.
-    pub fn push_at<P: Piece + PartialEq>(&mut self, piece: P, depth: Depth) {
-        self.entries.push(Entry {
-            piece: Arc::new(piece),
-            depth,
-        });
-    }
-
-    /// Appends all entries from `other`, preserving their depths.
-    pub fn extend(&mut self, other: Doc) {
-        self.entries.extend(other.entries);
-    }
-
-    #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// Returns a view of this document filtered to pieces visible at `depth`.
+    /// [`Block::AtDepth`] nodes whose threshold satisfies [`Depth::shown_at`]
+    /// are unwrapped cleanly; deeper nodes are omitted.
     #[must_use]
     pub fn at_depth(&self, depth: Depth) -> Self {
         Self {
-            entries: self
-                .entries
-                .iter()
-                .filter(|e| e.depth.shown_at(depth))
-                .cloned()
-                .collect(),
-        }
-    }
-
-    /// Splits this document around index `idx` into `(above, under)`.
-    #[must_use]
-    pub fn split_around(&self, idx: usize) -> (Doc, Doc) {
-        let above = Doc {
-            entries: self.entries[..idx.min(self.entries.len())].to_vec(),
-        };
-        let under = Doc {
-            entries: if idx + 1 < self.entries.len() {
-                self.entries[idx + 1..].to_vec()
-            } else {
-                Vec::new()
-            },
-        };
-        (above, under)
-    }
-
-    /// Finds the piece that implements [`LaysRegion`], if any, together with its index.
-    #[must_use]
-    pub fn region_layer(&self) -> Option<(usize, &dyn LaysRegion)> {
-        self.entries
-            .iter()
-            .enumerate()
-            .find_map(|(i, e)| e.piece.lays_region().map(|layer| (i, layer)))
-    }
-
-    /// Counts how many pieces in this document implement [`LaysRegion`].
-    /// More than one in a single region is an application fault caught by the Region guard.
-    #[must_use]
-    pub fn region_layer_count(&self) -> usize {
-        self.entries
-            .iter()
-            .filter(|e| e.piece.lays_region().is_some())
-            .count()
-    }
-
-    /// Draws this document in cells with standard Surco inter-piece rhythm.
-    #[must_use]
-    pub fn cells(&self, to: &Cells) -> Vec<Line> {
-        self.cells_with_rhythm(to, false)
-    }
-
-    /// Draws this document in cells; when `close` is true, omits blank separator rows.
-    #[must_use]
-    pub fn cells_with_rhythm(&self, to: &Cells, close: bool) -> Vec<Line> {
-        let mut lines: Vec<Line> = Vec::new();
-        let mut headed = false;
-        for entry in &self.entries {
-            let mut drawn = entry.piece.cells(to);
-            if to.width.cuts() && !entry.piece.cuts_without_wrapping() {
-                drawn = drawn
-                    .into_iter()
-                    .flat_map(|line| to.rows_within(&line))
-                    .collect();
-            } else {
-                drawn = drawn.into_iter().map(|line| to.normalize(line)).collect();
-            }
-            if headed && drawn.first().is_some_and(|line| line.text().is_empty()) {
-                drawn.remove(0);
-            }
-            let Some(first) = drawn.first() else {
-                continue;
-            };
-            let stands = entry.piece.stands();
-            let hangs = close || headed || matches!(stands, Stands::Under);
-            let spaced =
-                first.text().is_empty() || lines.last().is_none_or(|line| line.text().is_empty());
-            if !hangs && !spaced {
-                lines.push(Line::new());
-            }
-            lines.extend(drawn);
-            headed = matches!(stands, Stands::Heads);
-        }
-        let opens = lines
-            .iter()
-            .position(|line| !line.text().is_empty())
-            .unwrap_or(lines.len());
-        lines.drain(..opens);
-        lines
-    }
-
-    /// Draws this document as GitHub-Flavored Markdown.
-    #[must_use]
-    pub fn markup(&self, to: &Markup) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        for (idx, entry) in self.entries.iter().enumerate() {
-            let ctx = if idx == 0 { *to } else { to.following() };
-            let rendered = entry.piece.markup(&ctx);
-            let trimmed = rendered.trim();
-            if !trimmed.is_empty() {
-                parts.push(trimmed.to_string());
-            }
-        }
-        if parts.is_empty() {
-            String::new()
-        } else {
-            parts.join("\n\n")
-        }
-    }
-
-    /// Draws each piece separately as Markdown (used by `surco-markdown::chat` packing).
-    #[must_use]
-    pub fn markup_pieces(&self, to: &Markup) -> Vec<String> {
-        self.entries
-            .iter()
-            .enumerate()
-            .map(|(idx, e)| {
-                let ctx = if idx == 0 { *to } else { to.following() };
-                e.piece.markup(&ctx)
-            })
-            .filter(|s| !s.trim().is_empty())
-            .collect()
-    }
-
-    /// Draws this document as a unitless [`Element`] box tree.
-    #[must_use]
-    pub fn boxes(&self, to: &Boxes) -> Element {
-        let mut children = Vec::with_capacity(self.entries.len());
-        for (idx, entry) in self.entries.iter().enumerate() {
-            if entry.piece.as_any().is::<MemoPiece>() || entry.piece.as_any().is::<NamedPiece>() {
-                children.push(entry.piece.boxes(to));
-            } else {
-                let seg = format!("p{idx}");
-                let child_ctx = to.within(&seg);
-                children.push(entry.piece.boxes(&child_ctx));
-            }
-        }
-        if children.len() == 1 {
-            children.remove(0)
-        } else {
-            Element::column(Space::Md, children)
+            title: self.title.clone(),
+            subtitle: self.subtitle.clone(),
+            metadata: self.metadata.clone(),
+            blocks: filter_blocks(&self.blocks, depth),
         }
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use surco_tokens::TypeRole;
+fn filter_blocks(blocks: &[Block], depth: Depth) -> Vec<Block> {
+    let mut out = Vec::with_capacity(blocks.len());
+    for block in blocks {
+        if let Some(filtered) = filter_block(block, depth) {
+            out.push(filtered);
+        }
+    }
+    out
+}
 
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct DummyA(String);
-    impl Piece for DummyA {
-        fn cells(&self, to: &Cells) -> Vec<Line> {
-            vec![to.span(&self.0, surco_tokens::Tone::Plain)]
+fn filter_block(block: &Block, asked: Depth) -> Option<Block> {
+    match block {
+        Block::AtDepth { depth, child } => {
+            if depth.shown_at(asked) {
+                filter_block(child, asked)
+            } else {
+                None
+            }
         }
-        fn markup(&self, _: &Markup) -> String {
-            self.0.clone()
-        }
-        fn boxes(&self, _: &Boxes) -> Element {
-            Element::text(TypeRole::Body, &self.0)
+        Block::Section {
+            level,
+            title,
+            subtitle,
+            children,
+        } => Some(Block::Section {
+            level: *level,
+            title: title.clone(),
+            subtitle: subtitle.clone(),
+            children: filter_blocks(children, asked),
+        }),
+        Block::List { ordered, items } => Some(Block::List {
+            ordered: *ordered,
+            items: items
+                .iter()
+                .map(|item| ListItem {
+                    marker: item.marker,
+                    checked: item.checked,
+                    tone: item.tone,
+                    content: item.content.clone(),
+                    children: filter_blocks(&item.children, asked),
+                })
+                .collect(),
+        }),
+        Block::Callout {
+            tone,
+            icon,
+            title,
+            body,
+        } => Some(Block::Callout {
+            tone: *tone,
+            icon: *icon,
+            title: title.clone(),
+            body: filter_blocks(body, asked),
+        }),
+        Block::Disclosure {
+            summary,
+            open,
+            body,
+        } => Some(Block::Disclosure {
+            summary: summary.clone(),
+            open: *open,
+            body: filter_blocks(body, asked),
+        }),
+        other => Some(other.clone()),
+    }
+}
+
+/// One entry inside [`Block::List`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListItem {
+    pub marker: Option<IconKind>,
+    pub checked: Option<bool>,
+    pub tone: Tone,
+    pub content: RichText,
+    pub children: Vec<Block>,
+}
+
+impl ListItem {
+    /// Creates a plain list item with default tone and no nested blocks.
+    #[must_use]
+    pub fn new(content: impl Into<RichText>) -> Self {
+        Self {
+            marker: None,
+            checked: None,
+            tone: Tone::Default,
+            content: content.into(),
+            children: Vec::new(),
         }
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    struct DummyB(String);
-    impl Piece for DummyB {
-        fn cells(&self, to: &Cells) -> Vec<Line> {
-            vec![to.span(&self.0, surco_tokens::Tone::Strong)]
-        }
-        fn markup(&self, _: &Markup) -> String {
-            self.0.clone()
-        }
-        fn boxes(&self, _: &Boxes) -> Element {
-            Element::text(TypeRole::Body, &self.0)
-        }
-        fn stands(&self) -> Stands {
-            Stands::Under
+    #[must_use]
+    pub const fn marker(mut self, marker: IconKind) -> Self {
+        self.marker = Some(marker);
+        self
+    }
+
+    #[must_use]
+    pub const fn checked(mut self, checked: bool) -> Self {
+        self.checked = Some(checked);
+        self
+    }
+
+    #[must_use]
+    pub const fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    #[must_use]
+    pub fn child(mut self, block: Block) -> Self {
+        self.children.push(block);
+        self
+    }
+}
+
+/// One key/value fact row inside [`Document::metadata`] or [`Block::KeyValue`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct KeyValueRow {
+    pub key: String,
+    pub value: RichText,
+    pub tone: Tone,
+    pub hint: Option<String>,
+}
+
+impl KeyValueRow {
+    #[must_use]
+    pub fn new(key: impl Into<String>, value: impl Into<RichText>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+            tone: Tone::Default,
+            hint: None,
         }
     }
 
-    #[test]
-    fn doc_equality_compares_values_across_types_and_depths() {
-        let d1 = Doc::new()
-            .with(DummyA("hi".into()))
-            .with(DummyB("sub".into()));
-        let d2 = Doc::new()
-            .with(DummyA("hi".into()))
-            .with(DummyB("sub".into()));
-        let d3 = Doc::new()
-            .with(DummyB("hi".into()))
-            .with(DummyB("sub".into()));
-        let d4 = Doc::new()
-            .with_at(DummyA("hi".into()), Depth::Dig)
-            .with(DummyB("sub".into()));
-        assert_eq!(d1, d2);
-        assert_ne!(d1, d3);
-        assert_ne!(d1, d4);
+    #[must_use]
+    pub const fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
     }
 
-    #[test]
-    fn doc_rhythm_hangs_under_and_spaces_apart() {
-        let doc = Doc::new()
-            .with(DummyA("first".into()))
-            .with(DummyB("hangs".into()))
-            .with(DummyA("third".into()));
-        let lines = doc.cells(&Cells::plain());
-        let texts: Vec<String> = lines.iter().map(Line::text).collect();
-        assert_eq!(texts, vec!["first", "hangs", "", "third"]);
+    #[must_use]
+    pub fn hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+}
+
+/// Column specification inside [`Block::Table`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TableColumn {
+    pub title: String,
+    pub align: ColumnAlign,
+    pub width: ColumnWidth,
+}
+
+impl TableColumn {
+    #[must_use]
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            align: ColumnAlign::Left,
+            width: ColumnWidth::Auto,
+        }
     }
 
-    #[test]
-    fn depth_parsing_and_filtering() {
-        assert_eq!("glance".parse::<Depth>(), Ok(Depth::Glance));
-        assert_eq!("FULL".parse::<Depth>(), Ok(Depth::Full));
-        assert_eq!("dig".parse::<Depth>(), Ok(Depth::Dig));
-        assert!("bad".parse::<Depth>().is_err());
-
-        let doc = Doc::new()
-            .with_at(DummyA("g".into()), Depth::Glance)
-            .with_at(DummyA("f".into()), Depth::Full)
-            .with_at(DummyA("d".into()), Depth::Dig);
-        assert_eq!(doc.at_depth(Depth::Glance).len(), 1);
-        assert_eq!(doc.at_depth(Depth::Full).len(), 2);
-        assert_eq!(doc.at_depth(Depth::Dig).len(), 3);
+    #[must_use]
+    pub const fn align(mut self, align: ColumnAlign) -> Self {
+        self.align = align;
+        self
     }
 
-    #[test]
-    fn with_named_produces_stable_part_ids_independent_of_sibling_order() {
-        use crate::components::{Section, Select, Toggle};
+    #[must_use]
+    pub const fn width(mut self, width: ColumnWidth) -> Self {
+        self.width = width;
+        self
+    }
+}
 
-        let ctx = Boxes::default();
-        let before = Doc::new()
-            .with_named("target", Select::new("Target", [("a", "A"), ("b", "B")]))
-            .with_named("dry-run", Toggle::new("Dry run", false));
-        let after = Doc::new()
-            .with(DummyA("inserted header".into()))
-            .with(DummyB("inserted subtitle".into()))
-            .with_named("dry-run", Toggle::new("Dry run", false))
-            .with_named("target", Select::new("Target", [("a", "A"), ("b", "B")]));
+/// One row inside [`Block::Table`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TableRow {
+    pub cells: Vec<RichText>,
+    pub tone: Option<Tone>,
+}
 
-        let before_outline = before.boxes(&ctx).outline();
-        let after_outline = after.boxes(&ctx).outline();
-        assert!(
-            before_outline.contains(r#"part="target/select""#),
-            "{before_outline}"
-        );
-        assert!(
-            after_outline.contains(r#"part="target/select""#),
-            "{after_outline}"
-        );
-        assert!(
-            before_outline.contains(r#"part="dry-run/toggle""#),
-            "{before_outline}"
-        );
-        assert!(
-            after_outline.contains(r#"part="dry-run/toggle""#),
-            "{after_outline}"
-        );
+impl TableRow {
+    #[must_use]
+    pub fn new(cells: Vec<RichText>) -> Self {
+        Self { cells, tone: None }
+    }
 
-        // cells(), markup(), and stands() delegate identically to unnamed pieces.
-        let unnamed = Doc::new()
-            .with(DummyA("first".into()))
-            .with(DummyB("hangs".into()));
-        let named = Doc::new()
-            .with_named("a", DummyA("first".into()))
-            .with_named("b", DummyB("hangs".into()));
-        assert_eq!(unnamed.cells(&Cells::plain()), named.cells(&Cells::plain()));
-        assert_eq!(
-            unnamed.markup(&Markup::forge()),
-            named.markup(&Markup::forge())
-        );
+    #[must_use]
+    pub const fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+}
 
-        // Section::with_named scopes child pieces stably under `body/<id>`.
-        let sec = Section::new(Line::new().plain("Settings"))
-            .with_named("mode", Toggle::new("Strict", true).part("sw"));
-        let sec_outline = sec.boxes(&ctx).outline();
-        assert!(
-            sec_outline.contains(r#"part="body/mode/sw""#),
-            "{sec_outline}"
-        );
+/// One line inside [`Block::CodeBlock`], supporting single-gutter line numbers,
+/// unified diff dual gutters (`base`/`head`), highlight marks, and inline notes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CodeLine {
+    pub line: RichText,
+    pub number: Option<u32>,
+    pub base: Option<u32>,
+    pub head: Option<u32>,
+    pub role: CodeLineRole,
+    pub marked: bool,
+    pub note: Option<RichText>,
+}
+
+impl CodeLine {
+    #[must_use]
+    pub fn new(line: impl Into<RichText>) -> Self {
+        Self {
+            line: line.into(),
+            number: None,
+            base: None,
+            head: None,
+            role: CodeLineRole::Context,
+            marked: false,
+            note: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn number(mut self, number: u32) -> Self {
+        self.number = Some(number);
+        self
+    }
+
+    #[must_use]
+    pub const fn diff_numbers(mut self, base: Option<u32>, head: Option<u32>) -> Self {
+        self.base = base;
+        self.head = head;
+        self
+    }
+
+    #[must_use]
+    pub const fn role(mut self, role: CodeLineRole) -> Self {
+        self.role = role;
+        self
+    }
+
+    #[must_use]
+    pub const fn marked(mut self) -> Self {
+        self.marked = true;
+        self
+    }
+
+    #[must_use]
+    pub fn note(mut self, note: impl Into<RichText>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+}
+
+/// One compact status badge inside [`Block::BadgeRow`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Badge {
+    pub variant: BadgeVariant,
+    pub tone: Tone,
+    pub icon: Option<IconKind>,
+    pub label: String,
+}
+
+impl Badge {
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            variant: BadgeVariant::Soft,
+            tone: Tone::Default,
+            icon: None,
+            label: label.into(),
+        }
+    }
+
+    #[must_use]
+    pub const fn variant(mut self, variant: BadgeVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    #[must_use]
+    pub const fn tone(mut self, tone: Tone) -> Self {
+        self.tone = tone;
+        self
+    }
+
+    #[must_use]
+    pub const fn icon(mut self, icon: IconKind) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+}
+
+/// One proportional slice inside [`ProgressKind::Segmented`].
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BarSegment {
+    pub label: String,
+    pub count: u64,
+    pub tone: Tone,
+}
+
+impl BarSegment {
+    /// Creates one labeled proportional segment.
+    #[must_use]
+    pub fn new(label: impl Into<String>, count: u64, tone: Tone) -> Self {
+        Self {
+            label: label.into(),
+            count,
+            tone,
+        }
+    }
+}
+
+/// Progress bar specification inside [`Block::Progress`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ProgressKind {
+    /// Single determinate (`Some(0.0..=1.0)`) or indeterminate (`None`) progress bar.
+    Bar {
+        value: Option<f32>,
+        label: String,
+        tone: Tone,
+    },
+    /// Multi-segment proportional breakdown bar with optional legend.
+    Segmented {
+        label: String,
+        denominator: u64,
+        segments: Vec<BarSegment>,
+        show_legend: bool,
+    },
+}
+
+/// Closed 15-variant portable document block IR.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Block {
+    /// No-op conditional placeholder.
+    Empty,
+    /// Structured heading section containing nested blocks.
+    Section {
+        level: Option<HeadingLevel>,
+        title: RichText,
+        subtitle: Option<RichText>,
+        children: Vec<Block>,
+    },
+    /// Rich text paragraph with typography role and wrapping mode.
+    Paragraph {
+        role: TypeRole,
+        wrap: WrapMode,
+        content: RichText,
+    },
+    /// Ordered, unordered, or task-check list with optional nested blocks.
+    List { ordered: bool, items: Vec<ListItem> },
+    /// Structured key/value fact rows.
+    KeyValue { rows: Vec<KeyValueRow> },
+    /// Structured multi-column data table.
+    Table {
+        caption: Option<String>,
+        columns: Vec<TableColumn>,
+        rows: Vec<TableRow>,
+        empty: Option<String>,
+    },
+    /// Source code or unified diff listing with optional gutters and inline notes.
+    CodeBlock {
+        title: Option<String>,
+        caption: Option<String>,
+        language: Option<String>,
+        lines: Vec<CodeLine>,
+    },
+    /// Toned callout / alert box with optional icon, title, and nested body blocks.
+    Callout {
+        tone: Tone,
+        icon: Option<IconKind>,
+        title: Option<RichText>,
+        body: Vec<Block>,
+    },
+    /// Horizontal row of semantic status badges.
+    BadgeRow { badges: Vec<Badge> },
+    /// Determinate, indeterminate, or segmented progress bar.
+    Progress { kind: ProgressKind },
+    /// Horizontal rule with optional label.
+    Divider { label: Option<String> },
+    /// Collapsible disclosure (`<details>` in HTML/GFM, expanded inline in chat/terminal when open).
+    Disclosure {
+        summary: RichText,
+        open: bool,
+        body: Vec<Block>,
+    },
+    /// Static data visualization chart.
+    Chart(Box<ChartSpec>),
+    /// Static directed graph / flowchart.
+    Graph(Box<GraphSpec>),
+    /// Depth-gated wrapper filtered by [`Document::at_depth`].
+    AtDepth { depth: Depth, child: Box<Block> },
+}
+
+impl Block {
+    /// Creates a body paragraph block with standard wrapping.
+    #[must_use]
+    pub fn paragraph(content: impl Into<RichText>) -> Self {
+        Self::Paragraph {
+            role: TypeRole::Body,
+            wrap: WrapMode::Wrap,
+            content: content.into(),
+        }
+    }
+
+    /// Creates a section block with explicit heading level.
+    #[must_use]
+    pub fn section(level: HeadingLevel, title: impl Into<RichText>, children: Vec<Self>) -> Self {
+        Self::Section {
+            level: Some(level),
+            title: title.into(),
+            subtitle: None,
+            children,
+        }
+    }
+
+    /// Creates a depth-gated block.
+    #[must_use]
+    pub fn at_depth(depth: Depth, child: Self) -> Self {
+        Self::AtDepth {
+            depth,
+            child: Box::new(child),
+        }
     }
 }

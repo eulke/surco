@@ -1,108 +1,62 @@
-//! Static HTML catalog site exporter (`surco export <dir>`).
+//! Zero-WASM static HTML5 + inline SVG site exporter (`surco export <dir>`).
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use surco_catalog::{Family, StoryKind, catalog};
-use surco_core::components::{Code, Heading, Prose};
-use surco_core::{Doc, Glyphs, Input, Motion, Posture, View};
-use surco_web::csp::static_page_csp_meta;
-use surco_web::{Page, adaptive_stylesheet, esc};
+use surco_catalog::{Section, Specimen, catalog};
+use surco_core::doc::{Block, Document};
+use surco_core::text::RichText;
+use surco_html::{Page, document_css, escape_html, static_page_csp_meta};
+use surco_tokens::export::{export_default_dtcg_json, export_default_ts_tokens};
 
 /// Summary returned by [`export_static`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportSummary {
     pub out_dir: PathBuf,
     pub pages_written: usize,
 }
 
-/// Exports the entire Surco catalog as self-contained static HTML pages under
-/// `out_dir`, plus `index.html`, `style.css`, and (when present) the browser
-/// bundle under `app/` stamped with `data-routing="hash"`.
+/// Exports the entire Surco design system and document specimen catalog as a
+/// self-contained, relative-path static HTML5 + inline SVG site under `out_dir`.
 pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
-    let discovered = find_web_bundle_dir();
-    export_static_with_bundle(out_dir, discovered.as_deref())
-}
-
-/// Exports the Surco catalog to `out_dir`, optionally embedding the browser
-/// bundle from `bundle_dir` under `app/` with hash routing enabled.
-pub fn export_static_with_bundle(
-    out_dir: &Path,
-    bundle_dir: Option<&Path>,
-) -> io::Result<ExportSummary> {
     fs::create_dir_all(out_dir)?;
-    fs::write(out_dir.join("style.css"), adaptive_stylesheet())?;
 
-    let stories = catalog();
-    let mut by_family: BTreeMap<Family, Vec<(&str, &str, String)>> = BTreeMap::new();
+    // `document_css()` already bundles the complete default CSS custom-property tokens.
+    let css = document_css();
+    fs::write(out_dir.join("surco.css"), css.as_bytes())?;
+    fs::write(
+        out_dir.join("surco.tokens.json"),
+        export_default_dtcg_json().as_bytes(),
+    )?;
+    fs::write(
+        out_dir.join("surco.ts"),
+        export_default_ts_tokens().as_bytes(),
+    )?;
+
+    let specimens = catalog();
+    let mut by_section: BTreeMap<Section, Vec<(Specimen, String)>> = BTreeMap::new();
     let mut pages_written = 0usize;
 
-    for story in &stories {
-        let rel = format!("stories/{}.html", story.id);
+    for specimen in specimens {
+        let rel = format!("{}.html", specimen.id.replace('/', "-"));
         let dest = out_dir.join(&rel);
-        if let Some(parent) = dest.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let html = match story.kind {
-            StoryKind::Document(build) => {
-                let doc = build().with(Heading::new("Source")).with(Code::whole(
-                    story.id,
-                    None,
-                    story.source,
-                ));
-                Page::new(story.title).draw(&doc)
-            }
-            StoryKind::Region { build, .. } => {
-                let doc = build().with(Heading::new("Source")).with(Code::whole(
-                    story.id,
-                    None,
-                    story.source,
-                ));
-                Page::new(story.title).draw(&doc)
-            }
-            StoryKind::Prompt { build, .. } => {
-                let doc = build().doc().with(Heading::new("Source")).with(Code::whole(
-                    story.id,
-                    None,
-                    story.source,
-                ));
-                Page::new(story.title).draw(&doc)
-            }
-            StoryKind::Application { build, .. } => {
-                let (mut app, _) = build();
-                let _ = app.update(Input::Posture(Posture::Web));
-                let screen = app.view(&View {
-                    glyphs: Glyphs::Unicode,
-                    motion: Motion::Still,
-                    posture: Posture::Web,
-                    beside: true,
-                });
-                Page::new(story.title).draw_screen(&screen)
-            }
-        };
-
-        fs::write(&dest, html)?;
+        let doc = (specimen.build)();
+        let html = Page::new(&doc)
+            .title(specimen.title)
+            .with_external_stylesheet("./surco.css")
+            .render();
+        fs::write(&dest, html.as_bytes())?;
         pages_written += 1;
-        by_family
-            .entry(story.family)
+        by_section
+            .entry(specimen.section)
             .or_default()
-            .push((story.id, story.title, rel));
+            .push((specimen, rel));
     }
 
-    let mut has_web_app = false;
-    if let Some(bundle_dir) = bundle_dir
-        && bundle_dir.join("index.html").is_file()
-        && bundle_dir.join("pkg").is_dir()
-    {
-        copy_web_bundle(bundle_dir, out_dir)?;
-        has_web_app = true;
-    }
-
-    let index_html = render_index(&by_family, pages_written, has_web_app);
-    fs::write(out_dir.join("index.html"), index_html)?;
+    let index_html = render_index(&by_section, pages_written);
+    fs::write(out_dir.join("index.html"), index_html.as_bytes())?;
     pages_written += 1;
 
     Ok(ExportSummary {
@@ -111,101 +65,42 @@ pub fn export_static_with_bundle(
     })
 }
 
-fn find_web_bundle_dir() -> Option<PathBuf> {
-    if let Ok(custom) = std::env::var("SURCO_WEB_BUNDLE_DIR") {
-        let p = PathBuf::from(custom);
-        if p.join("index.html").is_file() && p.join("pkg").is_dir() {
-            return Some(p);
-        }
-    }
-    let default = PathBuf::from("target/surco-web");
-    if default.join("index.html").is_file() && default.join("pkg").is_dir() {
-        return Some(default);
-    }
-    None
-}
-
-fn copy_web_bundle(src: &Path, dest: &Path) -> io::Result<()> {
-    let app_dir = dest.join("app");
-    copy_dir_recursive(src, &app_dir)?;
-    let index_path = app_dir.join("index.html");
-    if index_path.is_file() {
-        let html = fs::read_to_string(&index_path)?;
-        let stamped = stamp_hash_routing(&html);
-        fs::write(&index_path, stamped)?;
-    }
-    Ok(())
-}
-
-fn stamp_hash_routing(html: &str) -> String {
-    if html.contains(r#"data-routing="history""#) {
-        html.replace(r#"data-routing="history""#, r#"data-routing="hash""#)
-    } else if html.contains(r#"id="surco-root""#) && !html.contains("data-routing=") {
-        html.replace(
-            r#"id="surco-root""#,
-            r#"id="surco-root" data-routing="hash""#,
-        )
-    } else {
-        html.to_string()
-    }
-}
-
-fn copy_dir_recursive(src: &Path, dest: &Path) -> io::Result<()> {
-    fs::create_dir_all(dest)?;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let ty = entry.file_type()?;
-        let dst_path = dest.join(entry.file_name());
-        if ty.is_dir() {
-            copy_dir_recursive(&entry.path(), &dst_path)?;
-        } else if ty.is_file() {
-            fs::copy(entry.path(), dst_path)?;
-        }
-    }
-    Ok(())
-}
-
 fn render_index(
-    by_family: &BTreeMap<Family, Vec<(&str, &str, String)>>,
-    story_count: usize,
-    has_web_app: bool,
+    by_section: &BTreeMap<Section, Vec<(Specimen, String)>>,
+    specimen_count: usize,
 ) -> String {
     let mut sections = String::new();
-    for (family, entries) in by_family {
+    for (section, entries) in by_section {
         sections.push_str(&format!(
-            "<section class=\"s-panel\"><h2>{}</h2><ul>",
-            esc(family.label())
+            "<section class=\"s-section\"><h2>{}</h2><ul class=\"s-list\">",
+            escape_html(section.label())
         ));
-        for (id, title, rel) in entries {
+        for (specimen, rel) in entries {
             sections.push_str(&format!(
-                "<li><a href=\"{}\"><strong>{}</strong></a> <span class=\"s-tone-muted\">{}</span></li>",
-                esc(rel),
-                esc(title),
-                esc(id)
+                "<li><a href=\"{}\"><strong>{}</strong></a> — <span class=\"s-tone-muted\">{}</span></li>",
+                escape_html(rel),
+                escape_html(specimen.title),
+                escape_html(specimen.summary),
             ));
         }
         sections.push_str("</ul></section>");
     }
 
-    let app_banner = if has_web_app {
-        "<p><a class=\"s-btn s-primary\" href=\"app/index.html\">Open Interactive Browser Studio</a></p>"
-    } else {
-        ""
-    };
-    let css = adaptive_stylesheet();
     let csp = static_page_csp_meta(None);
     format!(
-        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n<title>Surco Catalog</title>\n<style>\n{css}\n</style>\n</head>\n<body>\n<main class=\"s-doc s-stack s-axis-v s-gap-lg\" style=\"max-width:60rem;margin:0 auto\">\n<header><h1 class=\"s-type-title1\">Surco Catalog</h1><p class=\"s-type-caption\">{story_count} stories across {} families</p>{app_banner}</header>\n{sections}\n</main>\n</body>\n</html>\n",
-        by_family.len()
+        "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\n<title>Surco Design System</title>\n<link rel=\"stylesheet\" href=\"./surco.css\">\n</head>\n<body>\n<main class=\"s-doc\">\n<header class=\"s-doc-header\"><h1>Surco Design System</h1><p class=\"s-doc-subtitle\">{specimen_count} specimens across {} sections</p><p><a href=\"./surco.tokens.json\">surco.tokens.json</a> &middot; <a href=\"./surco.ts\">surco.ts</a> &middot; <a href=\"./surco.css\">surco.css</a></p></header>\n{sections}\n</main>\n</body>\n</html>\n",
+        by_section.len()
     )
 }
 
-/// Builds a compact terminal summary document for `surco export`.
+/// Builds a compact portable summary document for `surco export`.
 #[must_use]
-pub fn export_summary_doc(summary: &ExportSummary) -> Doc {
-    Doc::new().with(Prose::new(format!(
-        "Exported {} static HTML files to {}",
-        summary.pages_written,
-        summary.out_dir.display()
-    )))
+pub fn export_summary_doc(summary: &ExportSummary) -> Document {
+    Document::new()
+        .title("Static Export Complete")
+        .with(Block::paragraph(RichText::plain(format!(
+            "Exported {} static HTML pages to {}",
+            summary.pages_written,
+            summary.out_dir.display()
+        ))))
 }

@@ -6,11 +6,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use clap::ValueEnum;
-use surco_tokens::v2::export::{
+use surco_tokens::export::{
     CssExportOptions, export_default_css_bundle, export_default_dtcg_json, export_default_ts_tokens,
 };
-use surco_tokens::v2::{
-    Theme, WcagViolation, assert_wcag_aa_floors, contrast, oklch_lightness_delta,
+use surco_tokens::{
+    Rgb, Theme, WcagViolation, assert_wcag_aa_floors, contrast, oklch_lightness_delta,
 };
 
 /// Output artifact selection for `surco tokens export --format`.
@@ -211,7 +211,7 @@ pub fn audit_themes(presets: &[(&'static str, Theme)]) -> Vec<PresetAuditRow> {
     rows
 }
 
-fn min_contrast(fg: surco_tokens::v2::Rgb, surfaces: &[surco_tokens::v2::Rgb]) -> f64 {
+fn min_contrast(fg: Rgb, surfaces: &[Rgb]) -> f64 {
     surfaces
         .iter()
         .map(|&bg| contrast(fg, bg))

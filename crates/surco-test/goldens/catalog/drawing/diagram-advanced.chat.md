@@ -1,7 +1,0 @@
-- Plan → (spec) Run
-- Run → (artifact) Check
-- Run → (logs) Check
-- Check → (retry) Run
-- Check → (report) Audit
-- Pipeline: Plan, Run, Check
-- Standby: Audit

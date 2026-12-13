@@ -23,7 +23,7 @@ Optional hooks:
 
 ## Implementing `LaysRegion`
 
-Pieces that scroll, window long lists, or fill remaining vertical space (such as `Feed`, `Rows`, `KeyList`, or `Horizon`) implement `LaysRegion::lay(&self, to: &Cells, within: &Within<'_>) -> Paned`:
+Pieces that scroll, window long lists, or fill remaining vertical space implement `LaysRegion::lay(&self, to: &Cells, within: &Within<'_>) -> Paned`:
 
 - `within.above` and `within.under` hold the sibling documents above and below the piece inside the same region.
 - `within.rows` is the strict height budget; `Paned.lines.len()` must never exceed `within.rows`.

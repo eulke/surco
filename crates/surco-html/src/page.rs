@@ -1,19 +1,19 @@
 //! Semantic HTML5 document & full-page renderer built directly on
-//! [`surco_core::v1::doc::Document`] and [`surco_tokens::v2::export`].
+//! [`surco_core::doc::Document`] and [`surco_tokens::export`].
 
 use core::fmt::Write;
 
-use surco_core::v1::doc::{
+use surco_core::doc::{
     Badge, BadgeVariant, Block, CodeLine, ColumnAlign, Document, KeyValueRow, ListItem,
     ProgressKind, TableColumn, TableRow,
 };
-use surco_core::v1::icon::IconKind;
-use surco_core::v1::link::{Link, Target};
-use surco_core::v1::text::{
+use surco_core::icon::IconKind;
+use surco_core::link::{Link, Target};
+use surco_core::text::{
     CodeLineRole, DiffMark, HeadingLevel, RichText, TextFill, TextRun, WrapMode,
 };
-use surco_tokens::v2::export::{CssExportOptions, export_default_css_bundle, theme_to_css_vars};
-use surco_tokens::v2::{Syntax, Theme, Tone, TypeRole};
+use surco_tokens::export::{CssExportOptions, export_default_css_bundle, theme_to_css_vars};
+use surco_tokens::{Syntax, Theme, Tone, TypeRole};
 
 use crate::csp::static_page_csp_meta;
 use crate::escape::{

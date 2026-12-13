@@ -9,15 +9,15 @@
 
 use core::fmt::Write;
 
-use surco_core::v1::doc::{
+use surco_core::doc::{
     Axis, BarMode, ChartHeight, ChartKind, ChartSpec, CurveStyle, SeriesTone, format_chart_number,
     nice_ticks, sanitize_value,
 };
-use surco_core::v1::graph::{
+use surco_core::graph::{
     DefaultProportionalMetrics, EdgeKind, EdgeRole, EdgeRouting, GraphDirection, GraphLane,
     GraphShape, GraphSpec, LayoutRect, PlacedEdge, PlacedNode, layout_graph,
 };
-use surco_tokens::v2::Tone;
+use surco_tokens::Tone;
 
 use crate::escape::{write_escaped_html, write_svg_num};
 use crate::icon::write_icon_group;

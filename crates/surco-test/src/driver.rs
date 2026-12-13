@@ -1,168 +1,249 @@
-//! Headless terminal and prompt test drivers built over [`surco_core::Turns`],
-//! [`surco_tui::FrameDiffer`], and `vt100`.
+//! Cross-platform pseudo-terminal test driver built over `portable-pty` and
+//! `vt100` for end-to-end CLI and terminal application testing.
 
+use std::io::{self, Read, Write};
 use std::num::NonZeroU16;
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use surco_core::components::screen::BESIDE_FROM;
-use surco_core::{
-    App, Ask, Cells, Closing, Glyphs, Input, Leaving, Letters, Mailbox, Motion, Performs, Posture,
-    ScreenLaid, Stroke, Tick, Timestamp, Turns, View, Width,
+use portable_pty::{
+    Child, CommandBuilder, ExitStatus, MasterPty, NativePtySystem, PtySize, PtySystem,
 };
-use surco_tokens::Theme;
-use surco_tty::Paint;
-use surco_tui::FrameDiffer;
 
-/// Headless full-screen terminal driver executing the exact same turn loop and
-/// Ratatui buffer diff as [`surco_tui::run`], capturing virtual terminal output
-/// via `vt100` and recording per-frame latencies.
-pub struct TerminalDriver<A: App, P: Performs<A>> {
-    turns: Turns<A, P>,
-    differ: FrameDiffer,
-    parser: vt100::Parser,
+const DSR_QUERY: &[u8] = &[0x1b, b'[', b'6', b'n'];
+const DSR_REPLY: &[u8] = &[0x1b, b'[', b'1', b';', b'1', b'R'];
+
+/// Live pseudo-terminal harness that spawns a child binary at an exact
+/// unclamped `(cols, rows)` size, feeds terminal output through `vt100`,
+/// answers Windows ConPTY DSR cursor queries automatically, and collects both
+/// raw PTY output and rendered screen rows.
+pub struct PtyDriver {
+    master: Option<Box<dyn MasterPty + Send>>,
+    writer: Option<Box<dyn Write + Send>>,
+    child: Box<dyn Child + Send + Sync>,
+    rx: mpsc::Receiver<Vec<u8>>,
+    reader_thread: Option<JoinHandle<()>>,
+    vt: vt100::Parser,
     cols: u16,
     rows: u16,
-    glyphs: Glyphs,
-    motion: Motion,
-    last_laid: Option<ScreenLaid>,
-    asks: Vec<Ask>,
-    frame_times: Vec<Duration>,
-    last_bytes: Vec<u8>,
+    captured: Vec<u8>,
+    dsr_cursor: usize,
 }
 
-impl<A: App, P: Performs<A>> TerminalDriver<A, P> {
-    /// Starts a headless terminal session at `(cols, rows)`, delivering
-    /// `Input::Posture(Posture::Terminal)` and the initial `Input::Pulse` and
-    /// drawing the first frame before any user input.
-    #[must_use]
-    pub fn start(app: A, performer: P, cols: u16, rows: u16, glyphs: Glyphs, paint: Paint) -> Self {
-        let theme = Theme::for_ground(paint.ground());
-        let mut turns = Turns::new(app, performer, Mailbox::default());
-        let asks = turns.start(
-            Posture::Terminal,
-            Tick {
-                elapsed: Duration::ZERO,
-                now: Timestamp::from_millis(0),
-            },
-        );
-        let safe_cols = NonZeroU16::new(cols.max(1)).unwrap_or(NonZeroU16::MIN);
-        let safe_rows = NonZeroU16::new(rows.max(1)).unwrap_or(NonZeroU16::MIN);
-        let mut driver = Self {
-            turns,
-            differ: FrameDiffer::new(paint, theme),
-            parser: vt100::Parser::new(safe_rows, safe_cols, 0),
-            cols: cols.max(1),
-            rows: rows.max(1),
-            glyphs,
-            motion: Motion::Still,
-            last_laid: None,
-            asks,
-            frame_times: Vec::new(),
-            last_bytes: Vec::new(),
-        };
-        driver.draw();
-        driver
+impl PtyDriver {
+    /// Spawns `cmd` inside a fresh pseudo-terminal of size `(cols, rows)`.
+    pub fn spawn(cmd: CommandBuilder, cols: u16, rows: u16) -> io::Result<Self> {
+        let safe_cols = cols.max(1);
+        let safe_rows = rows.max(1);
+        let pty_system = NativePtySystem::default();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: safe_rows,
+                cols: safe_cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(io::Error::other)?;
+
+        let child = pair.slave.spawn_command(cmd).map_err(io::Error::other)?;
+        drop(pair.slave);
+
+        let mut reader = pair.master.try_clone_reader().map_err(io::Error::other)?;
+        let writer = pair.master.take_writer().map_err(io::Error::other)?;
+
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let reader_thread = thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        let nz_rows = NonZeroU16::new(safe_rows).unwrap_or(NonZeroU16::MIN);
+        let nz_cols = NonZeroU16::new(safe_cols).unwrap_or(NonZeroU16::MIN);
+        Ok(Self {
+            master: Some(pair.master),
+            writer: Some(writer),
+            child,
+            rx,
+            reader_thread: Some(reader_thread),
+            vt: vt100::Parser::new(nz_rows, nz_cols, 0),
+            cols: safe_cols,
+            rows: safe_rows,
+            captured: Vec::new(),
+            dsr_cursor: 0,
+        })
     }
 
-    /// Sends one [`Stroke`] key event and draws a frame if handled.
-    pub fn key(&mut self, stroke: Stroke) {
-        self.send(Input::Key(stroke));
-    }
-
-    /// Sends any [`Input`] and draws if handled, recording key-to-frame latency.
-    pub fn send(&mut self, input: Input<A::News>) {
-        let t0 = Instant::now();
-        let out = self.turns.turn(input);
-        self.asks.extend(out.asks);
-        let mail = self.turns.drain_news();
-        self.asks.extend(mail);
-        if out.handled && self.turns.leaving().is_none() {
-            self.draw();
+    /// Sends raw bytes to the child's pseudo-terminal input.
+    pub fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if let Some(w) = &mut self.writer {
+            w.write_all(bytes)?;
+            w.flush()?;
         }
-        self.frame_times.push(t0.elapsed());
+        Ok(())
     }
 
-    /// Resizes the virtual terminal and redraws cleanly.
-    pub fn resize(&mut self, cols: u16, rows: u16) {
+    /// Resizes the pseudo-terminal and virtual `vt100` screen.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
         self.cols = cols.max(1);
         self.rows = rows.max(1);
-        let safe_cols = NonZeroU16::new(self.cols).unwrap_or(NonZeroU16::MIN);
-        let safe_rows = NonZeroU16::new(self.rows).unwrap_or(NonZeroU16::MIN);
-        self.parser.screen_mut().set_size(safe_rows, safe_cols);
-        self.differ.reset();
-        self.draw();
+        if let Some(master) = &self.master {
+            master
+                .resize(PtySize {
+                    rows: self.rows,
+                    cols: self.cols,
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(io::Error::other)?;
+        }
+        let nz_rows = NonZeroU16::new(self.rows).unwrap_or(NonZeroU16::MIN);
+        let nz_cols = NonZeroU16::new(self.cols).unwrap_or(NonZeroU16::MIN);
+        self.vt.screen_mut().set_size(nz_rows, nz_cols);
+        Ok(())
     }
 
-    /// Delivers an external [`Closing`] event.
-    pub fn close(&mut self, reason: Closing) {
-        let asks = self.turns.close(reason);
-        self.asks.extend(asks);
+    /// Waits up to `timeout` until `needle` appears in either the rendered
+    /// virtual screen or raw PTY output.
+    pub fn wait_for(&mut self, needle: &str, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.pump_nonblocking();
+            if self.screen_text().contains(needle) || self.captured_text().contains(needle) {
+                return true;
+            }
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let slice = rem.min(Duration::from_millis(50));
+            if let Ok(chunk) = self.rx.recv_timeout(slice) {
+                self.ingest(&chunk);
+            }
+        }
     }
 
-    /// Current visible screen text as rendered by the `vt100` terminal emulator.
+    /// Waits up to `timeout` for the child process to exit, draining any
+    /// remaining buffered output before returning its [`ExitStatus`].
+    pub fn wait_exit(&mut self, timeout: Duration) -> io::Result<ExitStatus> {
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            self.pump_nonblocking();
+            if let Some(status) = self.child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = self.child.kill();
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!(
+                        "timed out waiting for PTY child exit; captured: {:?}",
+                        self.captured_text()
+                    ),
+                ));
+            }
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let slice = rem.min(Duration::from_millis(25));
+            if let Ok(chunk) = self.rx.recv_timeout(slice) {
+                self.ingest(&chunk);
+            }
+        };
+
+        // Drain any remaining bytes flushed right as the child exited.
+        let drain_deadline = Instant::now() + Duration::from_millis(250);
+        while let Some(rem) = drain_deadline.checked_duration_since(Instant::now()) {
+            match self.rx.recv_timeout(rem.min(Duration::from_millis(25))) {
+                Ok(chunk) => self.ingest(&chunk),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if self.rx.try_recv().is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+        self.close_handles();
+        Ok(status)
+    }
+
+    /// Returns the current visible text rendered on the virtual `vt100` screen.
     #[must_use]
     pub fn screen_text(&self) -> String {
-        self.parser.screen().contents()
+        self.vt.screen().contents()
     }
 
-    /// Raw ANSI bytes emitted by the most recent frame diff.
+    /// Returns every visible row on the virtual `vt100` screen.
     #[must_use]
-    pub fn last_bytes(&self) -> &[u8] {
-        &self.last_bytes
+    pub fn rows(&self) -> Vec<String> {
+        self.vt.screen().rows(0, self.cols).collect()
     }
 
-    /// All host [`Ask`]s accumulated during the session.
+    /// Returns all raw bytes read from the PTY master so far.
     #[must_use]
-    pub fn asks(&self) -> &[Ask] {
-        &self.asks
+    pub fn captured_bytes(&self) -> &[u8] {
+        &self.captured
     }
 
-    /// Recorded per-event key-to-frame durations.
+    /// Returns all raw PTY output decoded lossily as UTF-8.
     #[must_use]
-    pub fn frame_times(&self) -> &[Duration] {
-        &self.frame_times
+    pub fn captured_text(&self) -> String {
+        String::from_utf8_lossy(&self.captured).into_owned()
     }
 
-    /// Returns `Some(Leaving)` if the application asked to exit.
-    #[must_use]
-    pub const fn leaving(&self) -> Option<Leaving> {
-        self.turns.leaving()
-    }
-
-    /// Returns a reference to the inner application state.
-    #[must_use]
-    pub fn app(&self) -> &A {
-        self.turns.app()
-    }
-
-    fn draw(&mut self) {
-        let view = View {
-            glyphs: self.glyphs,
-            motion: self.motion,
-            posture: Posture::Terminal,
-            beside: usize::from(self.cols) >= BESIDE_FROM,
-        };
-        let screen = self.turns.view(&view);
-        let cells = Cells {
-            glyphs: self.glyphs,
-            width: Width::of(Some(usize::from(self.cols)), None),
-            motion: self.motion,
-            letters: match self.glyphs {
-                Glyphs::Ascii => Letters::Ascii,
-                Glyphs::Unicode => Letters::AsWritten,
-            },
-        };
-        let sc = screen.cells(&cells, usize::from(self.rows));
-        let cursor = sc.caret.map(|(r, c)| (c as u16, r as u16));
-        let bytes = self.differ.diff(&sc.lines, self.cols, self.rows, cursor);
-        if !bytes.is_empty() {
-            self.parser.process(&bytes);
+    fn pump_nonblocking(&mut self) {
+        while let Ok(chunk) = self.rx.try_recv() {
+            self.ingest(&chunk);
         }
-        self.last_bytes = bytes;
-        if self.last_laid != Some(sc.laid) {
-            self.last_laid = Some(sc.laid);
-            let out = self.turns.turn(Input::Laid(sc.laid));
-            self.asks.extend(out.asks);
+    }
+
+    fn ingest(&mut self, chunk: &[u8]) {
+        self.captured.extend_from_slice(chunk);
+        self.vt.process(chunk);
+        self.respond_dsr();
+    }
+
+    fn respond_dsr(&mut self) {
+        let slice = &self.captured[self.dsr_cursor..];
+        let mut i = 0;
+        while i + DSR_QUERY.len() <= slice.len() {
+            if &slice[i..i + DSR_QUERY.len()] == DSR_QUERY {
+                if let Some(w) = &mut self.writer {
+                    let _ = w.write_all(DSR_REPLY);
+                    let _ = w.flush();
+                }
+                i += DSR_QUERY.len();
+            } else {
+                i += 1;
+            }
         }
+        self.dsr_cursor = self.captured.len().saturating_sub(DSR_QUERY.len() - 1);
+    }
+
+    fn close_handles(&mut self) {
+        drop(self.writer.take());
+        drop(self.master.take());
+        if let Some(handle) = self.reader_thread.take() {
+            let _ = handle.join();
+        }
+        while let Ok(chunk) = self.rx.try_recv() {
+            self.captured.extend_from_slice(&chunk);
+            self.vt.process(&chunk);
+        }
+    }
+}
+
+impl Drop for PtyDriver {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.close_handles();
     }
 }

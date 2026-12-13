@@ -6,19 +6,19 @@
 
 A fact has one home. Update it in the commit that changes behavior; write nothing the code, its tests, and its `//!` already say.
 
-1. Closed token and IR sets (`Tone`, `Fill`, `Syntax`, `Ground`, `Layer`, `Space`, `RadiusStep`, `TypeRole`, `MotionToken`, `Element`, `Depth`, `Stroke`): the Rust type that defines them.
+1. Closed token and IR sets (`Tone`, `Syntax`, `Ground`, `TypeRole`, `RadiusStep`, `MotionToken`, `Block`, `Depth`, `IconKind`, `ColorDepth`, `GlyphSet`, `KeyCode`, `TtyEvent`): the Rust type that defines them.
 2. Architecture, purity, single-device, wording, and catalog invariants: enforced automatically by `xtask` (`cargo xtask ci`).
 3. Module behavior and rejected alternatives: the module's `//!` doc comment; single-item subtleties: `///` or inline comment.
-4. User overview and host matrix: `README.md` and `docs/{pieces,applications,hosts}.md`.
+4. User overview and guides: `README.md` and `docs/`.
 
 ## Dependency rules
 
 - `surco-tokens` has zero external dependencies.
-- Pure crates (`surco-tokens`, `surco-core`, `surco-term`, `surco-markdown`, `surco-catalog`) allow only `unicode-width`, `unicode-segmentation`, and `strsim`; zero IO, env, process, thread, `Instant`, `serde`, or `clap`.
-- Sibling hosts (`surco-cli`, `surco-tui`, `surco-web`, `surco-desktop`) never depend on one another.
-- Single-owner dependencies: `rustix`/`signal-hook`/`crossterm` live only in `surco-tty`; `ratatui` (`default-features = false`) lives only in `surco-tui`.
+- Pure crates (`surco-tokens`, `surco-core`, `surco-term`, `surco-markdown`, `surco-html`, `surco-catalog`) allow only `unicode-width` and `unicode-segmentation`; zero IO, env, process, thread, `Instant`, `serde`, `clap`, or `strsim`, and compile cleanly for `wasm32-unknown-unknown`.
+- Renderer crates (`surco-cli`, `surco-markdown`, `surco-html`) never depend on one another; only leaf crates (`surco-test`, `surco-studio`) may combine multiple renderers.
+- Single-owner dependencies: `rustix`, `signal-hook`, and `crossterm` live only in `surco-tty`.
 - Only `surco-tty` emits raw ANSI control sequences or enters raw mode.
-- Workspace lints deny `unsafe_code`, `clippy::unwrap_used`, `clippy::expect_used`, `clippy::panic`, and `clippy::unreachable` in non-test code.
+- Workspace lints deny `unsafe_code`, `clippy::unwrap_used`, `clippy::expect_used`, `clippy::panic`, and `clippy::unreachable` in non-test code, with zero `unsafe` exceptions anywhere under `crates/`.
 
 ## Commands
 

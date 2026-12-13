@@ -1,19 +1,19 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use surco_core::v1::doc::{
+use surco_core::doc::{
     Axis, AxisSpec, Badge, BadgeVariant, BarMode, BarSegment, Block, ChartHeight, ChartKind,
     ChartPoint, ChartSeries, ChartSpec, CodeLine, ColumnAlign, CurveStyle, Document, KeyValueRow,
     ListItem, ProgressKind, SeriesTone, TableColumn, TableRow,
 };
-use surco_core::v1::graph::{
+use surco_core::graph::{
     EdgeKind, EdgeRole, EdgeRouting, GraphDirection, GraphEdge, GraphGroup, GraphLane, GraphNode,
     GraphShape, GraphSpec,
 };
-use surco_core::v1::icon::IconKind;
-use surco_core::v1::link::Link;
-use surco_core::v1::text::{CodeLineRole, Depth, DiffMark, RichText, TextFill, TextRun, WrapMode};
-use surco_tokens::v2::{Rgb, Syntax, Theme, Tone, TypeRole};
+use surco_core::icon::IconKind;
+use surco_core::link::Link;
+use surco_core::text::{CodeLineRole, Depth, DiffMark, RichText, TextFill, TextRun, WrapMode};
+use surco_tokens::{Rgb, Syntax, Theme, Tone, TypeRole};
 
 use crate::csp::{script_hash, static_page_csp_meta};
 use crate::icon::write_icon_svg;

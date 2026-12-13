@@ -1,6 +1,6 @@
 [package]
 name = "surco-tty"
-description = "Unified terminal device, ANSI/OSC painter, control sequences, and VT/kitty input parser for Surco"
+description = "Unified terminal device, ANSI/OSC painter, control sequences, and VT/kitty input parser for Surco."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,7 @@ publish.workspace = true
 [dependencies]
 surco-tokens = { workspace = true }
 surco-core = { workspace = true }
+surco-term = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true }

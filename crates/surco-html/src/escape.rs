@@ -2,6 +2,14 @@
 
 use core::fmt::Write;
 
+/// Returns an HTML-escaped string safe for text content and double-quoted attributes.
+#[must_use]
+pub fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    write_escaped_html(&mut out, text);
+    out
+}
+
 /// Appends HTML-escaped character data (`&`, `<`, `>`, `"`, `'`) into `out`.
 pub(crate) fn write_escaped_html(out: &mut String, text: &str) {
     for ch in text.chars() {

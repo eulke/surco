@@ -1,17 +1,15 @@
-use surco_core::v1::doc::{
+use surco_core::doc::{
     Axis, Badge, BadgeVariant, BarMode, BarSegment, Block, ChartKind, ChartPoint, ChartSeries,
     ChartSpec, CodeLine, ColumnAlign, Document, KeyValueRow, ListItem, ProgressKind, TableColumn,
     TableRow,
 };
-use surco_core::v1::graph::{
+use surco_core::graph::{
     EdgeKind, EdgeRole, GraphDirection, GraphEdge, GraphNode, GraphShape, GraphSpec,
 };
-use surco_core::v1::icon::IconKind;
-use surco_core::v1::link::Link;
-use surco_core::v1::text::{
-    CodeLineRole, Depth, HeadingLevel, RichText, TextFill, TextRun, WrapMode,
-};
-use surco_tokens::v2::{Theme, Tone, TypeRole};
+use surco_core::icon::IconKind;
+use surco_core::link::Link;
+use surco_core::text::{CodeLineRole, Depth, HeadingLevel, RichText, TextFill, TextRun, WrapMode};
+use surco_tokens::{Theme, Tone, TypeRole};
 
 use crate::{
     CellBg, CellGrid, CellStyle, ColorDepth, GlyphSet, TermColor, TermOptions, TermPalette,
@@ -273,7 +271,7 @@ fn render_graph_preserves_reversed_back_edges_and_labels() {
             .node(GraphNode::new("c", "Gamma"))
             .edge(GraphEdge::new("a", "b").label("ok"))
             .edge(GraphEdge::new("b", "c"))
-            .edge(GraphEdge::new("b", "a").role(surco_core::v1::graph::EdgeRole::LoopBack));
+            .edge(GraphEdge::new("b", "a").role(surco_core::graph::EdgeRole::LoopBack));
 
         let grid = render_graph(&spec, 100, &theme, ColorDepth::Truecolor, GlyphSet::Unicode);
         assert!(grid.has_valid_grapheme_invariants());
@@ -334,7 +332,7 @@ fn render_document_preserves_callout_bg_nonzero_chart_scale_and_u64_saturation()
         })
         .with(Block::Chart(Box::new(
             ChartSpec::new(ChartKind::Line {
-                curve: surco_core::v1::doc::CurveStyle::Linear,
+                curve: surco_core::doc::CurveStyle::Linear,
                 show_points: false,
             })
             .series(ChartSeries::new(
@@ -386,4 +384,96 @@ fn render_document_preserves_callout_bg_nonzero_chart_scale_and_u64_saturation()
         bar_c > bar_a,
         "expected bar C ({bar_c}) > bar A ({bar_a}) in:\n{plain}"
     );
+}
+
+#[test]
+fn oklch_to_ansi_quantizer_maps_primaries_grays_and_all_4_theme_presets_accurately() {
+    use crate::color::{Ansi16, TermColor, nearest_ansi16, nearest_ansi256, resolve_cell_style};
+    use surco_tokens::Rgb;
+
+    assert!(matches!(
+        nearest_ansi16(Rgb(220, 40, 40)),
+        Ansi16::Red | Ansi16::BrightRed
+    ));
+    assert!(matches!(
+        nearest_ansi16(Rgb(30, 195, 110)),
+        Ansi16::Green | Ansi16::BrightGreen
+    ));
+    assert!(matches!(
+        nearest_ansi16(Rgb(235, 225, 30)),
+        Ansi16::Yellow | Ansi16::BrightYellow
+    ));
+    assert!(matches!(
+        nearest_ansi16(Rgb(40, 115, 220)),
+        Ansi16::Blue | Ansi16::BrightBlue
+    ));
+    assert!(matches!(
+        nearest_ansi16(Rgb(20, 175, 210)),
+        Ansi16::Cyan | Ansi16::BrightCyan
+    ));
+    assert_eq!(nearest_ansi16(Rgb(0, 0, 0)), Ansi16::Black);
+    assert_eq!(nearest_ansi16(Rgb(255, 255, 255)), Ansi16::BrightWhite);
+
+    assert!(nearest_ansi256(Rgb(128, 128, 128)) >= 232);
+    assert_eq!(nearest_ansi256(Rgb(255, 0, 0)), 196);
+    assert_eq!(nearest_ansi256(Rgb(0, 255, 0)), 46);
+    assert_eq!(nearest_ansi256(Rgb(0, 0, 255)), 21);
+
+    for theme in [
+        Theme::dark(),
+        Theme::light(),
+        Theme::high_contrast_dark(),
+        Theme::high_contrast_light(),
+    ] {
+        assert!(matches!(
+            nearest_ansi16(theme.tones.danger.fg),
+            Ansi16::Red | Ansi16::BrightRed
+        ));
+        assert!(matches!(
+            nearest_ansi16(theme.tones.warning.fg),
+            Ansi16::Yellow | Ansi16::BrightYellow
+        ));
+        let focus_ansi16 = resolve_cell_style(
+            CellStyle::plain().tone(Tone::Muted).focus_border(),
+            &theme,
+            ColorDepth::Ansi16,
+        );
+        assert!(matches!(focus_ansi16.fg, TermColor::Ansi16(_)));
+        assert!(!focus_ansi16.dim);
+
+        let a256 = resolve_cell_style(
+            CellStyle::plain()
+                .tone(Tone::Accent)
+                .bg(CellBg::ControlSelected),
+            &theme,
+            ColorDepth::Ansi256,
+        );
+        assert!(matches!(a256.fg, TermColor::Ansi256(16..=255)));
+        assert!(matches!(a256.bg, TermColor::Ansi256(16..=255)));
+
+        let plain = resolve_cell_style(
+            CellStyle::plain().tone(Tone::Danger),
+            &theme,
+            ColorDepth::Plain,
+        );
+        assert_eq!(plain.fg, TermColor::Default);
+        assert_eq!(plain.bg, TermColor::Default);
+    }
+}
+
+#[test]
+fn wide_grapheme_overlay_slicing_clears_orphaned_halves() {
+    let mut base = CellGrid::new(12, 3);
+    let _ = base.write_str(0, 1, 12, "abcd👨‍👩‍👧‍👦ef", CellStyle::plain(), None);
+    assert!(base.has_valid_grapheme_invariants());
+    assert_eq!(base.get(4, 1).map(|c| c.width), Some(2));
+    assert_eq!(base.get(5, 1).map(|c| c.width), Some(0));
+
+    let mut overlay = CellGrid::new(4, 1);
+    let _ = overlay.write_str(0, 0, 4, "XXXX", CellStyle::plain(), None);
+    base.composite_overlay((5, 1), &overlay, false);
+    assert!(base.has_valid_grapheme_invariants());
+    assert_eq!(base.get(4, 1).map(|c| c.symbol.as_str()), Some(" "));
+    assert_eq!(base.get(4, 1).map(|c| c.width), Some(1));
+    assert_eq!(base.get(5, 1).map(|c| c.symbol.as_str()), Some("X"));
 }

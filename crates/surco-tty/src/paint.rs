@@ -1,115 +1,287 @@
-//! ANSI SGR painting, OSC 8 hyperlinks, text sanitization, and escape stripping.
+//! ANSI SGR painting, row-indexed OSC 8 hyperlinks, incremental synchronized
+//! frame diffing (`BSU`/`ESU`), text sanitization, and escape stripping.
 //!
-//! Every terminal surface writes painted lines through this module so color
-//! encoding, background fills, control-character sanitization, and OSC 8 link
-//! safety have one single implementation.
+//! `surco-tty::paint` is the sole emitter of SGR and OSC 8 escape sequences
+//! over [`CellGrid`] across the entire workspace.
 
-use surco_core::{Line, Link, Span, Target};
-use surco_tokens::{Ansi, Color, Fill, Ground, Layer, Style, Theme, Tone};
+use core::fmt::Write;
 
-use crate::control::{OSC8_CLOSE, osc8_open};
+use surco_core::{Link, Target};
+use surco_term::{CellGrid, ColorDepth, ResolvedTermStyle, TermColor, resolve_cell_style};
+use surco_tokens::Theme;
 
-/// How a terminal stream or screen paints spans and hyperlinks.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub enum Paint {
-    /// No ANSI color sequences and no terminal hyperlinks.
-    #[default]
-    Plain,
-    /// Styled output at `layer`, optionally wrapping link spans in OSC 8.
-    Color { layer: Layer, links: bool },
+use crate::control::{
+    CLEAR_DOWN, CLEAR_LINE, OSC8_CLOSE, SYNC_BEGIN, SYNC_END, move_to, osc8_open,
+};
+
+/// Resets SGR attributes (`ESC [ 0 m`).
+pub const SGR_RESET: &str = "\x1b[0m";
+
+/// A contiguous single-row OSC 8 hyperlink span extracted from a [`CellGrid`] row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkSpan {
+    pub row: u16,
+    pub start_col: u16,
+    pub end_col: u16,
+    pub url: String,
 }
 
-impl Paint {
-    /// Whether this paint mode emits ANSI color escapes.
-    #[must_use]
-    pub const fn colored(self) -> bool {
-        matches!(self, Self::Color { .. })
-    }
+/// Renders an entire [`CellGrid`] into ANSI SGR + optional OSC 8 text joined by `\n`.
+///
+/// Emits incremental SGR changes within each row, trims trailing unstyled spaces
+/// cleanly when a row carries no trailing background fill, and guarantees every
+/// opened SGR state and OSC 8 hyperlink closes before each newline.
+#[must_use]
+pub fn render_ansi(grid: &CellGrid, theme: &Theme, depth: ColorDepth, hyperlinks: bool) -> String {
+    let lines = render_ansi_lines(grid, theme, depth, hyperlinks);
+    lines.join("\n")
+}
 
-    /// Whether this paint mode emits OSC 8 terminal hyperlinks.
-    #[must_use]
-    pub const fn links(self) -> bool {
-        matches!(self, Self::Color { links: true, .. })
+/// Renders every row of `grid` into an individual ANSI-painted string (without `\n`).
+#[must_use]
+pub fn render_ansi_lines(
+    grid: &CellGrid,
+    theme: &Theme,
+    depth: ColorDepth,
+    hyperlinks: bool,
+) -> Vec<String> {
+    let mut lines = Vec::with_capacity(usize::from(grid.height()));
+    for y in 0..grid.height() {
+        let (line, _) = render_row(grid, y, theme, depth, hyperlinks);
+        lines.push(line);
     }
+    lines
+}
 
-    /// Ground inferred from this paint mode (defaults to [`Ground::Dark`]).
-    #[must_use]
-    pub const fn ground(self) -> Ground {
-        match self {
-            Self::Color {
-                layer: Layer::Truecolor(ground),
-                ..
-            } => ground,
-            _ => Ground::Dark,
+/// Extracts contiguous row-indexed [`LinkSpan`]s from `grid` row `y`.
+#[must_use]
+pub fn extract_row_link_spans(grid: &CellGrid, y: u16) -> Vec<LinkSpan> {
+    let Some(row) = grid.row(y) else {
+        return Vec::new();
+    };
+    let mut spans = Vec::new();
+    let mut current: Option<(u16, String)> = None;
+    for (x, cell) in row.iter().enumerate() {
+        let col = x as u16;
+        if cell.is_continuation() {
+            continue;
+        }
+        let url = cell.link.as_ref().and_then(terminal_link_url);
+        match (&mut current, url) {
+            (Some((_, active_url)), Some(next_url)) if *active_url == next_url => {}
+            (Some((start, active_url)), Some(next_url)) => {
+                spans.push(LinkSpan {
+                    row: y,
+                    start_col: *start,
+                    end_col: col,
+                    url: core::mem::take(active_url),
+                });
+                current = Some((col, next_url));
+            }
+            (Some((start, active_url)), None) => {
+                spans.push(LinkSpan {
+                    row: y,
+                    start_col: *start,
+                    end_col: col,
+                    url: core::mem::take(active_url),
+                });
+                current = None;
+            }
+            (None, Some(next_url)) => {
+                current = Some((col, next_url));
+            }
+            (None, None) => {}
         }
     }
-
-    /// Paints `line` using Surco's built-in theme for this paint's ground.
-    #[must_use]
-    pub fn line(self, line_arg: &Line) -> String {
-        line(self, line_arg)
+    if let Some((start, url)) = current {
+        spans.push(LinkSpan {
+            row: y,
+            start_col: start,
+            end_col: grid.width(),
+            url,
+        });
     }
-
-    /// Paints `text` in `tone` using Surco's built-in theme for this paint's ground.
-    #[must_use]
-    pub fn word(self, tone: Tone, text: &str) -> String {
-        word(self, tone, text)
-    }
-
-    /// Paints `line` using an explicit [`Theme`].
-    #[must_use]
-    pub fn line_with_theme(self, theme: &Theme, line_arg: &Line) -> String {
-        line_with_theme(theme, self, line_arg)
-    }
-
-    /// Paints `text` in `tone` using an explicit [`Theme`].
-    #[must_use]
-    pub fn word_with_theme(self, theme: &Theme, tone: Tone, text: &str) -> String {
-        word_with_theme(theme, self, tone, text)
-    }
+    spans
 }
 
-/// Paints `line` using Surco's built-in dark or light theme.
+/// Renders an incremental synchronized full-screen frame (`BSU`..`ESU`),
+/// repainting only rows that changed compared to `prev` and clearing any
+/// trailing rows if the grid shrank vertically.
 #[must_use]
-pub fn line(paint: Paint, line_arg: &Line) -> String {
-    line_with_theme(&Theme::for_ground(paint.ground()), paint, line_arg)
-}
-
-/// Paints `text` in `tone` using Surco's built-in dark or light theme.
-#[must_use]
-pub fn word(paint: Paint, tone: Tone, text: &str) -> String {
-    word_with_theme(&Theme::for_ground(paint.ground()), paint, tone, text)
-}
-
-/// Paints `line` using an explicit `theme`: each span in its tone (and OSC 8
-/// hyperlink when links are enabled), and any line fill erased to the row's
-/// edge with `\x1b[K` rather than trailing spaces.
-#[must_use]
-pub fn line_with_theme(theme: &Theme, paint: Paint, line_arg: &Line) -> String {
-    let fill = line_arg.fill();
-    let painted: String = line_arg
-        .spans()
-        .iter()
-        .map(|s| paint_span(theme, paint, s, fill))
-        .collect();
-    match erase_seq(theme, paint, fill) {
-        Some(seq) => format!("{painted}{seq}"),
-        None => painted,
+pub fn render_synchronized_frame(
+    grid: &CellGrid,
+    prev: Option<&CellGrid>,
+    theme: &Theme,
+    depth: ColorDepth,
+    hyperlinks: bool,
+) -> String {
+    let mut out = String::with_capacity(usize::from(grid.height()) * usize::from(grid.width()));
+    out.push_str(SYNC_BEGIN);
+    let same_dims = prev.is_some_and(|p| p.width() == grid.width() && p.height() == grid.height());
+    for y in 0..grid.height() {
+        if same_dims
+            && let Some(prev_grid) = prev
+            && prev_grid.row(y) == grid.row(y)
+        {
+            continue;
+        }
+        out.push_str(&move_to(0, y));
+        let (line, filled_width) = render_row(grid, y, theme, depth, hyperlinks);
+        out.push_str(&line);
+        // Only emit EL (`\x1b[K`) when the row stopped before the final column;
+        // on full-width rows the cursor sits on column `width - 1` in pending-wrap
+        // state, where EL 0 would erase the rightmost cell.
+        if !filled_width {
+            out.push_str(CLEAR_LINE);
+        }
     }
+    if let Some(prev_grid) = prev
+        && prev_grid.height() > grid.height()
+    {
+        out.push_str(&move_to(0, grid.height()));
+        out.push_str(CLEAR_DOWN);
+    }
+    out.push_str(SYNC_END);
+    out
 }
 
-/// Paints `text` in `tone` using an explicit `theme`.
+fn render_row(
+    grid: &CellGrid,
+    y: u16,
+    theme: &Theme,
+    depth: ColorDepth,
+    hyperlinks: bool,
+) -> (String, bool) {
+    let Some(row) = grid.row(y) else {
+        return (String::new(), false);
+    };
+    let use_links = hyperlinks && depth != ColorDepth::Plain;
+
+    // Trim trailing plain default-background blank spaces so stream output has
+    // zero trailing whitespace noise while preserving explicit background washes.
+    let mut end = row.len();
+    while end > 0 {
+        let cell = &row[end - 1];
+        if cell.is_continuation() {
+            break;
+        }
+        if cell.symbol == " " && cell.style.bg.is_none() && cell.link.is_none() {
+            end -= 1;
+        } else {
+            break;
+        }
+    }
+    let filled_width = !row.is_empty() && end == row.len();
+
+    let mut out = String::with_capacity(end + 32);
+    let mut active_style = ResolvedTermStyle::default();
+    let mut active_link: Option<String> = None;
+
+    for cell in &row[..end] {
+        if cell.is_continuation() {
+            continue;
+        }
+        let next_link = if use_links {
+            cell.link.as_ref().and_then(terminal_link_url)
+        } else {
+            None
+        };
+        if next_link != active_link {
+            if active_link.is_some() {
+                out.push_str(OSC8_CLOSE);
+            }
+            if let Some(url) = &next_link {
+                out.push_str(&osc8_open(url));
+            }
+            active_link = next_link;
+        }
+
+        let target_style = resolve_cell_style(cell.style, theme, depth);
+        if target_style != active_style {
+            write_sgr_transition(&mut out, target_style, depth);
+            active_style = target_style;
+        }
+
+        let clean = harmless(&cell.symbol);
+        out.push_str(&clean);
+    }
+
+    if active_link.is_some() {
+        out.push_str(OSC8_CLOSE);
+    }
+    if active_style != ResolvedTermStyle::default() {
+        out.push_str(SGR_RESET);
+    }
+    (out, filled_width)
+}
+
+/// Formats an SGR escape sequence for `style` (or empty string if default / `Plain`).
 #[must_use]
-pub fn word_with_theme(theme: &Theme, paint: Paint, tone: Tone, text: &str) -> String {
-    let text = harmless(text);
-    match paint {
-        Paint::Plain => text,
-        Paint::Color { layer, .. } => escaped(theme.style(layer, tone, None, None), &text),
+pub fn sgr_sequence(style: ResolvedTermStyle, depth: ColorDepth) -> String {
+    if depth == ColorDepth::Plain || style == ResolvedTermStyle::default() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(32);
+    write_sgr_transition(&mut out, style, depth);
+    out
+}
+
+fn write_sgr_transition(out: &mut String, style: ResolvedTermStyle, depth: ColorDepth) {
+    if depth == ColorDepth::Plain {
+        return;
+    }
+    if style == ResolvedTermStyle::default() {
+        out.push_str(SGR_RESET);
+        return;
+    }
+    out.push_str("\x1b[0");
+    if style.bold {
+        out.push_str(";1");
+    }
+    if style.dim {
+        out.push_str(";2");
+    }
+    if style.italic {
+        out.push_str(";3");
+    }
+    if style.underline {
+        out.push_str(";4");
+    }
+    if style.reverse {
+        out.push_str(";7");
+    }
+    if style.strikethrough {
+        out.push_str(";9");
+    }
+    write_color_param(out, style.fg, false);
+    write_color_param(out, style.bg, true);
+    out.push('m');
+}
+
+fn write_color_param(out: &mut String, color: TermColor, is_bg: bool) {
+    match color {
+        TermColor::Default => {}
+        TermColor::Ansi16(slot) => {
+            let code = if is_bg {
+                slot.sgr_bg_code()
+            } else {
+                slot.sgr_fg_code()
+            };
+            let _ = write!(out, ";{code}");
+        }
+        TermColor::Ansi256(idx) => {
+            let prefix = if is_bg { 48 } else { 38 };
+            let _ = write!(out, ";{prefix};5;{idx}");
+        }
+        TermColor::Rgb(r, g, b) => {
+            let prefix = if is_bg { 48 } else { 38 };
+            let _ = write!(out, ";{prefix};2;{r};{g};{b}");
+        }
     }
 }
 
 /// Resolves a typed [`Link`] into a terminal OSC 8 URL, or `None` for
-/// in-document anchors or disallowed targets.
+/// in-document anchors, relative paths, or disallowed targets.
 #[must_use]
 pub fn terminal_link_url(link: &Link) -> Option<String> {
     match link.target() {
@@ -119,23 +291,7 @@ pub fn terminal_link_url(link: &Link) -> Option<String> {
             let encoded = Link::file_url(path);
             sanitize_url(&encoded).map(str::to_string)
         }
-        Target::Within(_) => None,
-    }
-}
-
-fn paint_span(theme: &Theme, paint: Paint, span: &Span, line_fill: Option<Fill>) -> String {
-    let text = harmless(&span.text);
-    let rendered = match paint {
-        Paint::Plain => text,
-        Paint::Color { layer, .. } => {
-            escaped(theme.style(layer, span.tone, span.fill, line_fill), &text)
-        }
-    };
-    match (paint, span.link.as_ref().and_then(terminal_link_url)) {
-        (Paint::Color { links: true, .. }, Some(target)) => {
-            format!("{}{rendered}{OSC8_CLOSE}", osc8_open(&target))
-        }
-        _ => rendered,
+        Target::Within(_) | Target::Relative(_) => None,
     }
 }
 
@@ -173,16 +329,6 @@ fn sanitize_url(raw: &str) -> Option<&str> {
     }
 }
 
-fn erase_seq(theme: &Theme, paint: Paint, line_fill: Option<Fill>) -> Option<String> {
-    match paint {
-        Paint::Plain => None,
-        Paint::Color { layer, .. } => {
-            let background = color_parameter(BACKGROUND, theme.erase(layer, line_fill)?);
-            Some(format!("\x1b[{background}m\x1b[K\x1b[0m"))
-        }
-    }
-}
-
 /// Sanitizes `text` for safe terminal output by replacing control characters
 /// (except `\n` and `\t`) with spaces so untrusted strings cannot inject
 /// escape sequences or move the cursor.
@@ -192,60 +338,6 @@ pub fn harmless(text: &str) -> String {
         |sign: char| sign.is_control() && !matches!(sign, '\n' | '\t'),
         " ",
     )
-}
-
-const TEXT: u8 = 38;
-const BACKGROUND: u8 = 48;
-
-/// Encodes a [`Style`] as an SGR escape sequence (or empty string when default).
-#[must_use]
-pub fn sgr_sequence(style: Style) -> String {
-    let parameters = style_parameters(style);
-    if parameters.is_empty() {
-        String::new()
-    } else {
-        format!("\x1b[{}m", parameters.join(";"))
-    }
-}
-
-/// Resets SGR attributes (`ESC [ 0 m`).
-pub const SGR_RESET: &str = "\x1b[0m";
-
-fn style_parameters(style: Style) -> Vec<String> {
-    [
-        style.bold.then(|| "1".to_string()),
-        style.dim.then(|| "2".to_string()),
-        style.fg.map(|color| color_parameter(TEXT, color)),
-        style.bg.map(|color| color_parameter(BACKGROUND, color)),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
-}
-
-fn escaped(style: Style, text: &str) -> String {
-    let parameters = style_parameters(style);
-    if parameters.is_empty() {
-        return text.to_string();
-    }
-    format!("\x1b[{}m{text}\x1b[0m", parameters.join(";"))
-}
-
-fn color_parameter(target: u8, color: Color) -> String {
-    match color {
-        Color::Ansi(ansi) => (ansi_code(ansi) + target - TEXT).to_string(),
-        Color::Rgb(red, green, blue) => format!("{target};2;{red};{green};{blue}"),
-    }
-}
-
-const fn ansi_code(ansi: Ansi) -> u8 {
-    match ansi {
-        Ansi::Red => 31,
-        Ansi::Green => 32,
-        Ansi::Yellow => 33,
-        Ansi::Magenta => 35,
-        Ansi::Cyan => 36,
-    }
 }
 
 /// Strips every SGR escape, erase-to-end-of-line, and OSC 8 hyperlink sequence
@@ -285,40 +377,108 @@ fn skip_escape(escape: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::path::PathBuf;
+    use surco_term::CellStyle;
+    use surco_tokens::Tone;
 
     #[test]
-    fn links_emit_osc8_only_when_enabled_and_within_links_stay_plain() {
-        let linked = Paint::Color {
-            layer: Layer::Ansi16,
-            links: true,
-        };
-        let web_line = Line::new().push_linked(
-            Tone::Plain,
+    fn render_ansi_emits_truecolor_osc8_and_strips_cleanly() {
+        let theme = Theme::dark();
+        let mut grid = CellGrid::new(30, 2);
+        let web = Link::parse("https://example.com/docs").expect("web link");
+        let file = Link::file(PathBuf::from("/tmp/hello world.rs"));
+        let _ = grid.write_str(
+            0,
+            0,
+            12,
             "docs",
-            Link::parse("https://example.com/a").unwrap(),
+            CellStyle::plain().tone(Tone::Accent),
+            Some(&web),
         );
-        let out = linked.line(&web_line);
-        assert_eq!(out, "\x1b]8;;https://example.com/a\x1b\\docs\x1b]8;;\x1b\\");
-        assert_eq!(strip_sgr(&out), "docs");
+        let _ = grid.write_str(
+            0,
+            1,
+            20,
+            "src/lib.rs",
+            CellStyle::plain().tone(Tone::Success),
+            Some(&file),
+        );
 
-        let file_line = Line::new().path("src/lib.rs", Path::new("/tmp/a b.rs"));
-        let file_out = linked.line(&file_line);
-        assert!(file_out.contains("\x1b]8;;file:///tmp/a%20b.rs\x1b\\"));
+        let spans = extract_row_link_spans(&grid, 0);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].start_col, 0);
+        assert_eq!(spans[0].end_col, 4);
+        assert_eq!(spans[0].url, "https://example.com/docs");
 
-        let within_line = Line::new().push_linked(Tone::Plain, "jump", Link::within("sec-1"));
-        assert!(!linked.line(&within_line).contains("\x1b]8;;"));
+        let ansi = render_ansi(&grid, &theme, ColorDepth::Truecolor, true);
+        assert!(ansi.contains("\x1b]8;;https://example.com/docs\x1b\\"));
+        assert!(ansi.contains("\x1b]8;;file:///tmp/hello%20world.rs\x1b\\"));
+        assert!(ansi.contains("\x1b[0;38;2;"));
+        assert_eq!(strip_sgr(&ansi), "docs\nsrc/lib.rs");
+
+        // Plain mode emits zero escape sequences and zero hyperlinks.
+        let plain = render_ansi(&grid, &theme, ColorDepth::Plain, true);
+        assert!(!plain.contains('\x1b'));
+        assert_eq!(plain, "docs\nsrc/lib.rs");
     }
 
     #[test]
-    fn line_fill_erases_to_edge_in_truecolor() {
-        let tc = Paint::Color {
-            layer: Layer::Truecolor(Ground::Dark),
-            links: false,
-        };
-        let filled = Line::new().filled(Fill::Selection).plain("row");
-        let out = tc.line(&filled);
-        assert!(out.contains("\x1b[K"));
-        assert_eq!(strip_sgr(&out), "row");
+    fn synchronized_frame_diffs_unchanged_rows() {
+        let theme = Theme::dark();
+        let mut a = CellGrid::new(10, 2);
+        let _ = a.write_str(0, 0, 10, "same", CellStyle::plain(), None);
+        let _ = a.write_str(0, 1, 10, "old", CellStyle::plain(), None);
+
+        let mut b = CellGrid::new(10, 2);
+        let _ = b.write_str(0, 0, 10, "same", CellStyle::plain(), None);
+        let _ = b.write_str(0, 1, 10, "new", CellStyle::plain(), None);
+
+        let frame = render_synchronized_frame(&b, Some(&a), &theme, ColorDepth::Truecolor, false);
+        assert!(frame.starts_with(SYNC_BEGIN));
+        assert!(frame.ends_with(SYNC_END));
+        assert!(!frame.contains("same"));
+        assert!(frame.contains("new"));
+
+        // Full-width row must NOT append CLEAR_LINE (which would erase the rightmost cell).
+        let mut full = CellGrid::new(6, 1);
+        let _ = full.write_str(0, 0, 6, "+----+", CellStyle::plain(), None);
+        let full_frame =
+            render_synchronized_frame(&full, None, &theme, ColorDepth::Truecolor, false);
+        assert!(
+            !full_frame.contains(CLEAR_LINE),
+            "full-width row must not emit CLEAR_LINE: {full_frame:?}"
+        );
+
+        // Shrinking vertically clears trailing rows below the new height.
+        let shrink =
+            render_synchronized_frame(&full, Some(&b), &theme, ColorDepth::Truecolor, false);
+        assert!(shrink.contains(CLEAR_DOWN));
+    }
+
+    #[test]
+    fn ansi16_selection_and_reverse_emit_sgr_reverse() {
+        let theme = Theme::dark();
+        let mut grid = CellGrid::new(10, 1);
+        let _ = grid.write_str(
+            0,
+            0,
+            10,
+            "picked",
+            CellStyle::plain().bg(surco_term::CellBg::ControlSelected),
+            None,
+        );
+        let ansi16 = render_ansi(&grid, &theme, ColorDepth::Ansi16, false);
+        assert!(
+            ansi16.contains(";7"),
+            "ANSI-16 ControlSelected must emit SGR reverse (;7): {ansi16:?}"
+        );
+        let rev = sgr_sequence(
+            ResolvedTermStyle {
+                reverse: true,
+                ..ResolvedTermStyle::default()
+            },
+            ColorDepth::Truecolor,
+        );
+        assert_eq!(rev, "\x1b[0;7m");
     }
 }

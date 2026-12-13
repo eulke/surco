@@ -2,7 +2,7 @@
 
 use core::fmt::Write;
 
-use surco_core::v1::icon::IconKind;
+use surco_core::icon::IconKind;
 
 use crate::escape::write_svg_num;
 

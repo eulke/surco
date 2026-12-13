@@ -1,3 +1,0 @@
-  ␛[38;2;133;91;0m▲␛[0m lockfile differs from previous check
-    ␛[38;2;104;98;94mso␛[0m           reproducible builds may drift
-    ␛[38;2;104;98;94mfix␛[0m          cargo update --locked

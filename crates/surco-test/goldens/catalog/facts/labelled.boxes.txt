@@ -1,1 +1,0 @@
-Table(head=false, facts=true, sr_only=false, cols=["", ""], rows=2)

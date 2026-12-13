@@ -8,7 +8,7 @@ repository.workspace = true
 documentation = "https://docs.rs/surco-studio"
 keywords.workspace = true
 categories.workspace = true
-description = "Interactive Surco catalog application and static site exporter."
+description = "Surco CLI for token export, WCAG audits, catalog previews, and static documentation site generation."
 publish = false
 
 [[bin]]
@@ -20,16 +20,14 @@ surco-tokens.workspace = true
 surco-core.workspace = true
 surco-catalog.workspace = true
 surco-cli = { workspace = true, features = ["clap"] }
-surco-tui.workspace = true
 surco-markdown.workspace = true
-surco-web.workspace = true
+surco-html.workspace = true
 clap = { workspace = true, features = ["color", "help", "usage", "error-context"] }
 
 [dev-dependencies]
 surco-test.workspace = true
 tempfile.workspace = true
 portable-pty.workspace = true
-vt100.workspace = true
 
 [lints]
 workspace = true

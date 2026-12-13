@@ -1,10 +1,8 @@
-//! Pure, zero-IO, `wasm32`-clean terminal layout engine, cell grid compositor,
-//! and perceptual OKLCH-to-ANSI color quantizer for Surco.
+//! Pure, `wasm32`-clean terminal document & graph renderer, UAX #29 cell grid,
+//! semantic glyph mapping, and perceptual OKLCH→ANSI color quantizer.
 //!
-//! `surco-term` translates [`surco_core::v1::Node`] and [`surco_core::v1::Shell`]
-//! trees into bounded [`CellGrid`] buffers alongside exact [`HitMap`] geometry,
-//! keyboard [`FocusOrder`], and hardware [`CaretState`] positions. Raw terminal
-//! escape emission and OS TTY I/O stay isolated inside `surco-tty`.
+//! `surco-term` emits **zero** raw ANSI escape sequences (`\x1b[`); all SGR and
+//! OSC 8 serialization lives exclusively in `surco-tty::paint`.
 
 #![deny(unsafe_code)]
 #![deny(
@@ -19,9 +17,8 @@ pub mod color;
 pub mod glyph;
 pub mod graph;
 pub mod grid;
-pub mod layout;
 pub mod render;
-mod widgets;
+mod text;
 
 pub use color::{
     Ansi16, CellBg, CellStyle, ColorDepth, ResolvedTermStyle, TermBorderPalette, TermColor,
@@ -30,16 +27,10 @@ pub use color::{
     quantize, resolve_cell_style,
 };
 pub use glyph::{
-    GlyphSet, grapheme_width, icon_glyph, sanitize_inline_text, truncate_graphemes, wrap_graphemes,
+    GlyphSet, display_width, grapheme_width, icon_glyph, truncate_graphemes, wrap_graphemes,
 };
 pub use grid::{Cell, CellGrid, Rect};
-pub use layout::{
-    ActivePane, CaretState, FocusOrder, HitMap, RenderOptions, RenderResult, ScrollbarMetrics,
-    measure_node_height, render_node, render_shell,
-};
 pub use render::{TermOptions, render_document, render_graph, render_plain};
 
 #[cfg(test)]
 mod doc_tests;
-#[cfg(test)]
-mod tests;

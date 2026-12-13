@@ -1,14 +1,11 @@
-//! Relative luminance, contrast ratio, and theme floor validation.
+//! Exhaustive multi-surface WCAG 2.x contrast, OKLCH lightness separation, and
+//! lexical-role distinctness validation for [`Theme`].
 //!
-//! All functions in this module are pure and never panic; callers validate custom
-//! or built-in [`Theme`]s via [`assert_wcag_floors`] or [`assert_wcag_aa_floors`],
-//! returning `Result<(), WcagError>` listing every failing pair.
+//! All functions in this module are pure and never panic; callers validate
+//! built-in or custom themes via [`assert_wcag_aa_floors`], returning
+//! `Result<(), WcagError>` listing every failing invariant.
 
 use core::fmt;
-
-use crate::color::{Ground, Rgb};
-use crate::roles::{Fill, Syntax, Tone};
-use crate::theme::Theme;
 
 /// Computes WCAG 2.x relative luminance for an sRGB triple (`0.0` for black to `1.0` for white).
 #[must_use]
@@ -31,10 +28,30 @@ pub fn contrast(a: Rgb, b: Rgb) -> f64 {
     (lum_a.max(lum_b) + 0.05) / (lum_a.min(lum_b) + 0.05)
 }
 
-/// A single contrast floor violation discovered by [`assert_wcag_floors`].
+use crate::color::{Ground, Oklch, Rgb};
+use crate::roles::Syntax;
+use crate::theme::Theme;
+
+/// Minimum perceptual OKLCH lightness delta required between `controls.selected`
+/// and both `surfaces.base` and `surfaces.canvas`.
+pub const MIN_SELECTION_LIGHTNESS_DELTA: f64 = 0.045;
+
+/// Classification of a theme validation failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ViolationKind {
+    /// WCAG 2.x contrast ratio fell below its floor (`actual:1 < floor:1`).
+    ContrastRatio,
+    /// Perceptual OKLCH `|ΔL|` fell below its separation floor.
+    LightnessSeparation,
+    /// Two roles that must remain visually distinct collapsed to identical RGB values.
+    Distinctness,
+}
+
+/// A single validation violation discovered by [`assert_wcag_aa_floors`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WcagViolation {
     pub ground: Ground,
+    pub kind: ViolationKind,
     pub role: &'static str,
     pub against: &'static str,
     pub actual: f64,
@@ -43,15 +60,27 @@ pub struct WcagViolation {
 
 impl fmt::Display for WcagViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{:?}: {} against {} measured {:.2}:1 (floor {:.2}:1)",
-            self.ground, self.role, self.against, self.actual, self.floor
-        )
+        match self.kind {
+            ViolationKind::ContrastRatio => write!(
+                f,
+                "{:?}: {} against {} measured {:.2}:1 (floor {:.2}:1)",
+                self.ground, self.role, self.against, self.actual, self.floor
+            ),
+            ViolationKind::LightnessSeparation => write!(
+                f,
+                "{:?}: {} against {} measured OKLCH |ΔL|={:.4} (floor {:.3})",
+                self.ground, self.role, self.against, self.actual, self.floor
+            ),
+            ViolationKind::Distinctness => write!(
+                f,
+                "{:?}: {} must remain distinct from {}",
+                self.ground, self.role, self.against
+            ),
+        }
     }
 }
 
-/// Collection of contrast floor violations returned by [`assert_wcag_floors`].
+/// Collection of theme contrast, separation, and distinctness violations.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WcagError {
     pub violations: Vec<WcagViolation>,
@@ -59,7 +88,7 @@ pub struct WcagError {
 
 impl fmt::Display for WcagError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "contrast floor check failed: ")?;
+        write!(f, "theme WCAG check failed: ")?;
         for (idx, violation) in self.violations.iter().enumerate() {
             if idx > 0 {
                 write!(f, "; ")?;
@@ -72,38 +101,15 @@ impl fmt::Display for WcagError {
 
 impl std::error::Error for WcagError {}
 
-fn tone_name(tone: Tone) -> &'static str {
-    match tone {
-        Tone::Plain => "Tone::Plain",
-        Tone::Strong => "Tone::Strong",
-        Tone::Command => "Tone::Command",
-        Tone::Muted => "Tone::Muted",
-        Tone::Faint => "Tone::Faint",
-        Tone::Done => "Tone::Done",
-        Tone::Failed => "Tone::Failed",
-        Tone::Running => "Tone::Running",
-        Tone::NeedsYou => "Tone::NeedsYou",
-        Tone::Caution => "Tone::Caution",
-        Tone::Added => "Tone::Added",
-        Tone::Removed => "Tone::Removed",
-        Tone::Code(syntax) => syntax_name(syntax),
-    }
+/// Returns the absolute perceptual OKLCH lightness difference `|L(a) - L(b)|`.
+#[must_use]
+pub fn oklch_lightness_delta(a: Rgb, b: Rgb) -> f64 {
+    let la = f64::from(Oklch::from_srgb(a).l);
+    let lb = f64::from(Oklch::from_srgb(b).l);
+    (la - lb).abs()
 }
 
-fn syntax_name(syntax: Syntax) -> &'static str {
-    match syntax {
-        Syntax::Keyword => "Syntax::Keyword",
-        Syntax::Type => "Syntax::Type",
-        Syntax::Function => "Syntax::Function",
-        Syntax::Text => "Syntax::Text",
-        Syntax::Number => "Syntax::Number",
-        Syntax::Comment => "Syntax::Comment",
-        Syntax::Attribute => "Syntax::Attribute",
-        Syntax::Macro => "Syntax::Macro",
-    }
-}
-
-fn check_min(
+fn check_contrast(
     violations: &mut Vec<WcagViolation>,
     ground: Ground,
     role: &'static str,
@@ -116,6 +122,7 @@ fn check_min(
     if actual < floor {
         violations.push(WcagViolation {
             ground,
+            kind: ViolationKind::ContrastRatio,
             role,
             against,
             actual,
@@ -124,148 +131,398 @@ fn check_min(
     }
 }
 
-#[derive(Clone, Copy)]
-struct Floors {
-    ground_text: f64,
-    fill_text: f64,
-    comment_ground: f64,
-    comment_code: f64,
-    faint_ground: f64,
-    focus_ground: f64,
-    pill_ink: f64,
-}
-
-fn check_with_floors(theme: &Theme, floors: Floors) -> Result<(), WcagError> {
-    let mut violations = Vec::new();
-    let ground = theme.ground;
-    let page_ground = theme.page.ground;
-
-    check_min(
-        &mut violations,
-        ground,
-        "Page::ink",
-        "Page::ground",
-        theme.page.ink,
-        page_ground,
-        floors.ground_text,
-    );
-    check_min(
-        &mut violations,
-        ground,
-        "Page::focus",
-        "Page::ground",
-        theme.page.focus,
-        page_ground,
-        floors.focus_ground,
-    );
-
-    let faint_contrast = contrast(theme.tones.faint, page_ground);
-    if faint_contrast < floors.faint_ground {
+fn check_lightness_delta(
+    violations: &mut Vec<WcagViolation>,
+    ground: Ground,
+    role: &'static str,
+    against: &'static str,
+    a: Rgb,
+    b: Rgb,
+    floor: f64,
+) {
+    let actual = oklch_lightness_delta(a, b);
+    if actual < floor {
         violations.push(WcagViolation {
             ground,
-            role: "Tone::Faint",
-            against: "Page::ground",
-            actual: faint_contrast,
-            floor: floors.faint_ground,
+            kind: ViolationKind::LightnessSeparation,
+            role,
+            against,
+            actual,
+            floor,
         });
     }
+}
 
-    for colored in Tone::COLORED {
-        if let Some(fg) = theme.tone_rgb(colored) {
-            let role = tone_name(colored);
-            let on_ground = contrast(fg, page_ground);
-            if on_ground < floors.ground_text {
-                violations.push(WcagViolation {
-                    ground,
-                    role,
-                    against: "Page::ground",
-                    actual: on_ground,
-                    floor: floors.ground_text,
-                });
-            }
-            if on_ground <= faint_contrast {
-                violations.push(WcagViolation {
-                    ground,
-                    role,
-                    against: "Page::ground (> Tone::Faint)",
-                    actual: on_ground,
-                    floor: faint_contrast,
-                });
-            }
+fn check_distinct(
+    violations: &mut Vec<WcagViolation>,
+    ground: Ground,
+    role: &'static str,
+    against: &'static str,
+    a: Rgb,
+    b: Rgb,
+) {
+    if a == b {
+        violations.push(WcagViolation {
+            ground,
+            kind: ViolationKind::Distinctness,
+            role,
+            against,
+            actual: 0.0,
+            floor: 1.0,
+        });
+    }
+}
 
-            for (fill, fill_name) in [
-                (Fill::Tint, "Fill::Tint"),
-                (Fill::Selection, "Fill::Selection"),
-                (Fill::Code, "Fill::Code"),
-            ] {
-                if let Some(bg) = theme.fill_rgb(fill) {
-                    check_min(
-                        &mut violations,
-                        ground,
-                        role,
-                        fill_name,
-                        fg,
-                        bg,
-                        floors.fill_text,
-                    );
-                }
-            }
+const DATAVIZ_NAMES: [&str; 8] = [
+    "dataviz.series[0]",
+    "dataviz.series[1]",
+    "dataviz.series[2]",
+    "dataviz.series[3]",
+    "dataviz.series[4]",
+    "dataviz.series[5]",
+    "dataviz.series[6]",
+    "dataviz.series[7]",
+];
 
-            check_min(
+fn syntax_name(role: Syntax) -> &'static str {
+    match role {
+        Syntax::Keyword => "Syntax::Keyword",
+        Syntax::Type => "Syntax::Type",
+        Syntax::Function => "Syntax::Function",
+        Syntax::String => "Syntax::String",
+        Syntax::Number => "Syntax::Number",
+        Syntax::Comment => "Syntax::Comment",
+        Syntax::Attribute => "Syntax::Attribute",
+        Syntax::Macro => "Syntax::Macro",
+    }
+}
+
+/// Verifies all multi-surface WCAG AA (and AAA body for `high_contrast`) floors,
+/// OKLCH selection separation, focus-ring distinctness, 8-way syntax
+/// distinctness, and data-visualization series contrast for `theme`.
+#[must_use = "WCAG validation result must be checked"]
+pub fn assert_wcag_aa_floors(theme: &Theme) -> Result<(), WcagError> {
+    let mut violations = Vec::new();
+    let g = theme.ground;
+    let body_floor = if theme.high_contrast { 7.0 } else { 4.5 };
+
+    // 1. Ink hierarchy against all 4 content surfaces (`canvas`, `base`, `subtle`, `overlay`).
+    let content_surfaces = [
+        ("surfaces.canvas", theme.surfaces.canvas),
+        ("surfaces.base", theme.surfaces.base),
+        ("surfaces.subtle", theme.surfaces.subtle),
+        ("surfaces.overlay", theme.surfaces.overlay),
+    ];
+    for (surface_name, bg) in content_surfaces {
+        check_contrast(
+            &mut violations,
+            g,
+            "ink.primary",
+            surface_name,
+            theme.ink.primary,
+            bg,
+            10.0,
+        );
+        check_contrast(
+            &mut violations,
+            g,
+            "ink.body",
+            surface_name,
+            theme.ink.body,
+            bg,
+            body_floor,
+        );
+        check_contrast(
+            &mut violations,
+            g,
+            "ink.muted",
+            surface_name,
+            theme.ink.muted,
+            bg,
+            4.5,
+        );
+    }
+
+    // 2. Semantic ToneTriplet foregrounds on `base`, `subtle`, `overlay`, and their own `bg`.
+    // 3. `ink.inverse` against every ToneTriplet solid and `controls.primary_bg`.
+    let tone_entries = [
+        (
+            "tones.accent.fg",
+            "tones.accent.bg",
+            "tones.accent.solid",
+            theme.tones.accent,
+        ),
+        (
+            "tones.success.fg",
+            "tones.success.bg",
+            "tones.success.solid",
+            theme.tones.success,
+        ),
+        (
+            "tones.warning.fg",
+            "tones.warning.bg",
+            "tones.warning.solid",
+            theme.tones.warning,
+        ),
+        (
+            "tones.danger.fg",
+            "tones.danger.bg",
+            "tones.danger.solid",
+            theme.tones.danger,
+        ),
+        (
+            "tones.info.fg",
+            "tones.info.bg",
+            "tones.info.solid",
+            theme.tones.info,
+        ),
+    ];
+    for (fg_name, bg_name, solid_name, triplet) in tone_entries {
+        for (surface_name, bg) in [
+            ("surfaces.base", theme.surfaces.base),
+            ("surfaces.subtle", theme.surfaces.subtle),
+            ("surfaces.overlay", theme.surfaces.overlay),
+        ] {
+            check_contrast(
                 &mut violations,
-                ground,
-                "FillColors::pill_ink",
-                role,
-                theme.fills.pill_ink,
+                g,
+                fg_name,
+                surface_name,
+                triplet.fg,
+                bg,
+                4.5,
+            );
+        }
+        check_contrast(
+            &mut violations,
+            g,
+            fg_name,
+            bg_name,
+            triplet.fg,
+            triplet.bg,
+            4.5,
+        );
+        check_contrast(
+            &mut violations,
+            g,
+            "ink.inverse",
+            solid_name,
+            theme.ink.inverse,
+            triplet.solid,
+            4.5,
+        );
+    }
+
+    check_contrast(
+        &mut violations,
+        g,
+        "ink.inverse",
+        "controls.primary_bg",
+        theme.ink.inverse,
+        theme.controls.primary_bg,
+        4.5,
+    );
+    for (bg_name, bg) in [
+        ("controls.primary_bg", theme.controls.primary_bg),
+        (
+            "controls.primary_highlight",
+            theme.controls.primary_highlight,
+        ),
+        ("controls.primary_active", theme.controls.primary_active),
+    ] {
+        check_contrast(
+            &mut violations,
+            g,
+            "controls.primary_ink",
+            bg_name,
+            theme.controls.primary_ink,
+            bg,
+            4.5,
+        );
+    }
+
+    // 4. Focus ring contrast across all 5 surfaces + `tones.accent.bg`, and semantic distinctness.
+    for (bg_name, bg) in [
+        ("surfaces.canvas", theme.surfaces.canvas),
+        ("surfaces.base", theme.surfaces.base),
+        ("surfaces.subtle", theme.surfaces.subtle),
+        ("surfaces.raised", theme.surfaces.raised),
+        ("surfaces.overlay", theme.surfaces.overlay),
+        ("tones.accent.bg", theme.tones.accent.bg),
+    ] {
+        check_contrast(
+            &mut violations,
+            g,
+            "borders.focus",
+            bg_name,
+            theme.borders.focus,
+            bg,
+            3.0,
+        );
+    }
+    check_distinct(
+        &mut violations,
+        g,
+        "borders.focus",
+        "tones.warning.solid",
+        theme.borders.focus,
+        theme.tones.warning.solid,
+    );
+    check_distinct(
+        &mut violations,
+        g,
+        "borders.focus",
+        "tones.warning.border",
+        theme.borders.focus,
+        theme.tones.warning.border,
+    );
+    check_distinct(
+        &mut violations,
+        g,
+        "borders.focus",
+        "tones.danger.solid",
+        theme.borders.focus,
+        theme.tones.danger.solid,
+    );
+    check_distinct(
+        &mut violations,
+        g,
+        "borders.focus",
+        "tones.danger.border",
+        theme.borders.focus,
+        theme.tones.danger.border,
+    );
+    check_distinct(
+        &mut violations,
+        g,
+        "borders.focus",
+        "tones.accent.solid",
+        theme.borders.focus,
+        theme.tones.accent.solid,
+    );
+    check_distinct(
+        &mut violations,
+        g,
+        "borders.focus",
+        "tones.accent.border",
+        theme.borders.focus,
+        theme.tones.accent.border,
+    );
+    check_distinct(
+        &mut violations,
+        g,
+        "borders.focus",
+        "controls.selected_border",
+        theme.borders.focus,
+        theme.controls.selected_border,
+    );
+
+    // 5. Strong structural border against `surfaces.base`.
+    check_contrast(
+        &mut violations,
+        g,
+        "borders.strong",
+        "surfaces.base",
+        theme.borders.strong,
+        theme.surfaces.base,
+        3.0,
+    );
+
+    // 6. Perceptual OKLCH lightness separation for `controls.selected`.
+    check_lightness_delta(
+        &mut violations,
+        g,
+        "controls.selected",
+        "surfaces.base",
+        theme.controls.selected,
+        theme.surfaces.base,
+        MIN_SELECTION_LIGHTNESS_DELTA,
+    );
+    check_lightness_delta(
+        &mut violations,
+        g,
+        "controls.selected",
+        "surfaces.canvas",
+        theme.controls.selected,
+        theme.surfaces.canvas,
+        MIN_SELECTION_LIGHTNESS_DELTA,
+    );
+
+    // 7. All 8 SyntaxPalette roles >= 4.5:1 on `surfaces.subtle` and pairwise distinct.
+    for (idx, &role) in Syntax::ALL.iter().enumerate() {
+        let fg = theme.syntax.color(role);
+        let role_name = syntax_name(role);
+        check_contrast(
+            &mut violations,
+            g,
+            role_name,
+            "surfaces.subtle",
+            fg,
+            theme.surfaces.subtle,
+            4.5,
+        );
+        for &other in &Syntax::ALL[idx + 1..] {
+            check_distinct(
+                &mut violations,
+                g,
+                role_name,
+                syntax_name(other),
                 fg,
-                floors.pill_ink,
+                theme.syntax.color(other),
             );
         }
     }
 
-    check_min(
+    // 8. DiffPalette foregrounds against line wash and inline emphasis fills.
+    check_contrast(
         &mut violations,
-        ground,
-        "Tone::Added",
-        "Fill::Added",
-        theme.tones.added,
-        theme.fills.added,
-        floors.fill_text,
+        g,
+        "diff.added_fg",
+        "diff.added_bg",
+        theme.diff.added_fg,
+        theme.diff.added_bg,
+        4.5,
     );
-    check_min(
+    check_contrast(
         &mut violations,
-        ground,
-        "Tone::Removed",
-        "Fill::Removed",
-        theme.tones.removed,
-        theme.fills.removed,
-        floors.fill_text,
+        g,
+        "diff.added_fg",
+        "diff.added_emphasis",
+        theme.diff.added_fg,
+        theme.diff.added_emphasis,
+        4.5,
+    );
+    check_contrast(
+        &mut violations,
+        g,
+        "diff.removed_fg",
+        "diff.removed_bg",
+        theme.diff.removed_fg,
+        theme.diff.removed_bg,
+        4.5,
+    );
+    check_contrast(
+        &mut violations,
+        g,
+        "diff.removed_fg",
+        "diff.removed_emphasis",
+        theme.diff.removed_fg,
+        theme.diff.removed_emphasis,
+        4.5,
     );
 
-    for syntax in Syntax::ALL {
-        let fg = theme.syntax_rgb(syntax);
-        let role = syntax_name(syntax);
-        let (ground_floor, code_floor) = match syntax {
-            Syntax::Comment => (floors.comment_ground, floors.comment_code),
-            _ => (floors.ground_text, floors.fill_text),
-        };
-        check_min(
+    // 9. DataVizPalette series graphical contrast against `surfaces.base`
+    //    (>= 3.0:1 standard, >= 4.5:1 high-contrast).
+    let dataviz_floor = if theme.high_contrast { 4.5 } else { 3.0 };
+    for (&series_name, &series_color) in DATAVIZ_NAMES.iter().zip(theme.dataviz.series.iter()) {
+        check_contrast(
             &mut violations,
-            ground,
-            role,
-            "Page::ground",
-            fg,
-            page_ground,
-            ground_floor,
-        );
-        check_min(
-            &mut violations,
-            ground,
-            role,
-            "Fill::Code",
-            fg,
-            theme.fills.code,
-            code_floor,
+            g,
+            series_name,
+            "surfaces.base",
+            series_color,
+            theme.surfaces.base,
+            dataviz_floor,
         );
     }
 
@@ -274,30 +531,4 @@ fn check_with_floors(theme: &Theme, floors: Floors) -> Result<(), WcagError> {
     } else {
         Err(WcagError { violations })
     }
-}
-
-/// Verifies WCAG 2.x AA contrast floors for `theme` without panicking.
-#[must_use = "contrast validation result must be checked"]
-pub fn assert_wcag_floors(theme: &Theme) -> Result<(), WcagError> {
-    assert_wcag_aa_floors(theme)
-}
-
-/// Verifies strict WCAG 2.x AA contrast floors for `theme`:
-/// - `>= 4.5:1` for every text token (including `Tone::Muted`, `Tone::Done`,
-///   and `Syntax::Comment`) on `Page::ground` and on every fill it can sit on;
-/// - `>= 3.0:1` for graphical strokes (`Tone::Faint`, `Page::focus`).
-#[must_use = "WCAG AA validation result must be checked"]
-pub fn assert_wcag_aa_floors(theme: &Theme) -> Result<(), WcagError> {
-    check_with_floors(
-        theme,
-        Floors {
-            ground_text: 4.5,
-            fill_text: 4.5,
-            comment_ground: 4.5,
-            comment_code: 4.5,
-            faint_ground: 3.0,
-            focus_ground: 3.0,
-            pill_ink: 4.5,
-        },
-    )
 }

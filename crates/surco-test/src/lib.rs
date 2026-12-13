@@ -1,5 +1,5 @@
-//! Cross-surface golden harness, reusable story guards, and headless host
-//! drivers for Surco and downstream products.
+//! Cross-surface golden snapshot harness, reusable quality guards, and
+//! pseudo-terminal driver for Surco and downstream CLI/TUI products.
 
 #![deny(unsafe_code)]
 #![deny(
@@ -10,20 +10,17 @@
 )]
 #![cfg_attr(test, allow(clippy::unreachable))]
 
-#[cfg(feature = "browser")]
-pub mod browser;
 pub mod driver;
 pub mod golden;
 pub mod guards;
 
-#[cfg(feature = "browser")]
-pub use browser::{Browser, BrowserDriver, LocalServer};
-pub use driver::TerminalDriver;
+pub use driver::PtyDriver;
 pub use golden::{
-    ALL_ENVIRONMENTS, DEFAULT_BLESS_ENV, ENVIRONMENTS, Environment, GoldenSuite, RICH,
-    assert_golden_with_env, escape_visible, render_cells_env, render_cells_env_with_theme,
+    ALL_ENVIRONMENTS, DEFAULT_BLESS_ENV, Environment, GoldenSuite, assert_golden_with_env,
+    escape_visible, render_terminal_env, render_terminal_env_with_theme,
 };
 pub use guards::{
-    check_ascii, check_boxes, check_contrast, check_facts, check_legend, check_plain, check_region,
-    check_screen_boxes, check_story_guards, check_width,
+    check_ascii, check_contrast, check_facts, check_html_safety, check_plain,
+    check_specimen_guards, check_width,
 };
+pub use tempfile::TempDir;

@@ -1,8 +1,0 @@
-  ␛[38;2;176;59;43merror␛[0m  ␛[1;38;2;14;12;18mE001␛[0m  manifest check failed
-    ␛[38;2;104;98;94m-->␛[0m crates/surco-core/Cargo.toml:12:1
-     ␛[1;38;2;14;12;18mhelp:␛[0m remove the disallowed dependency and re-run checks
-
-  ␛[38;2;104;98;94minfo␛[0m  compilation cache warmed
-
-␛[38;2;176;59;43merror:␛[0m cannot publish workspace crate
-  ␛[38;2;104;98;94mpublish = false is set␛[0m
