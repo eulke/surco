@@ -2,6 +2,17 @@
 
 All notable changes to Surco are documented in this file. Tags never move; before `1.0.0`, breaking changes are listed first in each release section.
 
+## [0.4.1] - 2026-12-12
+
+### Fixed
+- fix(desktop,tui,tty,cli): fix terminal width, graphemes, paste, suspend, and desktop list/field/overlay bugs
+- fix(test): enforce blocking sockets, bounded HTTP header draining, and all-features clippy hygiene
+- fix(web): key virtual spacers, disable scroll anchoring, and stabilize Safari live session
+- fix(web): relative subpath bundles, canonical CSP, guarded input, and virtualized scroll
+
+### Changed
+- test(studio): validate live PTY 45/160-col layout via vt100 for Windows ConPTY compatibility
+
 ## [0.4.0] - 2026-12-12
 
 ### Breaking Changes
