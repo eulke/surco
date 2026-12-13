@@ -407,6 +407,187 @@ pub fn quantize(rgb: Rgb, depth: ColorDepth) -> TermColor {
     }
 }
 
+/// Quantized terminal surface palette mapped from [`surco_tokens::v2::SurfacePalette`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermSurfacePalette {
+    pub canvas: TermColor,
+    pub base: TermColor,
+    pub subtle: TermColor,
+    pub raised: TermColor,
+    pub overlay: TermColor,
+}
+
+/// Quantized terminal ink palette mapped from [`surco_tokens::v2::InkPalette`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermInkPalette {
+    pub primary: TermColor,
+    pub body: TermColor,
+    pub muted: TermColor,
+    pub disabled: TermColor,
+    pub inverse: TermColor,
+}
+
+/// Quantized terminal border palette mapped from [`surco_tokens::v2::BorderPalette`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermBorderPalette {
+    pub subtle: TermColor,
+    pub default: TermColor,
+    pub strong: TermColor,
+    pub focus: TermColor,
+}
+
+/// Quantized terminal interactive control palette mapped from [`surco_tokens::v2::ControlPalette`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermControlPalette {
+    pub highlight: TermColor,
+    pub active: TermColor,
+    pub selected: TermColor,
+    pub selected_border: TermColor,
+    pub primary_bg: TermColor,
+    pub primary_ink: TermColor,
+}
+
+/// Quantized four-slot semantic tone triplet for terminal hosts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermToneTriplet {
+    pub solid: TermColor,
+    pub fg: TermColor,
+    pub bg: TermColor,
+    pub border: TermColor,
+}
+
+/// Quantized chromatic tone triplets mapped from [`surco_tokens::v2::SemanticTones`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermSemanticTones {
+    pub accent: TermToneTriplet,
+    pub info: TermToneTriplet,
+    pub success: TermToneTriplet,
+    pub warning: TermToneTriplet,
+    pub danger: TermToneTriplet,
+}
+
+/// Quantized code diff palette mapped from [`surco_tokens::v2::DiffPalette`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermDiffPalette {
+    pub added_fg: TermColor,
+    pub added_bg: TermColor,
+    pub added_emphasis: TermColor,
+    pub removed_fg: TermColor,
+    pub removed_bg: TermColor,
+    pub removed_emphasis: TermColor,
+}
+
+/// Quantized syntax highlighting palette mapped from [`surco_tokens::v2::SyntaxPalette`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermSyntaxPalette {
+    pub keyword: TermColor,
+    pub ty: TermColor,
+    pub function: TermColor,
+    pub string: TermColor,
+    pub number: TermColor,
+    pub comment: TermColor,
+    pub attribute: TermColor,
+    pub macro_name: TermColor,
+}
+
+/// Complete quantized terminal palette derived from a [`Theme`] and [`ColorDepth`].
+///
+/// Native terminal consumers map `TermColor` 1:1 into their terminal style types
+/// without duplicating perceptual OKLCH quantization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TermPalette {
+    pub depth: ColorDepth,
+    pub surfaces: TermSurfacePalette,
+    pub ink: TermInkPalette,
+    pub borders: TermBorderPalette,
+    pub controls: TermControlPalette,
+    pub tones: TermSemanticTones,
+    pub diff: TermDiffPalette,
+    pub syntax: TermSyntaxPalette,
+    pub dataviz: [TermColor; 8],
+}
+
+impl TermPalette {
+    /// Quantizes every semantic slot of `theme` once for `depth`.
+    #[must_use]
+    pub fn from_theme(theme: &Theme, depth: ColorDepth) -> Self {
+        let q = |rgb: Rgb| quantize(rgb, depth);
+        let qt = |t: surco_tokens::v2::ToneTriplet| TermToneTriplet {
+            solid: q(t.solid),
+            fg: q(t.fg),
+            bg: q(t.bg),
+            border: q(t.border),
+        };
+        let s = theme.dataviz.series;
+        Self {
+            depth,
+            surfaces: TermSurfacePalette {
+                canvas: q(theme.surfaces.canvas),
+                base: q(theme.surfaces.base),
+                subtle: q(theme.surfaces.subtle),
+                raised: q(theme.surfaces.raised),
+                overlay: q(theme.surfaces.overlay),
+            },
+            ink: TermInkPalette {
+                primary: q(theme.ink.primary),
+                body: q(theme.ink.body),
+                muted: q(theme.ink.muted),
+                disabled: q(theme.ink.disabled),
+                inverse: q(theme.ink.inverse),
+            },
+            borders: TermBorderPalette {
+                subtle: q(theme.borders.subtle),
+                default: q(theme.borders.default),
+                strong: q(theme.borders.strong),
+                focus: q(theme.borders.focus),
+            },
+            controls: TermControlPalette {
+                highlight: q(theme.controls.highlight),
+                active: q(theme.controls.active),
+                selected: q(theme.controls.selected),
+                selected_border: q(theme.controls.selected_border),
+                primary_bg: q(theme.controls.primary_bg),
+                primary_ink: q(theme.controls.primary_ink),
+            },
+            tones: TermSemanticTones {
+                accent: qt(theme.tones.accent),
+                info: qt(theme.tones.info),
+                success: qt(theme.tones.success),
+                warning: qt(theme.tones.warning),
+                danger: qt(theme.tones.danger),
+            },
+            diff: TermDiffPalette {
+                added_fg: q(theme.diff.added_fg),
+                added_bg: q(theme.diff.added_bg),
+                added_emphasis: q(theme.diff.added_emphasis),
+                removed_fg: q(theme.diff.removed_fg),
+                removed_bg: q(theme.diff.removed_bg),
+                removed_emphasis: q(theme.diff.removed_emphasis),
+            },
+            syntax: TermSyntaxPalette {
+                keyword: q(theme.syntax.keyword),
+                ty: q(theme.syntax.ty),
+                function: q(theme.syntax.function),
+                string: q(theme.syntax.string),
+                number: q(theme.syntax.number),
+                comment: q(theme.syntax.comment),
+                attribute: q(theme.syntax.attribute),
+                macro_name: q(theme.syntax.macro_name),
+            },
+            dataviz: [
+                q(s[0]),
+                q(s[1]),
+                q(s[2]),
+                q(s[3]),
+                q(s[4]),
+                q(s[5]),
+                q(s[6]),
+                q(s[7]),
+            ],
+        }
+    }
+}
+
 /// Alpha-blends a translucent [`Rgba`] over opaque `backdrop` in sRGB space.
 #[must_use]
 pub fn blend_over(fg: Rgba, backdrop: Rgb) -> Rgb {

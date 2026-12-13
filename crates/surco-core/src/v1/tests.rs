@@ -1301,18 +1301,16 @@ fn session_drives_app_effects_mailbox_memo_prompt_and_safe_external_links() {
         HostEffect::open_external(Link::parse("mailto:ops@surco.example").expect("mailto"))
             .is_some()
     );
-    assert!(
-        HostEffect::open_external(Link::parse("https:///").expect("empty authority")).is_none()
-    );
-    assert!(
-        HostEffect::open_external(Link::parse("https://?q=1").expect("query-only authority"))
-            .is_none()
-    );
+    assert!(Link::parse("https:///").is_none());
+    assert!(Link::parse("https://?q=1").is_none());
     assert!(
         HostEffect::open_external(Link::parse("http://insecure.example").expect("http")).is_none()
     );
     assert!(HostEffect::open_external(Link::file("/etc/passwd")).is_none());
     assert!(HostEffect::open_external(Link::within("top")).is_none());
+    assert!(
+        HostEffect::open_external(Link::parse("docs/tokens.html").expect("relative")).is_none()
+    );
 
     // Inline Prompt contract test.
     struct ConfirmPrompt;

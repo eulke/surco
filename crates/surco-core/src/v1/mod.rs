@@ -8,10 +8,13 @@
 pub mod app;
 pub mod chart;
 pub mod components;
+pub mod doc;
 pub mod env;
 pub mod flow;
+pub mod graph;
 pub mod icon;
 pub mod id;
+pub mod link;
 pub mod markdown;
 pub mod node;
 pub mod shell;
@@ -58,5 +61,7 @@ pub use text::{
     TextRun, TextSelection, WrapMode,
 };
 
+#[cfg(test)]
+mod doc_tests;
 #[cfg(test)]
 mod tests;

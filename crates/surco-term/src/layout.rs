@@ -445,15 +445,7 @@ pub fn measure_node_height(node: &Node, width: u16) -> u16 {
         Node::Empty => 0,
         Node::Spacer | Node::Icon { .. } | Node::Divider { .. } | Node::Badge { .. } => 1,
         Node::Text { content, wrap, .. } => measure_text_height(content, *wrap, width),
-        Node::Heading {
-            title, subtitle, ..
-        } => {
-            let t = measure_node_height(title, width).max(1);
-            let s = subtitle
-                .as_deref()
-                .map_or(0, |sub| measure_node_height(sub, width));
-            t.saturating_add(s)
-        }
+        Node::Heading { subtitle, .. } => 1 + u16::from(subtitle.is_some()),
         Node::Button { .. } => 1,
         Node::TextInput { kind, .. } => match kind {
             InputKind::Multiline => 3,
@@ -474,9 +466,9 @@ pub fn measure_node_height(node: &Node, width: u16) -> u16 {
             padding,
             ..
         } => {
-            let bordered = !matches!(surface, CardSurface::Plain);
+            let bordered = !matches!(surface, CardSurface::Plain) && width >= 2;
             let inset = u16::from(bordered);
-            let pad = if bordered {
+            let pad = if bordered && width > 4 {
                 space_cells(*padding).min(1)
             } else {
                 0
@@ -519,6 +511,7 @@ pub fn measure_node_height(node: &Node, width: u16) -> u16 {
             2u16.saturating_add(p_h)
         }
         Node::Callout {
+            icon,
             title,
             body,
             actions,
@@ -528,7 +521,12 @@ pub fn measure_node_height(node: &Node, width: u16) -> u16 {
             let t_h = title
                 .as_deref()
                 .map_or(0, |t| measure_node_height(t, inner_w));
-            let b_h = measure_node_height(body, inner_w);
+            let body_w = if title.is_none() && icon.is_some() {
+                inner_w.saturating_sub(2).max(1)
+            } else {
+                inner_w
+            };
+            let b_h = measure_node_height(body, body_w);
             let a_h = u16::from(!actions.is_empty());
             t_h.saturating_add(b_h).saturating_add(a_h).max(1)
         }
@@ -603,7 +601,8 @@ pub fn measure_node_height(node: &Node, width: u16) -> u16 {
             children,
             ..
         } => {
-            let pad = space_cells(*padding).min(1);
+            let raw_pad = space_cells(*padding).min(1);
+            let pad = if width <= 4 { 0 } else { raw_pad };
             let inner_w = width.saturating_sub(pad.saturating_mul(2)).max(1);
             let g = space_cells(*gap);
             match axis {
@@ -697,8 +696,12 @@ pub fn measure_node_height(node: &Node, width: u16) -> u16 {
             child,
             ..
         } => {
-            let pad = space_cells(*padding).min(1);
             let clamped = apply_measure(width, *max_width);
+            let pad = if clamped <= 4 {
+                0
+            } else {
+                space_cells(*padding).min(1)
+            };
             let inner_w = clamped.saturating_sub(pad.saturating_mul(2)).max(1);
             measure_node_height(child, inner_w).saturating_add(pad.saturating_mul(2))
         }
@@ -1020,13 +1023,15 @@ fn paint_notices(ctx: &mut PaintCtx<'_>, rect: Rect, notices: &[surco_core::v1::
         ctx.grid.fill_rect(row_rect, style);
         let mut msg = sanitize_inline_text(&notice.title);
         if let Some(body) = &notice.body {
-            msg.push_str(" — ");
+            msg.push(' ');
+            msg.push_str(ctx.glyphs.em_dash());
+            msg.push(' ');
             msg.push_str(&sanitize_inline_text(body));
         }
         let mut action_w = 0u16;
         if let Some(act) = &notice.action {
             let act_txt = format!(" [{}] ", sanitize_inline_text(&act.label));
-            let w = display_width(&act_txt) as u16;
+            let w = display_width(&act_txt).min(usize::from(u16::MAX)) as u16;
             if w > 0 && w < rect.width {
                 action_w = w;
                 let ax = rect.right().saturating_sub(action_w);
@@ -1438,14 +1443,16 @@ fn paint_node(ctx: &mut PaintCtx<'_>, node: &Node, rect: Rect) {
             drop_target,
             child,
         } => {
-            let pad = space_cells(*padding).min(1);
             let target_w = apply_measure(rect.width, *max_width);
+            let base_pad = space_cells(*padding).min(1);
+            let pad_x = if target_w <= 4 { 0 } else { base_pad };
+            let pad_y = if rect.height <= 2 { 0 } else { base_pad };
             let dx = rect.width.saturating_sub(target_w) / 2;
             let frame_rect = Rect::new(rect.x + dx, rect.y, target_w, rect.height);
             if let Some(dt) = drop_target {
                 ctx.register_hit(dt.id.clone(), frame_rect);
             }
-            let inner = frame_rect.inset(pad, pad);
+            let inner = frame_rect.inset(pad_x, pad_y);
             paint_node(ctx, child, inner);
         }
         Node::ScrollArea {
@@ -1675,7 +1682,7 @@ fn paint_node(ctx: &mut PaintCtx<'_>, node: &Node, rect: Rect) {
             let trail_w = if trail_str.is_empty() {
                 0
             } else {
-                (display_width(&trail_str) as u16).min(rect.width / 2)
+                (display_width(&trail_str).min(usize::from(u16::MAX)) as u16).min(rect.width / 2)
             };
             let title_w = rect.width.saturating_sub(trail_w + u16::from(trail_w > 0));
             let title_str = flatten_node_inline(title, ctx.glyphs);
@@ -1771,7 +1778,7 @@ fn paint_node(ctx: &mut PaintCtx<'_>, node: &Node, rect: Rect) {
 
             let bordered =
                 !matches!(surface, CardSurface::Plain) && rect.width >= 2 && rect.height >= 2;
-            let pad = if bordered {
+            let pad = if bordered && rect.width > 4 {
                 space_cells(*padding).min(1)
             } else {
                 0
@@ -2002,8 +2009,10 @@ fn paint_node(ctx: &mut PaintCtx<'_>, node: &Node, rect: Rect) {
                     if ax >= rect.right() {
                         break;
                     }
-                    let aw = (display_width(&flatten_node_inline(act, ctx.glyphs)) as u16 + 4)
-                        .min(rect.right().saturating_sub(ax));
+                    let aw = (display_width(&flatten_node_inline(act, ctx.glyphs))
+                        .min(usize::from(u16::MAX) - 4) as u16
+                        + 4)
+                    .min(rect.right().saturating_sub(ax));
                     paint_node(ctx, act, Rect::new(ax, y, aw, 1));
                     ax = ax.saturating_add(aw).saturating_add(1);
                 }
@@ -2169,8 +2178,10 @@ fn paint_stack(
     padding: Space,
     children: &[surco_core::v1::StackItem],
 ) {
-    let pad = space_cells(padding).min(1);
-    let inner = rect.inset(pad.min(rect.width / 2), pad.min(rect.height / 2));
+    let raw_pad = space_cells(padding).min(1);
+    let pad_x = if rect.width <= 4 { 0 } else { raw_pad };
+    let pad_y = if rect.height <= 2 { 0 } else { raw_pad };
+    let inner = rect.inset(pad_x, pad_y);
     if inner.is_empty() || children.is_empty() {
         return;
     }

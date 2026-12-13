@@ -2,6 +2,7 @@
 //! orphan hygiene, corner-safe box drawing, overlay compositing, and live
 //! [`Node`] preview projection.
 
+use surco_core::v1::doc::{Block, CodeLine as DocCodeLine};
 use surco_core::v1::{CodeLine, Link, Node, NodeId, RichText, TextFill, TextRun};
 use surco_tokens::v2::{Theme, Tone};
 use unicode_segmentation::UnicodeSegmentation;
@@ -197,6 +198,15 @@ impl CellGrid {
         self.cells.get(idx)
     }
 
+    /// Sets `bg` on every cell in this grid that does not already carry an explicit background.
+    pub(crate) fn apply_fallback_bg(&mut self, bg: CellBg) {
+        for cell in &mut self.cells {
+            if cell.style.bg.is_none() {
+                cell.style.bg = Some(bg);
+            }
+        }
+    }
+
     /// Returns the slice of cells for row `y`, or `None` if `y >= height`.
     #[must_use]
     pub fn row(&self, y: u16) -> Option<&[Cell]> {
@@ -241,7 +251,8 @@ impl CellGrid {
     }
 
     /// Writes a single UAX #29 grapheme cluster at `(x, y)` with strict
-    /// wide-grapheme orphan clearing, returning the number of columns consumed (`0`, `1`, or `2`).
+    /// wide-grapheme orphan clearing, expanding `\t` into up to two single-column
+    /// spaces cleanly and returning the number of columns consumed (`0`, `1`, or `2`).
     pub fn put_grapheme(
         &mut self,
         x: u16,
@@ -253,6 +264,28 @@ impl CellGrid {
         let Some(idx) = self.index(x, y) else {
             return 0;
         };
+        if grapheme == "\t" {
+            self.clear_orphan_at(x, y);
+            self.cells[idx] = Cell {
+                symbol: String::from(" "),
+                width: 1,
+                style,
+                link: link.clone(),
+            };
+            if x.saturating_add(1) < self.width
+                && let Some(next_idx) = self.index(x + 1, y)
+            {
+                self.clear_orphan_at(x + 1, y);
+                self.cells[next_idx] = Cell {
+                    symbol: String::from(" "),
+                    width: 1,
+                    style,
+                    link,
+                };
+                return 2;
+            }
+            return 1;
+        }
         let w = grapheme_width(grapheme);
         if w == 0 {
             return 0;
@@ -520,39 +553,13 @@ impl CellGrid {
     /// as pure tokens for the host's active `theme` to style.
     #[must_use]
     pub fn to_preview_node(&self, _theme: &Theme) -> Node {
-        let mut code_lines = Vec::with_capacity(usize::from(self.height));
-        for y in 0..self.height {
-            let mut runs: Vec<TextRun> = Vec::new();
-            if let Some(row) = self.row(y) {
-                let mut cur_key: Option<(CellStyle, Option<Link>)> = None;
-                let mut buf = String::new();
-                for cell in row {
-                    if cell.is_continuation() {
-                        continue;
-                    }
-                    let key = (cell.style, cell.link.clone());
-                    if cur_key.as_ref() != Some(&key) {
-                        if let Some((style, link)) = cur_key.take()
-                            && !buf.is_empty()
-                        {
-                            runs.push(cell_style_to_text_run(
-                                core::mem::take(&mut buf),
-                                style,
-                                link,
-                            ));
-                        }
-                        cur_key = Some(key);
-                    }
-                    buf.push_str(&cell.symbol);
-                }
-                if let Some((style, link)) = cur_key
-                    && !buf.is_empty()
-                {
-                    runs.push(cell_style_to_text_run(buf, style, link));
-                }
-            }
-            code_lines.push(CodeLine::new(RichText { runs }));
-        }
+        let code_lines = (0..self.height)
+            .map(|y| {
+                CodeLine::new(RichText {
+                    runs: self.coalesce_row_runs(y),
+                })
+            })
+            .collect();
 
         Node::CodeBlock {
             id: NodeId::new("terminal-preview"),
@@ -563,6 +570,61 @@ impl CellGrid {
             lines: code_lines,
             virtual_window: None,
         }
+    }
+
+    /// Projects this styled [`CellGrid`] into a portable [`Block::CodeBlock`]
+    /// with coalesced semantic [`TextRun`] rows so static HTML and Markdown
+    /// showcases render live colored terminal previews without escape-sequence
+    /// round-tripping.
+    #[must_use]
+    pub fn to_preview_block(&self) -> Block {
+        let lines = (0..self.height)
+            .map(|y| {
+                DocCodeLine::new(RichText {
+                    runs: self.coalesce_row_runs(y),
+                })
+            })
+            .collect();
+        Block::CodeBlock {
+            title: None,
+            caption: None,
+            language: None,
+            lines,
+        }
+    }
+
+    fn coalesce_row_runs(&self, y: u16) -> Vec<TextRun> {
+        let mut runs = Vec::new();
+        let Some(row) = self.row(y) else {
+            return runs;
+        };
+        let mut cur_key: Option<(CellStyle, Option<Link>)> = None;
+        let mut buf = String::new();
+        for cell in row {
+            if cell.is_continuation() {
+                continue;
+            }
+            let key = (cell.style, cell.link.clone());
+            if cur_key.as_ref() != Some(&key) {
+                if let Some((style, link)) = cur_key.take()
+                    && !buf.is_empty()
+                {
+                    runs.push(cell_style_to_text_run(
+                        core::mem::take(&mut buf),
+                        style,
+                        link,
+                    ));
+                }
+                cur_key = Some(key);
+            }
+            buf.push_str(&cell.symbol);
+        }
+        if let Some((style, link)) = cur_key
+            && !buf.is_empty()
+        {
+            runs.push(cell_style_to_text_run(buf, style, link));
+        }
+        runs
     }
 }
 

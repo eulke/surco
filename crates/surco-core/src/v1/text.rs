@@ -4,7 +4,7 @@
 use surco_tokens::v2::{Syntax, Tone};
 
 pub use crate::doc::{Depth, ParseDepthError};
-pub use crate::link::{Link, Target};
+pub use crate::v1::link::{Link, Target};
 
 /// Background highlight fill for an inline [`TextRun`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

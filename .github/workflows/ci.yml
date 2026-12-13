@@ -151,7 +151,7 @@ jobs:
 
       - name: check pure and document crates on wasm32-unknown-unknown
         run: |
-          for crate in surco-tokens surco-core surco-term surco-catalog surco-markdown surco-web; do
+          for crate in surco-tokens surco-core surco-term surco-catalog surco-markdown surco-html surco-web; do
             cargo check -p "$crate" --target wasm32-unknown-unknown --locked
           done
 

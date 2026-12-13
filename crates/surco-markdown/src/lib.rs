@@ -18,6 +18,8 @@
 )]
 #![cfg_attr(test, allow(clippy::unreachable))]
 
+pub mod v1;
+
 use surco_core::{Doc, Leaves, Markup, Screen};
 
 pub use surco_core::Leaves as Omitted;
