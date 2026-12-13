@@ -322,10 +322,17 @@ pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
     let mut by_section: BTreeMap<Section, Vec<(Specimen, String)>> = BTreeMap::new();
     let mut pages_written = 0usize;
 
+    // Build each specimen Document once and reuse across per-specimen and section pages.
+    let built: Vec<(Specimen, Document)> = specimens
+        .iter()
+        .copied()
+        .map(|s| (s, (s.build)()))
+        .collect();
+
     // 1. Dedicated multi-surface comparison page for every specimen.
-    for specimen in &specimens {
+    for (specimen, doc) in &built {
         let rel = specimen_page_name(specimen.id);
-        let html = render_specimen_page(specimen);
+        let html = render_specimen_page(specimen, doc);
         fs::write(out_dir.join(&rel), html.as_bytes())?;
         pages_written += 1;
         by_section
@@ -335,10 +342,10 @@ pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
     }
 
     // 2. Curated section showcase pages (`tokens.html`, `documents.html`, `charts.html`, `graphs.html`).
-    let tokens_specimens: Vec<Specimen> = specimens
+    let tokens_specimens: Vec<(Specimen, &Document)> = built
         .iter()
-        .copied()
-        .filter(|s| s.section == Section::Tokens)
+        .filter(|(s, _)| s.section == Section::Tokens)
+        .map(|(s, d)| (*s, d))
         .collect();
     fs::write(
         out_dir.join("tokens.html"),
@@ -346,10 +353,10 @@ pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
     )?;
     pages_written += 1;
 
-    let doc_specimens: Vec<Specimen> = specimens
+    let doc_specimens: Vec<(Specimen, &Document)> = built
         .iter()
-        .copied()
-        .filter(|s| matches!(s.section, Section::Documents | Section::CodeAndDiff))
+        .filter(|(s, _)| matches!(s.section, Section::Documents | Section::CodeAndDiff))
+        .map(|(s, d)| (*s, d))
         .collect();
     fs::write(
         out_dir.join("documents.html"),
@@ -363,10 +370,10 @@ pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
     )?;
     pages_written += 1;
 
-    let chart_specimens: Vec<Specimen> = specimens
+    let chart_specimens: Vec<(Specimen, &Document)> = built
         .iter()
-        .copied()
-        .filter(|s| s.section == Section::Charts)
+        .filter(|(s, _)| s.section == Section::Charts)
+        .map(|(s, d)| (*s, d))
         .collect();
     fs::write(
         out_dir.join("charts.html"),
@@ -380,10 +387,10 @@ pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
     )?;
     pages_written += 1;
 
-    let graph_specimens: Vec<Specimen> = specimens
+    let graph_specimens: Vec<(Specimen, &Document)> = built
         .iter()
-        .copied()
-        .filter(|s| s.section == Section::Graphs)
+        .filter(|(s, _)| s.section == Section::Graphs)
+        .map(|(s, d)| (*s, d))
         .collect();
     fs::write(
         out_dir.join("graphs.html"),
@@ -486,7 +493,7 @@ fn render_swatch_group(heading: &str, items: &[(&str, &str)]) -> String {
     out
 }
 
-fn render_tokens_page(specimens: &[Specimen]) -> String {
+fn render_tokens_page(specimens: &[(Specimen, &Document)]) -> String {
     let mut body = String::from(
         "<header class=\"s-hero\"><h1>Perceptual OKLCH Design Tokens</h1><p>Switch Dark, Light, High-Contrast Dark, and High-Contrast Light in the header to inspect live WCAG-verified CSS custom properties.</p><div class=\"s-artifact-links\"><a class=\"s-artifact-pill\" href=\"./surco.css\">surco.css</a><a class=\"s-artifact-pill\" href=\"./surco.tokens.json\">surco.tokens.json</a><a class=\"s-artifact-pill\" href=\"./surco.ts\">surco.ts</a></div></header>\n",
     );
@@ -594,7 +601,7 @@ fn render_section_page(
     heading: &str,
     subtitle: &str,
     active_href: &str,
-    specimens: &[Specimen],
+    specimens: &[(Specimen, &Document)],
 ) -> String {
     let mut body = format!(
         "<header class=\"s-hero\"><h1>{}</h1><p>{}</p></header>\n",
@@ -609,7 +616,7 @@ fn render_section_page(
     body.push_str(&render_document_fragment(&combined));
     body.push_str("</section>\n");
 
-    for specimen in specimens {
+    for (specimen, doc) in specimens {
         let rel = specimen_page_name(specimen.id);
         let _ = write!(
             body,
@@ -617,7 +624,7 @@ fn render_section_page(
             escape_html(&rel),
             escape_html(specimen.title),
         );
-        body.push_str(&render_terminal_and_markdown_panels(specimen));
+        body.push_str(&render_terminal_and_markdown_panels(doc));
         body.push_str("</section>\n");
     }
 
@@ -628,8 +635,7 @@ fn render_section_page(
     )
 }
 
-fn render_specimen_page(specimen: &Specimen) -> String {
-    let doc = (specimen.build)();
+fn render_specimen_page(specimen: &Specimen, doc: &Document) -> String {
     let active = match specimen.section {
         Section::Tokens => "./tokens.html",
         Section::Documents | Section::CodeAndDiff => "./documents.html",
@@ -645,10 +651,15 @@ fn render_specimen_page(specimen: &Specimen) -> String {
         escape_html(specimen.section.label()),
     );
 
+    // Keep a single `<h1>` per HTML document: `.s-hero` already provides the
+    // page title, so omit the duplicate `<h1 class="s-doc-title">` from the
+    // embedded fragment while preserving subtitle, metadata, and every block.
+    let mut fragment_doc = doc.clone();
+    fragment_doc.title = None;
     body.push_str("<section class=\"s-surface-card\"><h3>HTML5 + Inline SVG</h3>");
-    body.push_str(&render_document_fragment(&doc));
+    body.push_str(&render_document_fragment(&fragment_doc));
     body.push_str("</section>\n");
-    body.push_str(&render_terminal_and_markdown_panels(specimen));
+    body.push_str(&render_terminal_and_markdown_panels(doc));
 
     render_shell(
         &format!("{} — Surco Design System", specimen.title),
@@ -657,13 +668,12 @@ fn render_specimen_page(specimen: &Specimen) -> String {
     )
 }
 
-fn render_terminal_and_markdown_panels(specimen: &Specimen) -> String {
-    let doc = (specimen.build)();
+fn render_terminal_and_markdown_panels(doc: &Document) -> String {
     let theme = Theme::dark();
 
     // Colored Terminal ANSI preview via `CellGrid::to_preview_block()` (zero raw escape round-tripping).
     let unicode_grid = render_document(
-        &doc,
+        doc,
         &TermOptions::new(96, &theme)
             .color_depth(ColorDepth::Truecolor)
             .glyphs(GlyphSet::Unicode),
@@ -673,7 +683,7 @@ fn render_terminal_and_markdown_panels(specimen: &Specimen) -> String {
 
     // Plain ASCII fallback preview.
     let ascii_grid = render_document(
-        &doc,
+        doc,
         &TermOptions::new(80, &theme)
             .color_depth(ColorDepth::Plain)
             .glyphs(GlyphSet::Ascii),
@@ -681,7 +691,7 @@ fn render_terminal_and_markdown_panels(specimen: &Specimen) -> String {
     let ascii_text = render_plain(&ascii_grid);
 
     // GitHub-Flavored Markdown source preview.
-    let md_text = surco_markdown::page(&doc);
+    let md_text = surco_markdown::page(doc);
 
     format!(
         "<div class=\"s-surface-grid\">\n<section class=\"s-surface-card\"><h3>Terminal Preview (Unicode + Semantic Tones)</h3>{ansi_preview_html}</section>\n<details class=\"s-disclosure\"><summary class=\"s-disclosure-summary\">Plain ASCII (80 cols)</summary><div class=\"s-disclosure-body\"><pre class=\"s-raw-pre\">{}</pre></div></details>\n<details class=\"s-disclosure\"><summary class=\"s-disclosure-summary\">GitHub-Flavored Markdown</summary><div class=\"s-disclosure-body\"><pre class=\"s-raw-pre\">{}</pre></div></details>\n</div>\n",
@@ -690,19 +700,73 @@ fn render_terminal_and_markdown_panels(specimen: &Specimen) -> String {
     )
 }
 
-fn combine_specimens(specimens: &[Specimen]) -> Document {
+fn shift_headings_deeper(blocks: &[Block]) -> Vec<Block> {
+    blocks
+        .iter()
+        .map(|block| match block {
+            Block::Section {
+                level,
+                title,
+                subtitle,
+                children,
+            } => Block::Section {
+                level: level.map(HeadingLevel::deeper),
+                title: title.clone(),
+                subtitle: subtitle.clone(),
+                children: shift_headings_deeper(children),
+            },
+            Block::Disclosure {
+                summary,
+                open,
+                body,
+            } => Block::Disclosure {
+                summary: summary.clone(),
+                open: *open,
+                body: shift_headings_deeper(body),
+            },
+            Block::Callout {
+                tone,
+                icon,
+                title,
+                body,
+            } => Block::Callout {
+                tone: *tone,
+                icon: *icon,
+                title: title.clone(),
+                body: shift_headings_deeper(body),
+            },
+            Block::AtDepth { depth, child } => Block::AtDepth {
+                depth: *depth,
+                child: Box::new(
+                    shift_headings_deeper(std::slice::from_ref(child.as_ref()))
+                        .into_iter()
+                        .next()
+                        .unwrap_or(Block::Empty),
+                ),
+            },
+            other => other.clone(),
+        })
+        .collect()
+}
+
+fn combine_specimens(specimens: &[(Specimen, &Document)]) -> Document {
     let mut combined = Document::new();
-    for specimen in specimens {
-        let doc = (specimen.build)();
+    for (specimen, doc) in specimens {
         let mut children = Vec::new();
         if !doc.metadata.is_empty() {
-            children.push(Block::KeyValue { rows: doc.metadata });
+            children.push(Block::KeyValue {
+                rows: doc.metadata.clone(),
+            });
         }
-        children.extend(doc.blocks);
+        children.extend(shift_headings_deeper(&doc.blocks));
         combined = combined.with(Block::Section {
             level: Some(HeadingLevel::H2),
-            title: RichText::plain(doc.title.unwrap_or_else(|| specimen.title.to_string())),
-            subtitle: doc.subtitle,
+            title: RichText::plain(
+                doc.title
+                    .clone()
+                    .unwrap_or_else(|| specimen.title.to_string()),
+            ),
+            subtitle: doc.subtitle.clone(),
             children,
         });
     }

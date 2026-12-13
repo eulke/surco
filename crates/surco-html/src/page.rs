@@ -1178,6 +1178,25 @@ body {
   line-height: var(--s-leading-code);
 }
 
+.s-code-pre .s-inline-code {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  font-size: inherit;
+}
+
+.s-code-pre .s-bg-selected,
+.s-code-pre .s-bg-subtle,
+.s-code-pre .s-bg-accent,
+.s-code-pre .s-bg-success,
+.s-code-pre .s-bg-warning,
+.s-code-pre .s-bg-danger,
+.s-code-pre .s-bg-info {
+  padding: 0;
+  border-radius: 0;
+}
+
 .s-code-line {
   display: flex;
   padding: 0 var(--s-space-md);

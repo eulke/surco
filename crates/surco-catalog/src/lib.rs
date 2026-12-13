@@ -417,18 +417,35 @@ fn build_tokens_scales() -> Document {
     .into_iter()
     .map(|(name, step)| {
         let u = radius.units(step);
-        let css = if step == RadiusStep::Full {
-            "9999px".to_string()
-        } else {
-            format!("{u}px")
+        let web_css = match step {
+            RadiusStep::None => "0px".to_string(),
+            RadiusStep::Full => format!("{u}px"),
+            _ => {
+                let raw = format!("{:.4}", radius.resolve(step, 0.0625));
+                format!("{}rem", raw.trim_end_matches('0').trim_end_matches('.'))
+            }
         };
+        let desktop_px = format!("{u}px");
         TableRow::new(vec![
             code_text(&format!("--s-radius-{name}")),
             RichText::plain(format!("{u}")),
-            RichText::plain(css),
+            RichText::plain(web_css),
+            RichText::plain(desktop_px),
         ])
     })
     .collect();
+
+    let fmt_bezier = |c: surco_tokens::CubicBezier| {
+        let [x1, y1, x2, y2] = c.as_f32s();
+        format!("cubic-bezier({x1:.1}, {y1:.1}, {x2:.1}, {y2:.1})")
+    };
+    let fmt_shadow = |sh: surco_tokens::ElevationShadow| {
+        let [a, b] = sh.layers;
+        format!(
+            "0 {}px {}px {}px (a={}) / 0 {}px {}px {}px (a={})",
+            a.offset_y, a.blur, a.spread, a.color.3, b.offset_y, b.blur, b.spread, b.color.3
+        )
+    };
 
     let dataviz_rows: Vec<TableRow> = (0..8)
         .map(|i| {
@@ -505,7 +522,7 @@ fn build_tokens_scales() -> Document {
         })
         .with(Block::Section {
             level: Some(HeadingLevel::H2),
-            title: RichText::plain("Corner Radius & Motion Timing"),
+            title: RichText::plain("Corner Radius, Elevation Shadows & Motion Timing"),
             subtitle: None,
             children: vec![
                 Block::Table {
@@ -513,7 +530,8 @@ fn build_tokens_scales() -> Document {
                     columns: vec![
                         TableColumn::new("Token").width(ColumnWidth::Grow(2)),
                         TableColumn::new("Step").align(ColumnAlign::Right),
-                        TableColumn::new("CSS").align(ColumnAlign::Right),
+                        TableColumn::new("Web CSS").align(ColumnAlign::Right),
+                        TableColumn::new("Desktop").align(ColumnAlign::Right),
                     ],
                     rows: radius_rows,
                     empty: None,
@@ -528,6 +546,33 @@ fn build_tokens_scales() -> Document {
                                 motion.duration_ms(MotionToken::Fast),
                                 motion.duration_ms(MotionToken::Normal),
                                 motion.duration_ms(MotionToken::Slow),
+                            )),
+                        ),
+                        KeyValueRow::new(
+                            "Motion Easings",
+                            RichText::plain(format!(
+                                "standard {}, enter {}, exit {}",
+                                fmt_bezier(motion.standard),
+                                fmt_bezier(motion.enter),
+                                fmt_bezier(motion.exit),
+                            )),
+                        ),
+                        KeyValueRow::new(
+                            "Elevation Shadows (Dark)",
+                            RichText::plain(format!(
+                                "sm: {}; md: {}; lg: {}",
+                                fmt_shadow(dark.shadows.sm),
+                                fmt_shadow(dark.shadows.md),
+                                fmt_shadow(dark.shadows.lg),
+                            )),
+                        ),
+                        KeyValueRow::new(
+                            "Elevation Shadows (Light)",
+                            RichText::plain(format!(
+                                "sm: {}; md: {}; lg: {}",
+                                fmt_shadow(light.shadows.sm),
+                                fmt_shadow(light.shadows.md),
+                                fmt_shadow(light.shadows.lg),
                             )),
                         ),
                         KeyValueRow::new(

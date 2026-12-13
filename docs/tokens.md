@@ -62,7 +62,7 @@ cargo run --bin surco -- tokens check
 |---|---|---|
 | CSS Custom Properties + Tailwind v4 | `export_default_css_bundle(&CssExportOptions)` | `--s-*` custom properties, `[data-theme]` / `[data-contrast]` / `[data-density]`, `prefers-color-scheme` / `prefers-contrast` / `prefers-reduced-motion`, optional `@theme inline` |
 | W3C Design Tokens | `export_default_dtcg_json()` | W3C DTCG 2025.10 JSON (`$value`, `$type`) with sRGB hex + OKLCH metadata |
-| TypeScript | `export_default_ts_tokens()` | Strict `as const` module with typed `SurcoTheme`, `SurcoThemeName`, and token keys |
+| TypeScript | `export_default_ts_tokens()` | Strict `as const` module exporting `ThemeMode`, `SurcoThemeTokens`, `SURCO_THEMES`, and `SURCO_CSS_VARS` |
 
 Export and drift-check from the CLI:
 
@@ -76,4 +76,4 @@ surco tokens export --format all --tailwind --out ./design-tokens --check
 
 ## Terminal Color Quantization
 
-`surco-term::color` maps a `Theme` into terminal color depths (`ColorDepth::{Plain, Ansi16, Ansi256, Truecolor}`) using perceptual OKLCH distance (`TermPalette::from_theme`, `quantize`, `nearest_ansi256`, `nearest_ansi16`) so terminals without 24-bit color preserve semantic hierarchy without hand-maintained lookup tables.
+`surco_term::color` maps a `Theme` into terminal color depths (`ColorDepth::{Plain, Ansi16, Ansi256, Truecolor}`) using perceptual OKLCH distance (`TermPalette::from_theme`, `quantize`, `nearest_ansi256`, `nearest_ansi16`) so terminals without 24-bit color preserve semantic hierarchy without hand-maintained lookup tables.

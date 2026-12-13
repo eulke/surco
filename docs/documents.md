@@ -22,19 +22,19 @@ A `Document` holds an optional `title`, optional `subtitle` (`RichText`), top-le
 10. `Block::Progress` — determinate/indeterminate bars (`ProgressKind::Bar`) and multi-segment breakdown bars (`ProgressKind::Segmented`).
 11. `Block::Divider` — plain or labeled separator rule.
 12. `Block::Disclosure` — collapsible summary + nested blocks (`<details>` in HTML and GFM).
-13. `Block::Chart(ChartSpec)` — static data visualization (`Bar`, `Line`, `Area`, `Sparkline`, `Histogram`) with nice axis ticks and NaN/Inf sanitization.
-14. `Block::Graph(GraphSpec)` — static layered directed graph with deterministic Sugiyama layout (`layout_graph`), `GraphLane` / `GraphGroup` clustering, `to_mermaid()`, and accessible `outline()`.
-15. `Block::AtDepth { depth, child }` — progressive disclosure (`Depth::{Brief, Standard, Full}`), allowing hosts to show or elide detail cleanly.
+13. `Block::Chart(Box<ChartSpec>)` — static data visualization (`Bar`, `Line`, `Area`, `Sparkline`, `Histogram`) with nice axis ticks and NaN/Inf sanitization.
+14. `Block::Graph(Box<GraphSpec>)` — static layered directed graph with deterministic Sugiyama layout (`layout_graph`), `GraphLane` / `GraphGroup` clustering, `to_mermaid()`, and accessible `outline()`.
+15. `Block::AtDepth { depth, child }` — progressive disclosure (`Depth::{Glance, Full, Dig}`), filtered cleanly via `Document::at_depth(depth)`.
 
 ## Inline Rich Text & Safe Links
 
-`RichText` is a sequence of `TextRun` values carrying semantic `Tone`, `TextFill`, `Syntax`, optional `IconKind`, emphasis/code/diff marks, and optional validated `Link`.
+`RichText` is a sequence of `TextRun` values carrying semantic `Tone`, `TextFill`, `Syntax`, inline emphasis/strong/strikethrough/code/diff marks, and optional validated `Link`. Semantic `IconKind` icons attach directly to structured block elements (`ListItem::marker`, `Callout::icon`, `Badge::icon`, and `GraphNode::icon`).
 
 `Link::parse` enforces strict URL safety across all renderers:
 
-- Allows `https://`, `http://`, `mailto:`, safe relative paths (`Target::Relative`), and local file references (`Target::File`).
-- Rejects `javascript:`, `data:`, `vbscript:`, control characters, protocol-relative `//`, and parent traversal `..`.
-- `surco-html` and `surco-markdown` degrade `Target::File` safely to inline monospace code (never leaking `href="file://..."`), and `surco-html` emits `rel="noopener noreferrer"` on external anchors.
+- Allows `https://`, `http://` (`Target::Web`), `mailto:` (`Target::Mail`), `#anchor` (`Target::Within`), and safe relative paths (`Target::Relative`).
+- Strictly rejects `file://`, `javascript:`, `data:`, `vbscript:`, control characters, whitespace, quotes, angle brackets, backslashes, protocol-relative `//`, and parent traversal `..`.
+- Local file references (`Target::File`) are constructed exclusively programmatically via `Link::file(path)` (never parsed from untrusted text); terminal hosts emit OSC 8 links while `surco-html` and `surco-markdown` degrade `Target::File` safely to inline monospace code (never leaking `href="file://..."`), and `surco-html` emits `rel="noopener noreferrer"` on external anchors.
 
 ## Linear-Time Markdown Ingestion
 
@@ -57,7 +57,7 @@ let terminal = Terminal::new(80, Theme::dark(), ColorDepth::Truecolor, GlyphSet:
 print!("{}", terminal.draw(&doc));
 ```
 
-`surco-term::render_document` renders any `Document` into a pure UAX #29 grapheme-aware `CellGrid` (zero ANSI escape codes). Calling `CellGrid::to_preview_block()` converts a rendered grid into a syntax-safe `Block::CodeBlock` so static HTML documentation can display faithful colored terminal previews without round-tripping raw escape sequences.
+`surco_term::render_document` renders any `Document` into a pure UAX #29 grapheme-aware `CellGrid` (zero ANSI escape codes). Calling `CellGrid::to_preview_block()` converts a rendered grid into a syntax-safe `Block::CodeBlock` so static HTML documentation can display faithful colored terminal previews without round-tripping raw escape sequences.
 
 ### GitHub-Flavored Markdown & Chat (`surco-markdown`)
 

@@ -47,7 +47,9 @@ cargo xtask ci
 cargo xtask bench --check
 ```
 
-`cargo xtask ci` runs formatting, all `xtask` invariant checks (`deps`, `pure-core`, `one-device`, `words`, `catalog`, `palette`), strict `clippy` and `rustdoc` across feature matrices, `wasm32-unknown-unknown` builds for all six pure crates, `cargo deny` checks, and the full workspace test suite (including live PTY and loopback HTTP static-site verification).
+`cargo xtask ci` runs formatting, all static `xtask` invariant checks (`deps`, `pure-core`, `one-device`, `words`, `catalog`), strict `clippy`, `rustdoc -D warnings`, and the workspace test suite (including live PTY and loopback HTTP static-site verification).
+
+GitHub Actions (`.github/workflows/ci.yml`) additionally verifies `cargo xtask palette --check`, `--no-default-features` and `--all-features` matrices, `wasm32-unknown-unknown` builds for all six pure crates, `x86_64-unknown-linux-musl`, MSRV `1.100.1`, and `cargo deny --locked check`.
 
 ---
 

@@ -46,7 +46,7 @@ Per-stream color resolution (`TerminalCaps::color_depth_for(stream_is_tty)`) ens
 Surco intentionally does not wrap Ratatui behind a framework abstraction. Interactive TUI applications consume Ratatui directly alongside three Surco crates:
 
 1. **`surco-tty`** for raw mode, Kitty/SGR input parsing, `$EDITOR` handoff (`with_released_terminal`), `SIGTSTP` suspend, and panic-safe teardown.
-2. **`surco-tokens`** + **`surco-term::TermPalette`** for WCAG-verified themes and OKLCH→ANSI color quantization.
+2. **`surco-tokens`** + **`surco_term::TermPalette`** for WCAG-verified themes and OKLCH→ANSI color quantization.
 3. **`surco-core` + `surco-term`** whenever the TUI wants to embed rendered portable documents, receipts, diffs, or box-drawn DAGs inside a viewport.
 
 ## Real PTY Verification (`surco_test::PtyDriver`)

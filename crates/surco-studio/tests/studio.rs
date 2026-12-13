@@ -4,7 +4,7 @@ use std::fs;
 use std::process::Command;
 
 use surco_catalog::catalog;
-use surco_studio::export_static;
+use surco_studio::{export_static, specimen_page_name};
 
 fn surco_bin() -> Command {
     Command::new(env!("CARGO_BIN_EXE_surco"))
@@ -123,9 +123,7 @@ fn static_export_writes_showcase_and_passes_loopback_root_and_subpath_csp_verifi
     assert!(dir.path().join("surco.ts").is_file());
 
     for specimen in &specimens {
-        let page_path = dir
-            .path()
-            .join(format!("{}.html", specimen.id.replace('/', "-")));
+        let page_path = dir.path().join(specimen_page_name(specimen.id));
         assert!(
             page_path.is_file(),
             "missing exported page for {}",
@@ -142,6 +140,12 @@ fn static_export_writes_showcase_and_passes_loopback_root_and_subpath_csp_verifi
         assert!(html.contains("Terminal Preview (Unicode + Semantic Tones)"));
         assert!(html.contains("Plain ASCII (80 cols)"));
         assert!(html.contains("GitHub-Flavored Markdown"));
+        assert_eq!(
+            html.matches("<h1").count(),
+            1,
+            "specimen page {} should have exactly one <h1>",
+            specimen.id
+        );
     }
 
     // Real loopback HTTP verification mounted at BOTH `/` and `/surco/`.
@@ -161,4 +165,27 @@ fn static_export_writes_showcase_and_passes_loopback_root_and_subpath_csp_verifi
         report.scripts_verified, expected_pages,
         "expected every page's inline theme switcher script SHA-256 verified, got {report:?}"
     );
+}
+
+#[test]
+fn surco_export_cli_subcommand_writes_verified_site() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let out = surco_bin()
+        .args([
+            "--color=never",
+            "export",
+            dir.path().to_str().expect("utf8 tempdir"),
+        ])
+        .output()
+        .expect("run surco export");
+    assert!(
+        out.status.success(),
+        "surco export failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("Static Export Complete"));
+    let report = surco_test::verify_static_site(dir.path())
+        .expect("CLI-exported site must pass loopback / and /surco/ verification");
+    assert_eq!(report.html_pages, catalog().len() + 5);
 }

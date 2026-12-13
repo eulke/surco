@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -99,7 +99,7 @@ fn crawl_http(addr: SocketAddr, mount_prefix: &str) -> Result<SiteReport, String
     let mut scripts_verified = 0usize;
 
     while let Some(path) = queue.pop_front() {
-        let (status, body) = http_get(addr, &path)?;
+        let (status, content_type, body) = http_get(addr, &path)?;
         if status != 200 {
             return Err(format!("GET {path} returned HTTP {status} (expected 200)"));
         }
@@ -107,11 +107,14 @@ fn crawl_http(addr: SocketAddr, mount_prefix: &str) -> Result<SiteReport, String
             return Err(format!("GET {path} returned empty body"));
         }
 
-        if path.ends_with(".css") {
+        let ct_lower = content_type.to_ascii_lowercase();
+        let is_css = ct_lower.starts_with("text/css") || path.ends_with(".css");
+        let is_html = ct_lower.starts_with("text/html") || path.ends_with(".html");
+        if is_css {
             let css = String::from_utf8(body)
                 .map_err(|e| format!("GET {path} was not valid UTF-8: {e}"))?;
             check_css_safety(&path, &css)?;
-        } else if path.ends_with(".html") {
+        } else if is_html {
             html_pages += 1;
             let html = String::from_utf8(body)
                 .map_err(|e| format!("GET {path} was not valid UTF-8: {e}"))?;
@@ -199,8 +202,8 @@ fn audit_html_page(path: &str, html: &str) -> Result<usize, String> {
     }
 
     // Verify every inline `<script>...</script>` block matches its exact CSP SHA-256 hash
-    // inside the `script-src` directive (never `'unsafe-inline'` or `'unsafe-eval'`),
-    // and reject any external `<script src=...>`.
+    // inside the `script-src` directive (strictly hash-only: never `'self'`, `*`,
+    // `'unsafe-inline'`, `'unsafe-eval'`, or external hosts), and reject any `<script src=...>`.
     let scripts = extract_inline_scripts(path, html)?;
     let script_src_tokens: Vec<&str> = csp
         .split(';')
@@ -211,12 +214,13 @@ fn audit_html_page(path: &str, html: &str) -> Result<usize, String> {
                 .map(|rest| rest.split_whitespace().collect())
         })
         .unwrap_or_default();
-    if script_src_tokens.contains(&"'unsafe-inline'")
-        || script_src_tokens.contains(&"'unsafe-eval'")
-    {
-        return Err(format!(
-            "{path}: CSP script-src must never allow unsafe-inline or unsafe-eval: {csp:?}"
-        ));
+    for tok in &script_src_tokens {
+        let is_sha256_hash = tok.starts_with("'sha256-") && tok.ends_with('\'') && tok.len() > 10;
+        if !is_sha256_hash {
+            return Err(format!(
+                "{path}: CSP script-src allows non-hash source `{tok}`: {csp:?}"
+            ));
+        }
     }
     if scripts.is_empty() && !script_src_tokens.is_empty() {
         return Err(format!(
@@ -236,61 +240,136 @@ fn audit_html_page(path: &str, html: &str) -> Result<usize, String> {
 }
 
 fn extract_csp_meta(html: &str) -> Option<&str> {
-    let marker = "http-equiv=\"Content-Security-Policy\"";
-    let pos = html.find(marker)?;
-    let after = &html[pos + marker.len()..];
-    let tag_end = after.find('>')?;
-    let tag_rest = &after[..tag_end];
-    let content_key = "content=\"";
-    let cpos = tag_rest.find(content_key)?;
-    let val_start = cpos + content_key.len();
-    let val_end = tag_rest[val_start..].find('"')?;
-    Some(&tag_rest[val_start..val_start + val_end])
+    let mut cursor = html;
+    while let Some(lt) = cursor.find('<') {
+        let rest = &cursor[lt + 1..];
+        let gt = rest.find('>')?;
+        let tag = &rest[..gt];
+        cursor = &rest[gt + 1..];
+
+        let tag_name = tag.split_whitespace().next().unwrap_or("");
+        if tag_name.eq_ignore_ascii_case("meta")
+            && let Some(http_equiv) = extract_attr(tag, "http-equiv")
+            && http_equiv.eq_ignore_ascii_case("content-security-policy")
+        {
+            return extract_attr(tag, "content");
+        }
+    }
+    None
+}
+
+fn has_attr_name(tag: &str, name: &str) -> bool {
+    let lower = tag.to_ascii_lowercase();
+    let needle = name.to_ascii_lowercase();
+    let mut offset = 0usize;
+    while let Some(rel) = lower[offset..].find(&needle) {
+        let pos = offset + rel;
+        let left_ok = pos > 0 && lower.as_bytes()[pos - 1].is_ascii_whitespace();
+        let after = &lower[pos + needle.len()..];
+        let trimmed = after.trim_start();
+        if left_ok && trimmed.starts_with('=') {
+            return true;
+        }
+        offset = pos + needle.len();
+    }
+    false
 }
 
 fn extract_inline_scripts<'a>(path: &str, html: &'a str) -> Result<Vec<&'a str>, String> {
+    // ASCII lowercasing preserves UTF-8 byte offsets 1:1.
+    let lower = html.to_ascii_lowercase();
     let mut scripts = Vec::new();
-    let mut cursor = html;
-    while let Some(pos) = cursor.find("<script") {
-        let after = &cursor[pos..];
-        let Some(open_end) = after.find('>') else {
+    let mut offset = 0usize;
+    while let Some(rel) = lower[offset..].find("<script") {
+        let pos = offset + rel;
+        let after_name = &lower[pos + "<script".len()..];
+        let boundary_ok = after_name
+            .as_bytes()
+            .first()
+            .is_some_and(|b| *b == b'>' || b.is_ascii_whitespace() || *b == b'/');
+        if !boundary_ok {
+            offset = pos + "<script".len();
+            continue;
+        }
+        let Some(open_rel_end) = lower[pos..].find('>') else {
             return Err(format!("{path}: unclosed <script> tag"));
         };
-        let open_tag = &after[..=open_end];
-        if open_tag.to_ascii_lowercase().contains("src=") {
+        let open_end = pos + open_rel_end;
+        let open_tag = &html[pos..=open_end];
+        if has_attr_name(open_tag, "src") {
             return Err(format!(
                 "{path}: external script tag is forbidden: {open_tag}"
             ));
         }
-        let body_start = &after[open_end + 1..];
-        let Some(close_pos) = body_start.find("</script>") else {
+        let body_start = open_end + 1;
+        let Some(close_rel) = find_script_close(&lower[body_start..]) else {
             return Err(format!("{path}: missing </script> closing tag"));
         };
-        scripts.push(&body_start[..close_pos]);
-        cursor = &body_start[close_pos + "</script>".len()..];
+        let close_pos = body_start + close_rel.0;
+        scripts.push(&html[body_start..close_pos]);
+        offset = body_start + close_rel.1;
     }
     Ok(scripts)
 }
 
+/// Finds the next `</script ...>` closing tag in an ASCII-lowercased slice,
+/// returning `(start_offset, end_offset_exclusive)`.
+fn find_script_close(lower: &str) -> Option<(usize, usize)> {
+    let mut offset = 0usize;
+    while let Some(rel) = lower[offset..].find("</script") {
+        let pos = offset + rel;
+        let after = &lower[pos + "</script".len()..];
+        let boundary_ok = after
+            .as_bytes()
+            .first()
+            .is_some_and(|b| *b == b'>' || b.is_ascii_whitespace());
+        if boundary_ok && let Some(gt) = after.find('>') {
+            return Some((pos, pos + "</script".len() + gt + 1));
+        }
+        offset = pos + "</script".len();
+    }
+    None
+}
+
 fn extract_relative_links(path: &str, html: &str) -> Result<Vec<String>, String> {
+    let lower_html = html.to_ascii_lowercase();
     let mut rels = Vec::new();
-    let mut cursor = html;
-    while let Some(lt) = cursor.find('<') {
-        let rest = &cursor[lt + 1..];
-        let Some(gt) = rest.find('>') else {
+    let mut offset = 0usize;
+    while let Some(lt_rel) = html[offset..].find('<') {
+        let lt = offset + lt_rel;
+        let Some(gt_rel) = html[lt + 1..].find('>') else {
             break;
         };
-        let tag = &rest[..gt];
-        cursor = &rest[gt + 1..];
+        let tag = &html[lt + 1..lt + 1 + gt_rel];
+        let next_offset = lt + 1 + gt_rel + 1;
 
         let tag_name = tag
             .split_whitespace()
             .next()
             .unwrap_or("")
+            .trim_end_matches('/')
             .to_ascii_lowercase();
+
+        // Skip raw `<script>...</script>` bodies so JavaScript `<` operators
+        // are never misparsed as HTML tags.
+        if tag_name == "script" {
+            if let Some(val) = extract_attr(tag, "src") {
+                return Err(format!(
+                    "{path}: external script URL forbidden in <script src=\"{}\">",
+                    val.trim()
+                ));
+            }
+            offset = match find_script_close(&lower_html[next_offset..]) {
+                Some((_, close_end)) => next_offset + close_end,
+                None => html.len(),
+            };
+            continue;
+        }
+        offset = next_offset;
+
         let is_resource_tag = matches!(
             tag_name.as_str(),
-            "link" | "script" | "img" | "source" | "iframe" | "embed" | "object"
+            "link" | "img" | "source" | "iframe" | "embed" | "object"
         );
         let is_anchor = tag_name == "a";
         if !is_resource_tag && !is_anchor {
@@ -313,8 +392,12 @@ fn extract_relative_links(path: &str, html: &str) -> Result<Vec<String>, String>
                             "{path}: external resource URL forbidden in <{tag_name} {attr}=\"{trimmed}\">"
                         ));
                     }
-                    // Anchor links to external docs must carry rel="noopener noreferrer".
-                    if !tag.to_ascii_lowercase().contains("noopener") {
+                    // External anchors must declare `noopener` inside their `rel` attribute.
+                    let has_noopener = extract_attr(tag, "rel").is_some_and(|rel| {
+                        rel.split_ascii_whitespace()
+                            .any(|tok| tok.eq_ignore_ascii_case("noopener"))
+                    });
+                    if !has_noopener {
                         return Err(format!(
                             "{path}: external anchor <a href=\"{trimmed}\"> missing rel=\"noopener noreferrer\""
                         ));
@@ -342,16 +425,29 @@ fn extract_relative_links(path: &str, html: &str) -> Result<Vec<String>, String>
 }
 
 fn extract_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let needle = format!("{name}=\"");
-    let mut search = tag;
-    while let Some(pos) = search.find(&needle) {
-        let boundary_ok = pos == 0 || search.as_bytes()[pos - 1].is_ascii_whitespace();
-        let val_start = pos + needle.len();
+    let lower = tag.to_ascii_lowercase();
+    let needle = name.to_ascii_lowercase();
+    let mut offset = 0usize;
+    while let Some(rel) = lower[offset..].find(&needle) {
+        let pos = offset + rel;
+        let boundary_ok = pos == 0 || lower.as_bytes()[pos - 1].is_ascii_whitespace();
+        let after_name = pos + needle.len();
         if boundary_ok {
-            let end = search[val_start..].find('"')?;
-            return Some(&search[val_start..val_start + end]);
+            let rest = &tag[after_name..];
+            let trimmed = rest.trim_start();
+            if let Some(after_eq) = trimmed.strip_prefix('=') {
+                let val_part = after_eq.trim_start();
+                if let Some(quoted) = val_part.strip_prefix('"') {
+                    let end = quoted.find('"')?;
+                    return Some(&quoted[..end]);
+                }
+                if let Some(quoted) = val_part.strip_prefix('\'') {
+                    let end = quoted.find('\'')?;
+                    return Some(&quoted[..end]);
+                }
+            }
         }
-        search = &search[val_start..];
+        offset = after_name;
     }
     None
 }
@@ -379,7 +475,7 @@ fn resolve_relative(current_path: &str, rel: &str, mount_prefix: &str) -> Result
     Ok(resolved)
 }
 
-fn http_get(addr: SocketAddr, path: &str) -> Result<(u16, Vec<u8>), String> {
+fn http_get(addr: SocketAddr, path: &str) -> Result<(u16, String, Vec<u8>), String> {
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
         .map_err(|e| format!("connect {addr}: {e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -411,7 +507,17 @@ fn http_get(addr: SocketAddr, path: &str) -> Result<(u16, Vec<u8>), String> {
         .nth(1)
         .and_then(|code| code.parse().ok())
         .ok_or_else(|| format!("unparseable HTTP status line `{status_line}`"))?;
-    Ok((status, raw[split + 4..].to_vec()))
+    let content_type = head
+        .lines()
+        .skip(1)
+        .find_map(|line| {
+            let (k, v) = line.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case("content-type")
+                .then(|| v.trim().to_string())
+        })
+        .unwrap_or_default();
+    Ok((status, content_type, raw[split + 4..].to_vec()))
 }
 
 fn handle_request(mut stream: TcpStream, root: &Path, mount_prefix: &str) {
@@ -439,16 +545,19 @@ fn handle_request(mut stream: TcpStream, root: &Path, mount_prefix: &str) {
         return;
     };
 
-    if stripped.contains("..") {
-        write_response(&mut stream, 403, "text/plain", &[]);
-        return;
-    }
-
     let rel = if stripped.is_empty() {
         "index.html"
     } else {
         stripped
     };
+    if rel.contains('\\')
+        || !Path::new(rel)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)))
+    {
+        write_response(&mut stream, 403, "text/plain", &[]);
+        return;
+    }
     let target: PathBuf = root.join(rel);
     let Ok(body) = fs::read(&target) else {
         write_response(&mut stream, 404, "text/plain", &[]);
@@ -545,11 +654,136 @@ mod tests {
         fs::write(
             dir.path().join("index.html"),
             format!(
-                "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{no_js_csp}\"><link rel=\"stylesheet\" href=\"/surco.css\"></head><body></body></html>"
+                "<!DOCTYPE html><html><head><meta content=\"{no_js_csp}\" http-equiv=\"Content-Security-Policy\"><link rel=\"stylesheet\" href=\"/surco.css\"></head><body></body></html>"
             ),
         )
         .expect("root-abs index");
         let err = verify_static_site(dir.path()).unwrap_err();
         assert!(err.contains("root-absolute"), "{err}");
+
+        // Broken relative link (HTTP 404) -> must fail.
+        fs::write(
+            dir.path().join("index.html"),
+            format!(
+                "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{no_js_csp}\"><link rel=\"stylesheet\" href=\"./surco.css\"></head><body><a href=\"./missing.html\">Missing</a></body></html>"
+            ),
+        )
+        .expect("404 index");
+        let err = verify_static_site(dir.path()).unwrap_err();
+        assert!(err.contains("HTTP 404"), "{err}");
+
+        // Uppercase external <SCRIPT src=...> -> must fail.
+        fs::write(
+            dir.path().join("index.html"),
+            format!(
+                "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{no_js_csp}\"></head><body><SCRIPT src = \"https://evil.example/a.js\"></SCRIPT></body></html>"
+            ),
+        )
+        .expect("external script index");
+        let err = verify_static_site(dir.path()).unwrap_err();
+        assert!(err.contains("external script"), "{err}");
+
+        // External stylesheet resource -> must fail.
+        fs::write(
+            dir.path().join("index.html"),
+            format!(
+                "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{no_js_csp}\"><link rel=\"stylesheet\" href=\"https://cdn.example/a.css\"></head><body></body></html>"
+            ),
+        )
+        .expect("external css index");
+        let err = verify_static_site(dir.path()).unwrap_err();
+        assert!(err.contains("external resource URL"), "{err}");
+
+        // External anchor missing rel="noopener" even when URL contains "noopener" -> must fail.
+        fs::write(
+            dir.path().join("index.html"),
+            format!(
+                "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{no_js_csp}\"></head><body><a href=\"https://example.com/noopener-guide\">Docs</a></body></html>"
+            ),
+        )
+        .expect("missing noopener index");
+        let err = verify_static_site(dir.path()).unwrap_err();
+        assert!(err.contains("noopener"), "{err}");
+
+        // Duplicate inline SVG id -> must fail.
+        fs::write(
+            dir.path().join("index.html"),
+            format!(
+                "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{no_js_csp}\"></head><body><svg id=\"s-svg-0-title\"></svg><svg id=\"s-svg-0-title\"></svg></body></html>"
+            ),
+        )
+        .expect("dup svg id index");
+        let err = verify_static_site(dir.path()).unwrap_err();
+        assert!(err.contains("duplicate inline SVG id"), "{err}");
+
+        // file:// leak and data: URI -> must fail.
+        fs::write(
+            dir.path().join("index.html"),
+            format!(
+                "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{no_js_csp}\"></head><body><a href=\"file:///etc/passwd\">bad</a></body></html>"
+            ),
+        )
+        .expect("file href index");
+        let err = verify_static_site(dir.path()).unwrap_err();
+        assert!(err.contains("file://"), "{err}");
+
+        fs::write(
+            dir.path().join("index.html"),
+            format!(
+                "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{no_js_csp}\"></head><body><img src=\"data:image/png;base64,AA==\"></body></html>"
+            ),
+        )
+        .expect("data uri index");
+        let err = verify_static_site(dir.path()).unwrap_err();
+        assert!(err.contains("data:"), "{err}");
+
+        // Non-hash script-src source (`'self'`) -> must fail.
+        let bad_csp = format!("{csp} 'self'").replace("script-src ", "script-src 'self' ");
+        fs::write(
+            dir.path().join("index.html"),
+            format!(
+                "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{bad_csp}\"></head><body><script>{js}</script></body></html>"
+            ),
+        )
+        .expect("permissive script-src index");
+        let err = verify_static_site(dir.path()).unwrap_err();
+        assert!(err.contains("non-hash source"), "{err}");
+
+        // CSS @import and url(data:...) -> must fail.
+        fs::write(
+            dir.path().join("index.html"),
+            format!(
+                "<!DOCTYPE html><html><head><meta http-equiv=\"Content-Security-Policy\" content=\"{no_js_csp}\"><link rel=\"stylesheet\" href=\"./surco.css\"></head><body></body></html>"
+            ),
+        )
+        .expect("valid index for css test");
+        fs::write(
+            dir.path().join("surco.css"),
+            "@import url('https://cdn.example/x.css');",
+        )
+        .expect("bad import css");
+        let err = verify_static_site(dir.path()).unwrap_err();
+        assert!(err.contains("@import"), "{err}");
+
+        fs::write(
+            dir.path().join("surco.css"),
+            "body { background: url(data:image/svg+xml,abc); }",
+        )
+        .expect("bad data css");
+        let err = verify_static_site(dir.path()).unwrap_err();
+        assert!(err.contains("external or data: URL"), "{err}");
+
+        // Server rejects double-slash absolute path escape (`//etc/passwd`) with HTTP 403.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let root_clone = dir.path().to_path_buf();
+        let srv = thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                handle_request(stream, &root_clone, "");
+            }
+        });
+        let (status, _, _) = http_get(addr, "//etc/passwd").expect("get //etc/passwd");
+        let _ = srv.join();
+        assert_eq!(status, 403, "expected HTTP 403 for //etc/passwd");
     }
 }

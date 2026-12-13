@@ -876,6 +876,25 @@ body {
   line-height: var(--s-leading-code);
 }
 
+.s-code-pre .s-inline-code {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  font-size: inherit;
+}
+
+.s-code-pre .s-bg-selected,
+.s-code-pre .s-bg-subtle,
+.s-code-pre .s-bg-accent,
+.s-code-pre .s-bg-success,
+.s-code-pre .s-bg-warning,
+.s-code-pre .s-bg-danger,
+.s-code-pre .s-bg-info {
+  padding: 0;
+  border-radius: 0;
+}
+
 .s-code-line {
   display: flex;
   padding: 0 var(--s-space-md);
@@ -1177,25 +1196,28 @@ body {
 </section>
 <section class="s-section">
 <header class="s-section-head">
-<h2 class="s-heading s-h2">Corner Radius &amp; Motion Timing</h2>
+<h2 class="s-heading s-h2">Corner Radius, Elevation Shadows &amp; Motion Timing</h2>
 </header>
 <div class="s-table-wrap">
 <table class="s-table">
 <thead>
-<tr><th scope="col" class="s-align-left">Token</th><th scope="col" class="s-align-right">Step</th><th scope="col" class="s-align-right">CSS</th></tr>
+<tr><th scope="col" class="s-align-left">Token</th><th scope="col" class="s-align-right">Step</th><th scope="col" class="s-align-right">Web CSS</th><th scope="col" class="s-align-right">Desktop</th></tr>
 </thead>
 <tbody>
-<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-none</code></td><td class="s-align-right">0</td><td class="s-align-right">0px</td></tr>
-<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-xs</code></td><td class="s-align-right">3</td><td class="s-align-right">3px</td></tr>
-<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-sm</code></td><td class="s-align-right">6</td><td class="s-align-right">6px</td></tr>
-<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-md</code></td><td class="s-align-right">8</td><td class="s-align-right">8px</td></tr>
-<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-lg</code></td><td class="s-align-right">12</td><td class="s-align-right">12px</td></tr>
-<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-full</code></td><td class="s-align-right">9999</td><td class="s-align-right">9999px</td></tr>
+<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-none</code></td><td class="s-align-right">0</td><td class="s-align-right">0px</td><td class="s-align-right">0px</td></tr>
+<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-xs</code></td><td class="s-align-right">3</td><td class="s-align-right">0.1875rem</td><td class="s-align-right">3px</td></tr>
+<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-sm</code></td><td class="s-align-right">6</td><td class="s-align-right">0.375rem</td><td class="s-align-right">6px</td></tr>
+<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-md</code></td><td class="s-align-right">8</td><td class="s-align-right">0.5rem</td><td class="s-align-right">8px</td></tr>
+<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-lg</code></td><td class="s-align-right">12</td><td class="s-align-right">0.75rem</td><td class="s-align-right">12px</td></tr>
+<tr><td class="s-align-left"><code class="s-inline-code">--s-radius-full</code></td><td class="s-align-right">9999</td><td class="s-align-right">9999px</td><td class="s-align-right">9999px</td></tr>
 </tbody>
 </table>
 </div>
 <dl class="s-kv">
 <div class="s-kv-row s-tone-default"><dt>Motion Durations</dt><dd>instant 0ms, fast 120ms, normal 180ms, slow 260ms</dd></div>
+<div class="s-kv-row s-tone-default"><dt>Motion Easings</dt><dd>standard cubic-bezier(0.2, 0.0, 0.0, 1.0), enter cubic-bezier(0.0, 0.0, 0.2, 1.0), exit cubic-bezier(0.4, 0.0, 1.0, 1.0)</dd></div>
+<div class="s-kv-row s-tone-default"><dt>Elevation Shadows (Dark)</dt><dd>sm: 0 1px 2px 0px (a=82) / 0 1px 3px 0px (a=56); md: 0 4px 12px -2px (a=118) / 0 2px 4px -1px (a=77); lg: 0 12px 32px -4px (a=153) / 0 4px 10px -2px (a=102)</dd></div>
+<div class="s-kv-row s-tone-default"><dt>Elevation Shadows (Light)</dt><dd>sm: 0 1px 2px 0px (a=18) / 0 1px 3px 0px (a=12); md: 0 4px 12px -2px (a=30) / 0 2px 4px -1px (a=18); lg: 0 12px 32px -4px (a=46) / 0 4px 10px -2px (a=24)</dd></div>
 <div class="s-kv-row s-tone-default"><dt>Type Ratios</dt><dd>title1 1.57x, body 1.00x, code 0.93x</dd></div>
 </dl>
 </section>
