@@ -808,3 +808,381 @@ fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result
     }
     Ok(())
 }
+
+#[test]
+fn v1_shell_renders_three_panes_layers_form_validation_table_copy_and_cssom_theme_without_csp_errors()
+ {
+    use surco_core::v1::{
+        Axis, ButtonVariant, CodeLine, ColumnAlign, ControlSize, Env, Form, FormField, IconKind,
+        InputKind, Layer, LayerKind, LayerSize, MemoCache, Node, NodeId, Notice, Pane, PaneWidth,
+        RichText, SheetEdge, Shell, ShellPanes, SortDirection, TableColumn, TableRow,
+        TextSelection, ViewCtx, ViewportClass,
+    };
+    use surco_tokens::v2::{Space, Tone};
+    use surco_web::v1::{Page, adaptive_stylesheet};
+
+    let Ok(browser_name) = std::env::var("SURCO_BROWSER") else {
+        return;
+    };
+    let browser = Browser::parse(&browser_name).expect("valid SURCO_BROWSER");
+
+    let cache = MemoCache::new();
+    let cx = ViewCtx::new(Env::default(), &cache);
+    let form = cx.render(
+        &Form::new().field(
+            cx.render(
+                &FormField::new(
+                    "token",
+                    "API Token",
+                    Node::TextInput {
+                        id: NodeId::new("api-token"),
+                        kind: InputKind::Password,
+                        label: "API Token".to_string(),
+                        value: "secret-should-not-leak".to_string(),
+                        selection: TextSelection::collapsed(0),
+                        placeholder: "Enter token".to_string(),
+                        field_meta: None,
+                        disabled: false,
+                        read_only: false,
+                        invalid: false,
+                        max_len: Some(64),
+                        clearable: true,
+                    },
+                )
+                .required(true)
+                .description("Stored locally")
+                .error("Token is required"),
+            ),
+        ),
+    );
+    let table = Node::DataTable {
+        id: NodeId::new("runs-table"),
+        label: "Recent Runs".to_string(),
+        columns: vec![
+            TableColumn::new("name", "Name")
+                .sortable(true)
+                .sort(Some(SortDirection::Ascending)),
+            TableColumn::new("ms", "Duration").align(ColumnAlign::Right),
+        ],
+        rows: vec![
+            TableRow::new(vec![Node::text("build"), Node::text("12 ms")])
+                .id(NodeId::new("row-1"))
+                .selected(true),
+            TableRow::new(vec![Node::text("test"), Node::text("45 ms")]).id(NodeId::new("row-2")),
+        ],
+        virtual_window: None,
+        sticky_header: true,
+        empty: None,
+    };
+    let code = Node::CodeBlock {
+        id: NodeId::new("install-code"),
+        title: Some("install.sh".to_string()),
+        caption: None,
+        language: Some("sh".to_string()),
+        copy_text: Some("cargo xtask ci".to_string()),
+        lines: vec![CodeLine::new(RichText::plain("cargo xtask ci")).number(1)],
+        virtual_window: None,
+    };
+    let trigger_btn = Node::Button {
+        id: NodeId::new("open-popover"),
+        variant: ButtonVariant::Outline,
+        tone: Tone::Default,
+        size: ControlSize::Md,
+        label: Box::new(Node::text("Options")),
+        icon: Some(IconKind::Sliders),
+        shortcut: None,
+        disabled: false,
+        loading: false,
+        hint: None,
+    };
+    let split = Node::Split {
+        id: NodeId::new("workspace-split"),
+        axis: Axis::Horizontal,
+        ratio_percent: 50,
+        collapse_below: ViewportClass::Medium,
+        resizable: true,
+        primary: Box::new(Node::text("Split A")),
+        secondary: Box::new(Node::text("Split B")),
+    };
+    let primary_body = Node::column()
+        .gap(Space::Md)
+        .with(trigger_btn)
+        .with(split)
+        .with(form)
+        .with(table)
+        .with(code);
+
+    let panes = ShellPanes::single(Pane::new(NodeId::new("main"), primary_body).title("Workspace"))
+        .left(
+            Pane::new(NodeId::new("nav"), Node::text("Navigation"))
+                .title("Nav")
+                .width(PaneWidth::Narrow),
+        )
+        .right(
+            Pane::new(NodeId::new("inspector"), Node::text("Inspector"))
+                .title("Inspector")
+                .width(PaneWidth::Standard),
+        );
+
+    let shell = Shell::with_panes("Surco Live Smoke", panes)
+        .header(Node::text("Surco Shell"))
+        .footer(Node::text("Ready"))
+        .push_layer(
+            Layer::new(
+                NodeId::new("dlg-info"),
+                LayerKind::Dialog,
+                Node::text("Settings"),
+                Node::text("Dialog content"),
+            )
+            .size(LayerSize::Sm),
+        )
+        .push_layer(
+            Layer::new(
+                NodeId::new("sheet-insp"),
+                LayerKind::Sheet {
+                    edge: SheetEdge::Right,
+                },
+                Node::text("Details Sheet"),
+                Node::text("Sheet content"),
+            )
+            .size(LayerSize::Md),
+        )
+        .push_layer(
+            Layer::new(
+                NodeId::new("pop-opts"),
+                LayerKind::Anchored {
+                    anchor: NodeId::new("open-popover"),
+                },
+                Node::text("Quick Options"),
+                Node::text("Anchored body"),
+            )
+            .size(LayerSize::Sm),
+        )
+        .push_notice(Notice::new(NodeId::new("n1"), Tone::Success, "Saved"));
+
+    let dir = tempfile::TempDir::new().expect("create v1 smoke tempdir");
+    std::fs::write(dir.path().join("surco.css"), adaptive_stylesheet()).expect("write surco.css");
+    let html = Page::new("Surco Live Smoke")
+        .with_external_stylesheet("./surco.css")
+        .render_shell(&shell);
+    std::fs::write(dir.path().join("index.html"), html).expect("write index.html");
+
+    let server =
+        LocalServer::start_under_prefix(dir.path().to_path_buf(), "/surco").expect("start server");
+    let driver = BrowserDriver::launch(browser).expect("launch webdriver");
+    driver.set_viewport(1280, 820).expect("set viewport");
+    let url = format!("{}surco/index.html", server.url());
+    driver.goto(&url).expect("navigate to v1 shell page");
+    driver
+        .wait_for(
+            "document.querySelector('.s-app') !== null",
+            Duration::from_secs(10),
+        )
+        .expect("v1 shell mounted");
+
+    let report = driver
+        .eval_async(
+            r#"
+            const done = arguments[arguments.length - 1];
+            const cspErrors = [];
+            document.addEventListener('securitypolicyviolation', (e) => {
+                cspErrors.push(e.violatedDirective + ':' + e.blockedURI);
+            });
+
+            const metaCsp = (document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content')) || '';
+            const cspMetaOk = metaCsp.includes("style-src 'self'") && !metaCsp.includes('frame-ancestors');
+            const stylesheetLoaded = document.styleSheets.length > 0;
+
+            const left = document.querySelector('.s-pane-left');
+            const primary = document.querySelector('.s-pane-primary');
+            const right = document.querySelector('.s-pane-right');
+            const lr = left ? left.getBoundingClientRect() : null;
+            const pr = primary ? primary.getBoundingClientRect() : null;
+            const rr = right ? right.getBoundingClientRect() : null;
+            const panesOk = !!(lr && pr && rr
+                && lr.width > 50 && pr.width > 100 && rr.width > 50
+                && lr.right <= pr.left + 1 && pr.right <= rr.left + 1);
+
+            const splitPanes = document.querySelectorAll('[data-node-id="workspace-split"] .s-split-pane');
+            const splitHandle = document.querySelector('[data-split-handle="workspace-split"]');
+            const sp1 = splitPanes[0] ? splitPanes[0].getBoundingClientRect() : null;
+            const sp2 = splitPanes[1] ? splitPanes[1].getBoundingClientRect() : null;
+            const wideSplitOk = !!(sp1 && sp2 && splitHandle
+                && getComputedStyle(splitHandle).display !== 'none'
+                && sp1.right <= sp2.left + 1);
+
+            const dlg = document.querySelector('[data-layer-kind="dialog"]');
+            const sheet = document.querySelector('[data-layer-kind="sheet"]');
+            const anchored = document.querySelector('[data-layer-kind="anchored"]');
+            const trigger = document.querySelector('[data-node-id="open-popover"]');
+            const layersOk = !!(dlg && sheet && anchored
+                && dlg.getAttribute('aria-labelledby')
+                && sheet.getAttribute('aria-labelledby')
+                && trigger && trigger.getAttribute('aria-haspopup') === 'dialog'
+                && trigger.getAttribute('aria-expanded') === 'true'
+                && trigger.getAttribute('aria-controls') === anchored.id);
+
+            const input = document.querySelector('[data-text-input="api-token"]');
+            const labelId = input ? input.getAttribute('aria-labelledby') : '';
+            const descIds = (input ? (input.getAttribute('aria-describedby') || '') : '').split(' ').filter(Boolean);
+            const formOk = !!(input
+                && input.type === 'password'
+                && input.getAttribute('aria-invalid') === 'true'
+                && labelId && document.getElementById(labelId)
+                && descIds.length === 2
+                && descIds.every(id => document.getElementById(id) !== null)
+                && !document.documentElement.outerHTML.includes('secret-should-not-leak'));
+
+            const tableOk = !!(document.querySelector('[data-sort-table="runs-table"]')
+                && document.querySelectorAll('.s-table tbody tr').length === 2);
+
+            const copyBtn = document.querySelector('[data-copy="cargo xtask ci"]');
+            if (copyBtn) copyBtn.click();
+            const copyOk = !!(copyBtn && copyBtn.getAttribute('data-copy-orig') !== null);
+
+            // Live CSSOM theme switch (light -> dark -> custom CSSOM override)
+            document.documentElement.setAttribute('data-theme', 'light');
+            const bgLight = getComputedStyle(primary).backgroundColor;
+            document.documentElement.setAttribute('data-theme', 'dark');
+            const bgDark = getComputedStyle(primary).backgroundColor;
+            document.documentElement.style.setProperty('--s-surface-base', '#123456');
+            const bgCustom = getComputedStyle(primary).backgroundColor;
+            const themeOk = bgLight !== bgDark && bgCustom === 'rgb(18, 52, 86)';
+
+            setTimeout(() => {
+                done(JSON.stringify({
+                    cspMetaOk,
+                    stylesheetLoaded,
+                    panesOk,
+                    wideSplitOk,
+                    layersOk,
+                    formOk,
+                    tableOk,
+                    copyOk,
+                    themeOk,
+                    bgLight,
+                    bgDark,
+                    bgCustom,
+                    cspErrors
+                }));
+            }, 60);
+            "#,
+        )
+        .expect("evaluate v1 shell checks");
+
+    assert!(
+        report.contains(r#"\"cspMetaOk\":true"#),
+        "CSP meta check failed: {report}"
+    );
+    assert!(
+        report.contains(r#"\"stylesheetLoaded\":true"#),
+        "external stylesheet did not load: {report}"
+    );
+    assert!(
+        report.contains(r#"\"panesOk\":true"#),
+        "3-pane side-by-side check failed: {report}"
+    );
+    assert!(
+        report.contains(r#"\"wideSplitOk\":true"#),
+        "wide horizontal split check failed: {report}"
+    );
+    assert!(
+        report.contains(r#"\"layersOk\":true"#),
+        "layers check failed: {report}"
+    );
+    assert!(
+        report.contains(r#"\"formOk\":true"#),
+        "FormField check failed: {report}"
+    );
+    assert!(
+        report.contains(r#"\"tableOk\":true"#),
+        "DataTable check failed: {report}"
+    );
+    assert!(
+        report.contains(r#"\"copyOk\":true"#),
+        "CodeBlock copy check failed: {report}"
+    );
+    assert!(
+        report.contains(r#"\"themeOk\":true"#),
+        "CSSOM theme switch failed: {report}"
+    );
+    assert!(
+        report.contains(r#"\"cspErrors\":[]"#),
+        "CSP violation detected: {report}"
+    );
+
+    // Narrow viewport (600x820 = 37.5rem < 40rem / 44rem): verify both @container
+    // surco-workspace and @container surco-split collapse to single-column stacks.
+    driver
+        .set_viewport(600, 820)
+        .expect("resize viewport to narrow");
+    driver
+        .wait_for("window.innerWidth <= 620", Duration::from_secs(5))
+        .expect("narrow viewport applied");
+    let narrow_report = driver
+        .eval(
+            r#"
+            const left = document.querySelector('.s-pane-left');
+            const primary = document.querySelector('.s-pane-primary');
+            const right = document.querySelector('.s-pane-right');
+            const lr = left.getBoundingClientRect();
+            const pr = primary.getBoundingClientRect();
+            const rr = right.getBoundingClientRect();
+            const workspaceCollapsed = Math.abs(lr.left - pr.left) <= 2
+                && pr.top >= lr.bottom - 2
+                && Math.abs(pr.left - rr.left) <= 2
+                && rr.top >= pr.bottom - 2;
+
+            const splitPanes = document.querySelectorAll('[data-node-id="workspace-split"] .s-split-pane');
+            const splitHandle = document.querySelector('[data-split-handle="workspace-split"]');
+            const sp1 = splitPanes[0].getBoundingClientRect();
+            const sp2 = splitPanes[1].getBoundingClientRect();
+            const splitCollapsed = getComputedStyle(splitHandle).display === 'none'
+                && Math.abs(sp1.left - sp2.left) <= 2
+                && sp2.top >= sp1.bottom - 2;
+
+            return JSON.stringify({
+                innerWidth: window.innerWidth,
+                workspaceCollapsed,
+                splitCollapsed,
+                lr: { left: lr.left, top: lr.top, bottom: lr.bottom },
+                pr: { left: pr.left, top: pr.top, bottom: pr.bottom },
+                rr: { left: rr.left, top: rr.top, bottom: rr.bottom },
+                sp1: { left: sp1.left, top: sp1.top, bottom: sp1.bottom },
+                sp2: { left: sp2.left, top: sp2.top, bottom: sp2.bottom },
+                handleDisplay: getComputedStyle(splitHandle).display
+            });
+            "#,
+        )
+        .expect("evaluate narrow container collapse");
+    assert!(
+        narrow_report.contains(r#"\"workspaceCollapsed\":true"#),
+        "workspace @container collapse failed at 600px: {narrow_report}"
+    );
+    assert!(
+        narrow_report.contains(r#"\"splitCollapsed\":true"#),
+        "split @container collapse failed at 600px: {narrow_report}"
+    );
+
+    let reqs = server.requests();
+    assert!(
+        reqs.iter()
+            .any(|(p, s)| p == "/surco/index.html" && *s == 200),
+        "expected HTTP 200 for /surco/index.html: {reqs:?}"
+    );
+    assert!(
+        reqs.iter()
+            .any(|(p, s)| p == "/surco/surco.css" && *s == 200),
+        "expected HTTP 200 for /surco/surco.css: {reqs:?}"
+    );
+    let bad: Vec<_> = reqs
+        .iter()
+        .filter(|(p, s)| {
+            *s >= 400 && !p.ends_with("/favicon.ico") && !p.contains("apple-touch-icon")
+        })
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "unexpected non-2xx/3xx request under /surco/: {bad:?}"
+    );
+}

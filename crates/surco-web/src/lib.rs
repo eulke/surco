@@ -24,6 +24,7 @@ pub mod mount;
 pub mod page;
 pub mod render;
 pub mod style;
+pub mod v1;
 pub mod vdom;
 pub mod wasm_entry;
 

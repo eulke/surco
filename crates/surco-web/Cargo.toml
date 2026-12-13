@@ -17,6 +17,7 @@ workspace = true
 [features]
 default = []
 build = ["dep:wasm-bindgen-cli-support", "dep:flate2"]
+embedded-css = []
 
 [dependencies]
 surco-tokens.workspace = true
@@ -45,11 +46,12 @@ web-sys = { workspace = true, features = [
     "File",
     "FileList",
     "FocusOptions",
+    "HashChangeEvent",
     "History",
     "HtmlButtonElement",
+    "HtmlDetailsElement",
     "HtmlDialogElement",
     "HtmlElement",
-    "HtmlHeadElement",
     "HtmlInputElement",
     "HtmlSelectElement",
     "HtmlTextAreaElement",
@@ -62,7 +64,12 @@ web-sys = { workspace = true, features = [
     "NodeList",
     "Performance",
     "PointerEvent",
+    "ResizeObserver",
+    "ResizeObserverEntry",
+    "ResizeObserverSize",
     "SvgElement",
+    "SvgGraphicsElement",
+    "SvgsvgElement",
     "Text",
     "VisibilityState",
     "WheelEvent",

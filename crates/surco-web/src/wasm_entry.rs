@@ -24,3 +24,19 @@ macro_rules! export_web_app {
         }
     };
 }
+
+/// Exports a `start()` browser entry point that mounts a [`surco_core::v1::App`]
+/// with `$handler` onto `#surco-root` (falling back to `document.body`).
+#[macro_export]
+macro_rules! export_web_app_v1 {
+    ($app:expr, $handler:expr $(,)?) => {
+        #[cfg(target_arch = "wasm32")]
+        #[$crate::wasm_entry::wasm_bindgen::prelude::wasm_bindgen(start, wasm_bindgen = $crate::wasm_entry::wasm_bindgen)]
+        pub fn start() -> Result<(), $crate::wasm_entry::wasm_bindgen::JsValue> {
+            let mounted = $crate::v1::mount_selector("#surco-root", $app, $handler)
+                .map_err(|err| $crate::wasm_entry::wasm_bindgen::JsValue::from_str(&err))?;
+            ::std::mem::forget(mounted);
+            Ok(())
+        }
+    };
+}
