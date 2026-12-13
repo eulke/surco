@@ -7,15 +7,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const PURE_CRATES: &[&str] = &["surco-tokens", "surco-core", "surco-catalog"];
-const HOST_CRATES: &[&str] = &[
-    "surco-cli",
-    "surco-tui",
+const PURE_CRATES: &[&str] = &[
+    "surco-tokens",
+    "surco-core",
+    "surco-term",
     "surco-markdown",
-    "surco-web",
-    "surco-desktop",
+    "surco-catalog",
 ];
-const MULTI_HOST_ALLOWED: &[&str] = &["surco-test", "surco-studio"];
+const HOST_CRATES: &[&str] = &["surco-cli", "surco-tui", "surco-web", "surco-desktop"];
+const MULTI_HOST_ALLOWED: &[&str] = &[
+    "surco-test",
+    "surco-studio",
+    "surco-studio-web",
+    "surco-desktop-studio",
+];
 const PURE_ALLOWED_DEPS: &[&str] = &[
     "surco-tokens",
     "surco-core",
@@ -140,15 +145,15 @@ pub fn check_deps(root: &Path) -> Result<(), String> {
             }
         }
 
-        // Rule 5: only surco-test and surco-studio depend on more than one host,
-        // and no crate depends on surco-test or surco-studio.
+        // Rule 5: only leaf crates in MULTI_HOST_ALLOWED depend on more than one host,
+        // and no crate depends on a leaf crate.
         let host_count = deps
             .iter()
             .filter(|d| HOST_CRATES.contains(&d.as_str()))
             .count();
         if host_count > 1 && !MULTI_HOST_ALLOWED.contains(&crate_name.as_str()) {
             errors.push(format!(
-                "`{crate_name}` depends on {host_count} host crates; only surco-test and surco-studio may"
+                "`{crate_name}` depends on {host_count} host crates; only leaf crates in MULTI_HOST_ALLOWED may"
             ));
         }
         for &leaf in MULTI_HOST_ALLOWED {
@@ -504,9 +509,16 @@ mod tests {
             "[package]\nname = \"surco-tui\"\n[dependencies]\nsurco-cli = \"0.1\"\ncrossterm = \"0.29\"\n",
         )
         .unwrap();
+        fs::create_dir_all(root.join("crates/surco-catalog")).unwrap();
+        fs::write(
+            root.join("crates/surco-catalog/Cargo.toml"),
+            "[package]\nname = \"surco-catalog\"\n[dependencies]\nsurco-term = \"0.1\"\n",
+        )
+        .unwrap();
         let err = check_deps(&root).unwrap_err();
         assert!(err.contains("sibling host `surco-cli`"));
         assert!(err.contains("owned exclusively by `surco-tty`"));
+        assert!(err.contains("pure crate `surco-catalog` has disallowed dependency `surco-term`"));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -519,8 +531,15 @@ mod tests {
             "pub fn bad() { let _ = std::env::var(\"X\"); }\n",
         )
         .unwrap();
+        fs::create_dir_all(root.join("crates/surco-term/src")).unwrap();
+        fs::write(
+            root.join("crates/surco-term/src/lib.rs"),
+            "pub fn bad_io() { let _ = std::io::stdout(); }\n",
+        )
+        .unwrap();
         let err = check_pure_core(&root).unwrap_err();
         assert!(err.contains("std::env"));
+        assert!(err.contains("std::io"));
         let _ = fs::remove_dir_all(&root);
     }
 
