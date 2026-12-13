@@ -35,6 +35,7 @@ pub mod piece;
 pub mod prompt;
 pub mod prose;
 pub mod text;
+pub mod v1;
 pub mod width;
 pub mod words;
 
