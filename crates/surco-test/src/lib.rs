@@ -13,6 +13,7 @@
 pub mod driver;
 pub mod golden;
 pub mod guards;
+pub mod site;
 
 pub use driver::PtyDriver;
 pub use golden::{
@@ -23,4 +24,5 @@ pub use guards::{
     check_ascii, check_contrast, check_facts, check_html_safety, check_plain,
     check_specimen_guards, check_width,
 };
+pub use site::{SiteReport, verify_static_site};
 pub use tempfile::TempDir;

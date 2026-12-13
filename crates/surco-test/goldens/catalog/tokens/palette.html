@@ -876,6 +876,26 @@ body {
   line-height: var(--s-leading-code);
 }
 
+.s-code-pre .s-inline-code,
+.s-code-pre .s-file-ref {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  font-size: inherit;
+}
+
+.s-code-pre .s-bg-selected,
+.s-code-pre .s-bg-subtle,
+.s-code-pre .s-bg-accent,
+.s-code-pre .s-bg-success,
+.s-code-pre .s-bg-warning,
+.s-code-pre .s-bg-danger,
+.s-code-pre .s-bg-info {
+  padding: 0;
+  border-radius: 0;
+}
+
 .s-code-line {
   display: flex;
   padding: 0 var(--s-space-md);
@@ -1162,19 +1182,19 @@ body {
 <section class="s-section">
 <header class="s-section-head">
 <h2 class="s-heading s-h2">Contrast Verification Matrix</h2>
-<p class="s-section-subtitle">Minimum measured WCAG 2.1 contrast ratios against surface.base.</p>
+<p class="s-section-subtitle">Minimum measured WCAG 2.1 contrast ratios and OKLCH selection lightness delta against surface.base.</p>
 </header>
 <div class="s-table-wrap">
 <table class="s-table">
 <caption>Built-in OKLCH Theme Presets</caption>
 <thead>
-<tr><th scope="col" class="s-align-left">Preset</th><th scope="col" class="s-align-right">Primary</th><th scope="col" class="s-align-right">Body</th><th scope="col" class="s-align-right">Muted</th><th scope="col" class="s-align-right">Focus</th><th scope="col" class="s-align-right">Dataviz Min</th></tr>
+<tr><th scope="col" class="s-align-left">Preset</th><th scope="col" class="s-align-right">Primary</th><th scope="col" class="s-align-right">Body</th><th scope="col" class="s-align-right">Muted</th><th scope="col" class="s-align-right">Focus</th><th scope="col" class="s-align-right">Dataviz Min</th><th scope="col" class="s-align-right">Sel dL</th></tr>
 </thead>
 <tbody>
-<tr><td class="s-align-left">Dark</td><td class="s-align-right">16.30:1</td><td class="s-align-right">12.79:1</td><td class="s-align-right">6.44:1</td><td class="s-align-right">8.64:1</td><td class="s-align-right">6.19:1</td></tr>
-<tr><td class="s-align-left">Light</td><td class="s-align-right">18.10:1</td><td class="s-align-right">13.63:1</td><td class="s-align-right">6.11:1</td><td class="s-align-right">4.61:1</td><td class="s-align-right">4.76:1</td></tr>
-<tr><td class="s-align-left">High-Contrast Dark</td><td class="s-align-right">20.03:1</td><td class="s-align-right">16.78:1</td><td class="s-align-right">10.32:1</td><td class="s-align-right">12.80:1</td><td class="s-align-right">9.16:1</td></tr>
-<tr><td class="s-align-left">High-Contrast Light</td><td class="s-align-right">20.77:1</td><td class="s-align-right">19.42:1</td><td class="s-align-right">10.71:1</td><td class="s-align-right">7.21:1</td><td class="s-align-right">8.27:1</td></tr>
+<tr><td class="s-align-left">Dark</td><td class="s-align-right">16.30:1</td><td class="s-align-right">12.79:1</td><td class="s-align-right">6.44:1</td><td class="s-align-right">8.64:1</td><td class="s-align-right">6.19:1</td><td class="s-align-right">0.0690</td></tr>
+<tr><td class="s-align-left">Light</td><td class="s-align-right">18.10:1</td><td class="s-align-right">13.63:1</td><td class="s-align-right">6.11:1</td><td class="s-align-right">4.61:1</td><td class="s-align-right">4.76:1</td><td class="s-align-right">0.0805</td></tr>
+<tr><td class="s-align-left">High-Contrast Dark</td><td class="s-align-right">20.03:1</td><td class="s-align-right">16.78:1</td><td class="s-align-right">10.32:1</td><td class="s-align-right">12.80:1</td><td class="s-align-right">9.16:1</td><td class="s-align-right">0.1055</td></tr>
+<tr><td class="s-align-left">High-Contrast Light</td><td class="s-align-right">20.77:1</td><td class="s-align-right">19.42:1</td><td class="s-align-right">10.71:1</td><td class="s-align-right">7.21:1</td><td class="s-align-right">8.27:1</td><td class="s-align-right">0.1057</td></tr>
 </tbody>
 </table>
 </div>
@@ -1183,10 +1203,14 @@ body {
 <div class="s-kv-row s-tone-default"><dt>Theme Presets</dt><dd>4 built-in OKLCH themes</dd></div>
 <div class="s-kv-row s-tone-default"><dt>WCAG Floor</dt><dd>AA / AAA enforced in CI</dd></div>
 </dl>
-<div class="s-divider-labeled" role="separator"><span>Typography Roles</span></div>
-<p class="s-p s-role-title1 s-wrap-normal">Title role - crisp structural hierarchy</p>
-<p class="s-p s-role-body s-wrap-normal">Body role - comfortable reading cadence across ANSI terminals, Markdown, and static HTML.</p>
-<p class="s-p s-role-caption s-wrap-normal">Caption role - secondary metadata and timestamps.</p>
+<div class="s-divider-labeled" role="separator"><span>All Seven Typography Roles</span></div>
+<p class="s-p s-role-title1 s-wrap-normal">Title1 - primary document and section display heading</p>
+<p class="s-p s-role-title2 s-wrap-normal">Title2 - major subsystem and panel heading</p>
+<p class="s-p s-role-title3 s-wrap-normal">Title3 - compact card or subsection heading</p>
+<p class="s-p s-role-body s-wrap-normal">Body - comfortable reading cadence across ANSI terminals, Markdown, and static HTML.</p>
+<p class="s-p s-role-label s-wrap-normal">Label - crisp UI metadata keys and table column headers</p>
+<p class="s-p s-role-caption s-wrap-normal">Caption - secondary notes, timestamps, and chart axes.</p>
+<p class="s-p s-role-code s-wrap-normal">Code - monospace identifiers, diffs, and tabular figures.</p>
 </main>
 </body>
 </html>

@@ -105,6 +105,10 @@ jobs:
           cargo build --release --locked --bin surco
           ./target/release/surco export ./site
           test -f ./site/index.html
+          test -f ./site/tokens.html
+          test -f ./site/documents.html
+          test -f ./site/charts.html
+          test -f ./site/graphs.html
           test -f ./site/surco.css
           test -f ./site/surco.tokens.json
           test -f ./site/surco.ts

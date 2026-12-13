@@ -1,6 +1,32 @@
 # Changelog
 
-All notable changes to Surco are documented in this file. Tags never move; before `1.0.0`, breaking changes are listed first in each release section.
+All notable changes to Surco are documented in this file. Tags never move; breaking changes are listed first in each major release section.
+
+## [1.0.0] - 2026-12-13
+
+### Breaking Changes
+- **Focused v1.0 Architecture**: Retired interactive application framework crates (`surco-desktop`, `surco-web`, `surco-tui`, `surco-studio-web`), inline interactive prompt host (`surco_cli::hold`), WebDriver harness (`surco_test::browser`), and the legacy `App`/`Screen`/`Piece`/`Doc` model so consumers build native interactive applications directly on their platform stack while sharing Surco's design tokens, portable document engine, and terminal device layer.
+- **Perceptual OKLCH Token Root API (`surco-tokens`)**: Promoted the OKLCH `Theme` model (`dark`, `light`, `high_contrast_dark`, `high_contrast_light`), closed semantic palettes (`SurfacePalette`, `InkPalette`, `BorderPalette`, `ControlPalette`, `SemanticTones`, `DiffPalette`, `DataVizPalette`, `SyntaxPalette`), unitless scales, and 9-invariant WCAG verifier to the `surco-tokens` crate root with zero external dependencies.
+- **15-Variant Portable Document IR (`surco-core`)**: Promoted the closed 15-variant `Document` / `Block` IR, `RichText`, strict `Link` / `Target`, `IconKind`, `Depth`, static `ChartSpec`, static Sugiyama `GraphSpec`, and linear-time `markdown::parse` to the `surco-core` crate root.
+- **Standalone Static HTML5 Renderer (`surco-html`)**: Replaced `surco-web` with pure, zero-WASM `surco-html` (`Page`, `document_css`, `render_document_fragment`, `static_page_csp_meta`, `render_chart_svg`, `render_graph_svg`).
+- **Unified Terminal Device Events (`surco-tty`)**: Replaced legacy stroke/event types with `surco-tty`-owned `KeyEvent`, `KeyCode`, `KeyModifiers`, `MouseEvent`, `TtyEvent`, `RawTerminal::leave()`/`reenter()`/`with_released_terminal()`/`suspend()`, pauseable `Reader`, and `EnvNames` capability detection.
+- **Studio CLI (`surco-studio`)**: Switched `surco` to a deterministic CLI (`arg_required_else_help = true`) exposing `tokens export`, `tokens check`, `list`, `show`, and `export`.
+
+### Added
+- **Multi-Platform Token Exporters (`surco_tokens::export`)**: Zero-dependency exporters for CSS Custom Properties (with optional Tailwind CSS v4 `@theme inline`), W3C DTCG 2025.10 JSON, and strict TypeScript constants, plus `surco tokens export [--tailwind] [--check]` and `surco tokens check`.
+- **WCAG Invariant 9 (`surco_tokens::wcag`)**: Enforces `>= 3.0:1` non-text contrast for all 8 `DataVizPalette.series` colors against `surfaces.base`.
+- **Pure Terminal Grid & Color Quantizer (`surco-term`)**: Added UAX #29 `CellGrid`, `render_document`, `render_graph` box-drawing, `CellGrid::to_preview_block()`, and perceptual OKLCH to ANSI 16/256 `TermPalette`.
+- **Zero-WASM Static Showcase (`surco export`)**: Generates `index.html`, `tokens.html`, `documents.html`, `charts.html`, `graphs.html`, per-specimen multi-surface pages (HTML5+SVG, colored terminal preview, Plain ASCII, GFM), live Dark/Light/HC Dark/HC Light theme switcher with CSP3 SHA-256 hash, and downloadable `surco.css`, `surco.tokens.json`, and `surco.ts`.
+- **Loopback Subpath & CSP Verifier (`surco_test::verify_static_site`)**: Pure-Rust loopback HTTP crawler verifying every static-site asset at both `/` and `/surco/`, CSP3 policy, inline script SHA-256 hashes, and unique inline SVG IDs.
+- **Guides**: Replaced legacy guides with `docs/tokens.md`, `docs/documents.md`, and `docs/terminal.md`.
+
+### Fixed
+- **Per-stream Color Detection (`surco-tty`, `surco-cli`)**: Resolved piped stdout vs TTY stderr color depth independently (`TerminalCaps::color_depth_for`) and honored `CLICOLOR_FORCE` on non-TTY streams.
+- **Cursor Visibility & Synchronized Painting (`surco-tty`, `surco-cli`)**: Guaranteed cursor restoration on `LiveRegion`/`InlineRegion` clear, finish, suspend, and drop; preserved rightmost cells in full-width synchronized frames; emitted SGR reverse in ANSI-16 mode; sanitized OSC 8 control characters; guarded Kitty teardown behind protocol-enable flags; added Windows mouse capture toggling and 1 MiB UTF-8 paste capping; rechecked `SIGWINCH` on Unix reader resume.
+- **Link, HTML & Markdown Hardening (`surco-core`, `surco-markdown`, `surco-html`)**: Degraded `Target::File` links safely without emitting `file://` hrefs, enforced exact `max_chars` budgets with balanced fences and `<details>` tags, added `rel="noopener noreferrer"` on external anchors, and scoped every inline SVG `<defs>` ID per document.
+
+### Changed
+- Tightened `xtask` workspace invariants (`PURE_CRATES`, `RENDERER_CRATES`, zero `unsafe` exceptions across `crates/`, 15-variant `Block` catalog coverage, and word-boundary domain hygiene across crates, `docs/`, and `README.md`).
 
 ## [0.4.1] - 2026-12-12
 

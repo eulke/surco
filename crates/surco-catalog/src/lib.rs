@@ -27,7 +27,10 @@ use surco_core::icon::IconKind;
 use surco_core::link::Link;
 use surco_core::markdown;
 use surco_core::text::{CodeLineRole, Depth, DiffMark, HeadingLevel, RichText, TextRun, WrapMode};
-use surco_tokens::{Syntax, Theme, Tone, TypeRole, contrast};
+use surco_tokens::{
+    MotionScale, MotionToken, Radius, RadiusStep, Space, Spacing, Syntax, Theme, Tone, TypeRole,
+    TypeScale, contrast, oklch_lightness_delta,
+};
 
 /// High-level grouping for catalog specimens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -78,7 +81,7 @@ pub fn catalog() -> Vec<Specimen> {
             id: "tokens/palette",
             section: Section::Tokens,
             title: "Perceptual OKLCH Tokens & WCAG Matrix",
-            summary: "Four WCAG-verified OKLCH presets, typography roles, and semantic badges.",
+            summary: "Four WCAG-verified OKLCH presets, all seven typography roles, and semantic badges.",
             blocks: &[
                 "Section",
                 "Paragraph",
@@ -88,6 +91,14 @@ pub fn catalog() -> Vec<Specimen> {
                 "Divider",
             ],
             build: build_tokens_palette,
+        },
+        Specimen {
+            id: "tokens/scales",
+            section: Section::Tokens,
+            title: "Spacing, Radius, Motion, Syntax & Dataviz Scales",
+            summary: "Unitless geometric scales, cubic-Bezier motion tokens, 8-role syntax, and 8-series dataviz.",
+            blocks: &["Section", "Table", "CodeBlock", "KeyValue"],
+            build: build_tokens_scales,
         },
         Specimen {
             id: "documents/receipt",
@@ -252,6 +263,7 @@ fn build_tokens_palette() -> Document {
                 .iter()
                 .map(|&c| contrast(c, theme.surfaces.base))
                 .fold(f64::INFINITY, f64::min);
+            let sel_dl = oklch_lightness_delta(theme.controls.selected, theme.surfaces.base);
             TableRow::new(vec![
                 RichText::plain(*name),
                 RichText::plain(format!("{primary:.2}:1")),
@@ -259,6 +271,7 @@ fn build_tokens_palette() -> Document {
                 RichText::plain(format!("{muted:.2}:1")),
                 RichText::plain(format!("{focus:.2}:1")),
                 RichText::plain(format!("{viz:.2}:1")),
+                RichText::plain(format!("{sel_dl:.4}")),
             ])
         })
         .collect();
@@ -299,7 +312,7 @@ fn build_tokens_palette() -> Document {
             level: Some(HeadingLevel::H2),
             title: RichText::plain("Contrast Verification Matrix"),
             subtitle: Some(RichText::plain(
-                "Minimum measured WCAG 2.1 contrast ratios against surface.base.",
+                "Minimum measured WCAG 2.1 contrast ratios and OKLCH selection lightness delta against surface.base.",
             )),
             children: vec![Block::Table {
                 caption: Some("Built-in OKLCH Theme Presets".to_string()),
@@ -310,6 +323,7 @@ fn build_tokens_palette() -> Document {
                     TableColumn::new("Muted").align(ColumnAlign::Right),
                     TableColumn::new("Focus").align(ColumnAlign::Right),
                     TableColumn::new("Dataviz Min").align(ColumnAlign::Right),
+                    TableColumn::new("Sel dL").align(ColumnAlign::Right),
                 ],
                 rows,
                 empty: None,
@@ -322,24 +336,297 @@ fn build_tokens_palette() -> Document {
             ],
         })
         .with(Block::Divider {
-            label: Some("Typography Roles".to_string()),
+            label: Some("All Seven Typography Roles".to_string()),
         })
         .with(Block::Paragraph {
             role: TypeRole::Title1,
             wrap: WrapMode::Wrap,
-            content: RichText::plain("Title role - crisp structural hierarchy"),
+            content: RichText::plain("Title1 - primary document and section display heading"),
+        })
+        .with(Block::Paragraph {
+            role: TypeRole::Title2,
+            wrap: WrapMode::Wrap,
+            content: RichText::plain("Title2 - major subsystem and panel heading"),
+        })
+        .with(Block::Paragraph {
+            role: TypeRole::Title3,
+            wrap: WrapMode::Wrap,
+            content: RichText::plain("Title3 - compact card or subsection heading"),
         })
         .with(Block::Paragraph {
             role: TypeRole::Body,
             wrap: WrapMode::Wrap,
             content: RichText::plain(
-                "Body role - comfortable reading cadence across ANSI terminals, Markdown, and static HTML.",
+                "Body - comfortable reading cadence across ANSI terminals, Markdown, and static HTML.",
             ),
+        })
+        .with(Block::Paragraph {
+            role: TypeRole::Label,
+            wrap: WrapMode::Wrap,
+            content: RichText::plain("Label - crisp UI metadata keys and table column headers"),
         })
         .with(Block::Paragraph {
             role: TypeRole::Caption,
             wrap: WrapMode::Wrap,
-            content: RichText::plain("Caption role - secondary metadata and timestamps."),
+            content: RichText::plain("Caption - secondary notes, timestamps, and chart axes."),
+        })
+        .with(Block::Paragraph {
+            role: TypeRole::Code,
+            wrap: WrapMode::Wrap,
+            content: RichText::plain("Code - monospace identifiers, diffs, and tabular figures."),
+        })
+}
+
+fn build_tokens_scales() -> Document {
+    let spacing = Spacing::DEFAULT;
+    let radius = Radius::DEFAULT;
+    let motion = MotionScale::DEFAULT;
+    let types = TypeScale::DEFAULT;
+    let dark = Theme::dark();
+    let light = Theme::light();
+
+    let space_rows: Vec<TableRow> = [
+        ("xxs", Space::Xxs),
+        ("xs", Space::Xs),
+        ("sm", Space::Sm),
+        ("md", Space::Md),
+        ("lg", Space::Lg),
+        ("xl", Space::Xl),
+        ("xxl", Space::Xxl),
+    ]
+    .into_iter()
+    .map(|(name, step)| {
+        let u = spacing.units(step);
+        TableRow::new(vec![
+            code_text(&format!("--s-space-{name}")),
+            RichText::plain(format!("{u}x")),
+            RichText::plain(format!("{:.3}rem", spacing.resolve(step, 0.125))),
+            RichText::plain(format!("{:.0}px", spacing.resolve(step, 2.0))),
+        ])
+    })
+    .collect();
+
+    let radius_rows: Vec<TableRow> = [
+        ("none", RadiusStep::None),
+        ("xs", RadiusStep::Xs),
+        ("sm", RadiusStep::Sm),
+        ("md", RadiusStep::Md),
+        ("lg", RadiusStep::Lg),
+        ("full", RadiusStep::Full),
+    ]
+    .into_iter()
+    .map(|(name, step)| {
+        let u = radius.units(step);
+        let web_css = match step {
+            RadiusStep::None => "0px".to_string(),
+            RadiusStep::Full => format!("{u}px"),
+            _ => {
+                let raw = format!("{:.4}", radius.resolve(step, 0.0625));
+                format!("{}rem", raw.trim_end_matches('0').trim_end_matches('.'))
+            }
+        };
+        let desktop_px = format!("{u}px");
+        TableRow::new(vec![
+            code_text(&format!("--s-radius-{name}")),
+            RichText::plain(format!("{u}")),
+            RichText::plain(web_css),
+            RichText::plain(desktop_px),
+        ])
+    })
+    .collect();
+
+    let fmt_bezier = |c: surco_tokens::CubicBezier| {
+        let [x1, y1, x2, y2] = c.as_f32s();
+        format!("cubic-bezier({x1:.1}, {y1:.1}, {x2:.1}, {y2:.1})")
+    };
+    let fmt_shadow = |sh: surco_tokens::ElevationShadow| {
+        let [a, b] = sh.layers;
+        format!(
+            "0 {}px {}px {}px (a={}) / 0 {}px {}px {}px (a={})",
+            a.offset_y, a.blur, a.spread, a.color.3, b.offset_y, b.blur, b.spread, b.color.3
+        )
+    };
+
+    let dataviz_rows: Vec<TableRow> = (0..8)
+        .map(|i| {
+            let d = dark.dataviz.series[i];
+            let l = light.dataviz.series[i];
+            TableRow::new(vec![
+                code_text(&format!("--s-dataviz-{i}")),
+                code_text(&format!("{d}")),
+                RichText::plain(format!("{:.2}:1", contrast(d, dark.surfaces.base))),
+                code_text(&format!("{l}")),
+                RichText::plain(format!("{:.2}:1", contrast(l, light.surfaces.base))),
+            ])
+        })
+        .collect();
+
+    let mut syn_line1 = RichText::new();
+    syn_line1
+        .runs
+        .push(TextRun::plain("#[must_use]").syntax(Syntax::Attribute));
+    let mut syn_line2 = RichText::new();
+    syn_line2
+        .runs
+        .push(TextRun::plain("pub fn ").syntax(Syntax::Keyword));
+    syn_line2
+        .runs
+        .push(TextRun::plain("audit").syntax(Syntax::Function));
+    syn_line2.runs.push(TextRun::plain("(theme: &"));
+    syn_line2
+        .runs
+        .push(TextRun::plain("Theme").syntax(Syntax::Type));
+    syn_line2.runs.push(TextRun::plain(") -> "));
+    syn_line2
+        .runs
+        .push(TextRun::plain("f64").syntax(Syntax::Type));
+    syn_line2.runs.push(TextRun::plain(" {"));
+    let mut syn_line3 = RichText::new();
+    syn_line3
+        .runs
+        .push(TextRun::plain("    // Verify WCAG AA contrast floor").syntax(Syntax::Comment));
+    let mut syn_line4 = RichText::new();
+    syn_line4
+        .runs
+        .push(TextRun::plain("    assert!").syntax(Syntax::Macro));
+    syn_line4.runs.push(TextRun::plain("("));
+    syn_line4
+        .runs
+        .push(TextRun::plain("4.5").syntax(Syntax::Number));
+    syn_line4.runs.push(TextRun::plain(" <= ratio, "));
+    syn_line4
+        .runs
+        .push(TextRun::plain("\"contrast floor\"").syntax(Syntax::String));
+    syn_line4.runs.push(TextRun::plain(");"));
+
+    Document::new()
+        .title("Spacing, Radius, Motion, Syntax & Dataviz Scales")
+        .subtitle(RichText::plain(
+            "Unitless geometric primitives and categorical palettes exported identically to CSS, DTCG JSON, and TypeScript.",
+        ))
+        .with(Block::Section {
+            level: Some(HeadingLevel::H2),
+            title: RichText::plain("Spacing Scale (2px / 0.125rem grid)"),
+            subtitle: None,
+            children: vec![Block::Table {
+                caption: None,
+                columns: vec![
+                    TableColumn::new("Token").width(ColumnWidth::Grow(2)),
+                    TableColumn::new("Units").align(ColumnAlign::Right),
+                    TableColumn::new("Web").align(ColumnAlign::Right),
+                    TableColumn::new("Desktop").align(ColumnAlign::Right),
+                ],
+                rows: space_rows,
+                empty: None,
+            }],
+        })
+        .with(Block::Section {
+            level: Some(HeadingLevel::H2),
+            title: RichText::plain("Corner Radius, Elevation Shadows & Motion Timing"),
+            subtitle: None,
+            children: vec![
+                Block::Table {
+                    caption: None,
+                    columns: vec![
+                        TableColumn::new("Token").width(ColumnWidth::Grow(2)),
+                        TableColumn::new("Step").align(ColumnAlign::Right),
+                        TableColumn::new("Web CSS").align(ColumnAlign::Right),
+                        TableColumn::new("Desktop").align(ColumnAlign::Right),
+                    ],
+                    rows: radius_rows,
+                    empty: None,
+                },
+                Block::KeyValue {
+                    rows: vec![
+                        KeyValueRow::new(
+                            "Motion Durations",
+                            RichText::plain(format!(
+                                "instant {}ms, fast {}ms, normal {}ms, slow {}ms",
+                                motion.duration_ms(MotionToken::Instant),
+                                motion.duration_ms(MotionToken::Fast),
+                                motion.duration_ms(MotionToken::Normal),
+                                motion.duration_ms(MotionToken::Slow),
+                            )),
+                        ),
+                        KeyValueRow::new(
+                            "Motion Easings",
+                            RichText::plain(format!(
+                                "standard {}, enter {}, exit {}",
+                                fmt_bezier(motion.standard),
+                                fmt_bezier(motion.enter),
+                                fmt_bezier(motion.exit),
+                            )),
+                        ),
+                        KeyValueRow::new(
+                            "Elevation Shadows (Dark)",
+                            RichText::plain(format!(
+                                "sm: {}; md: {}; lg: {}",
+                                fmt_shadow(dark.shadows.sm),
+                                fmt_shadow(dark.shadows.md),
+                                fmt_shadow(dark.shadows.lg),
+                            )),
+                        ),
+                        KeyValueRow::new(
+                            "Elevation Shadows (Light)",
+                            RichText::plain(format!(
+                                "sm: {}; md: {}; lg: {}",
+                                fmt_shadow(light.shadows.sm),
+                                fmt_shadow(light.shadows.md),
+                                fmt_shadow(light.shadows.lg),
+                            )),
+                        ),
+                        KeyValueRow::new(
+                            "Type Ratios",
+                            RichText::plain(format!(
+                                "title1 {:.2}x, body {:.2}x, code {:.2}x",
+                                types.title1.size_from(1.0),
+                                types.body.size_from(1.0),
+                                types.code.size_from(1.0),
+                            )),
+                        ),
+                    ],
+                },
+            ],
+        })
+        .with(Block::Section {
+            level: Some(HeadingLevel::H2),
+            title: RichText::plain("Eight-Role Syntax Palette"),
+            subtitle: None,
+            children: vec![Block::CodeBlock {
+                title: Some("syntax-palette.rs".to_string()),
+                caption: Some(
+                    "Keyword, Type, Function, String, Number, Comment, Attribute, and Macro roles."
+                        .to_string(),
+                ),
+                language: Some("rust".to_string()),
+                lines: vec![
+                    CodeLine::new(syn_line1).number(1),
+                    CodeLine::new(syn_line2).number(2),
+                    CodeLine::new(syn_line3).number(3),
+                    CodeLine::new(syn_line4).number(4),
+                    CodeLine::new(RichText::plain("    ratio")).number(5),
+                    CodeLine::new(RichText::plain("}")).number(6),
+                ],
+            }],
+        })
+        .with(Block::Section {
+            level: Some(HeadingLevel::H2),
+            title: RichText::plain("Eight-Series Categorical Dataviz Palette"),
+            subtitle: Some(RichText::plain(
+                "Every series satisfies >= 3.0:1 graphical contrast against surface.base across all themes.",
+            )),
+            children: vec![Block::Table {
+                caption: None,
+                columns: vec![
+                    TableColumn::new("Series").width(ColumnWidth::Grow(2)),
+                    TableColumn::new("Dark Hex").align(ColumnAlign::Right),
+                    TableColumn::new("Dark Ratio").align(ColumnAlign::Right),
+                    TableColumn::new("Light Hex").align(ColumnAlign::Right),
+                    TableColumn::new("Light Ratio").align(ColumnAlign::Right),
+                ],
+                rows: dataviz_rows,
+                empty: None,
+            }],
         })
 }
 
