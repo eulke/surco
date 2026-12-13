@@ -17,13 +17,17 @@
 
 pub mod color;
 pub mod glyph;
+pub mod graph;
 pub mod grid;
 pub mod layout;
+pub mod render;
 mod widgets;
 
 pub use color::{
-    Ansi16, CellBg, CellStyle, ColorDepth, ResolvedTermStyle, TermColor, nearest_ansi16,
-    nearest_ansi256, quantize, resolve_cell_style,
+    Ansi16, CellBg, CellStyle, ColorDepth, ResolvedTermStyle, TermBorderPalette, TermColor,
+    TermControlPalette, TermDiffPalette, TermInkPalette, TermPalette, TermSemanticTones,
+    TermSurfacePalette, TermSyntaxPalette, TermToneTriplet, nearest_ansi16, nearest_ansi256,
+    quantize, resolve_cell_style,
 };
 pub use glyph::{
     GlyphSet, grapheme_width, icon_glyph, sanitize_inline_text, truncate_graphemes, wrap_graphemes,
@@ -33,6 +37,9 @@ pub use layout::{
     ActivePane, CaretState, FocusOrder, HitMap, RenderOptions, RenderResult, ScrollbarMetrics,
     measure_node_height, render_node, render_shell,
 };
+pub use render::{TermOptions, render_document, render_graph, render_plain};
 
+#[cfg(test)]
+mod doc_tests;
 #[cfg(test)]
 mod tests;

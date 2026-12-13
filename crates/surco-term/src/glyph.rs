@@ -3,6 +3,7 @@
 //! and word wrapping.
 
 use surco_core::v1::IconKind;
+use surco_core::v1::graph::{EdgeKind, GraphShape};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -188,6 +189,127 @@ impl GlyphSet {
         match self {
             Self::Unicode => "│  ",
             Self::Ascii => "|  ",
+        }
+    }
+
+    /// Em-dash separator (`—` in Unicode, `--` in strict 7-bit ASCII).
+    #[must_use]
+    pub const fn em_dash(self) -> &'static str {
+        match self {
+            Self::Unicode => "—",
+            Self::Ascii => "--",
+        }
+    }
+
+    /// Directed arrowhead pointing right, left, down, or up for graph edges.
+    #[must_use]
+    pub const fn arrow_right(self) -> char {
+        match self {
+            Self::Unicode => '▶',
+            Self::Ascii => '>',
+        }
+    }
+
+    #[must_use]
+    pub const fn arrow_left(self) -> char {
+        match self {
+            Self::Unicode => '◀',
+            Self::Ascii => '<',
+        }
+    }
+
+    #[must_use]
+    pub const fn arrow_down(self) -> char {
+        match self {
+            Self::Unicode => '▼',
+            Self::Ascii => 'v',
+        }
+    }
+
+    #[must_use]
+    pub const fn arrow_up(self) -> char {
+        match self {
+            Self::Unicode => '▲',
+            Self::Ascii => '^',
+        }
+    }
+
+    /// Four box corners `[top_left, top_right, bottom_left, bottom_right]` for a [`GraphShape`].
+    #[must_use]
+    pub const fn graph_corners(self, shape: GraphShape) -> [char; 4] {
+        match (self, shape) {
+            (Self::Unicode, GraphShape::Box) => ['┌', '┐', '└', '┘'],
+            (Self::Unicode, GraphShape::Round) => ['╭', '╮', '╰', '╯'],
+            (Self::Unicode, GraphShape::Decision) => ['◇', '◇', '◇', '◇'],
+            (Self::Ascii, GraphShape::Box) => ['+', '+', '+', '+'],
+            (Self::Ascii, GraphShape::Round) => ['/', '\\', '\\', '/'],
+            (Self::Ascii, GraphShape::Decision) => ['<', '>', '<', '>'],
+        }
+    }
+
+    /// Box-drawing joint glyph for a cell traversed by orthogonal graph edge lines.
+    #[must_use]
+    pub const fn box_joint(
+        self,
+        up: bool,
+        down: bool,
+        left: bool,
+        right: bool,
+        kind: EdgeKind,
+    ) -> char {
+        match self {
+            Self::Ascii => match (up || down, left || right) {
+                (true, true) => '+',
+                (true, false) => match kind {
+                    EdgeKind::Dotted => ':',
+                    EdgeKind::Thick => '#',
+                    _ => '|',
+                },
+                (false, true) => match kind {
+                    EdgeKind::Dotted => '.',
+                    EdgeKind::Thick => '=',
+                    _ => '-',
+                },
+                (false, false) => ' ',
+            },
+            Self::Unicode => match (up, down, left, right) {
+                (false, false, true, true)
+                | (false, false, true, false)
+                | (false, false, false, true) => match kind {
+                    EdgeKind::Thick => '━',
+                    EdgeKind::Dotted => '┄',
+                    _ => '─',
+                },
+                (true, true, false, false)
+                | (true, false, false, false)
+                | (false, true, false, false) => match kind {
+                    EdgeKind::Thick => '┃',
+                    EdgeKind::Dotted => '┆',
+                    _ => '│',
+                },
+                (false, true, false, true) => match kind {
+                    EdgeKind::Thick => '┏',
+                    _ => '┌',
+                },
+                (false, true, true, false) => match kind {
+                    EdgeKind::Thick => '┓',
+                    _ => '┐',
+                },
+                (true, false, false, true) => match kind {
+                    EdgeKind::Thick => '┗',
+                    _ => '└',
+                },
+                (true, false, true, false) => match kind {
+                    EdgeKind::Thick => '┛',
+                    _ => '┘',
+                },
+                (true, true, false, true) => '├',
+                (true, true, true, false) => '┤',
+                (false, true, true, true) => '┬',
+                (true, false, true, true) => '┴',
+                (true, true, true, true) => '┼',
+                (false, false, false, false) => ' ',
+            },
         }
     }
 }

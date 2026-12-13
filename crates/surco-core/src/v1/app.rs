@@ -190,7 +190,7 @@ pub fn is_safe_external_link(link: &Link) -> bool {
             };
             prefix.eq_ignore_ascii_case("mailto:") && !trimmed["mailto:".len()..].is_empty()
         }
-        Target::File(_) | Target::Within(_) => false,
+        Target::File(_) | Target::Within(_) | Target::Relative(_) => false,
     }
 }
 

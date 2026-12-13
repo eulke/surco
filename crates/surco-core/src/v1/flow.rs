@@ -360,7 +360,7 @@ impl TextMetrics for DefaultProportionalMetrics {
         let mut advancing_chars = 0usize;
         for ch in text.chars() {
             let width = unicode_width::UnicodeWidthChar::width(ch);
-            if width == Some(0) {
+            if matches!(width, None | Some(0)) {
                 continue;
             }
             advancing_chars += 1;

@@ -2,6 +2,7 @@
 //! orphan hygiene, corner-safe box drawing, overlay compositing, and live
 //! [`Node`] preview projection.
 
+use surco_core::v1::doc::{Block, CodeLine as DocCodeLine};
 use surco_core::v1::{CodeLine, Link, Node, NodeId, RichText, TextFill, TextRun};
 use surco_tokens::v2::{Theme, Tone};
 use unicode_segmentation::UnicodeSegmentation;
@@ -241,7 +242,8 @@ impl CellGrid {
     }
 
     /// Writes a single UAX #29 grapheme cluster at `(x, y)` with strict
-    /// wide-grapheme orphan clearing, returning the number of columns consumed (`0`, `1`, or `2`).
+    /// wide-grapheme orphan clearing, expanding `\t` into up to two single-column
+    /// spaces cleanly and returning the number of columns consumed (`0`, `1`, or `2`).
     pub fn put_grapheme(
         &mut self,
         x: u16,
@@ -253,6 +255,28 @@ impl CellGrid {
         let Some(idx) = self.index(x, y) else {
             return 0;
         };
+        if grapheme == "\t" {
+            self.clear_orphan_at(x, y);
+            self.cells[idx] = Cell {
+                symbol: String::from(" "),
+                width: 1,
+                style,
+                link: link.clone(),
+            };
+            if x.saturating_add(1) < self.width
+                && let Some(next_idx) = self.index(x + 1, y)
+            {
+                self.clear_orphan_at(x + 1, y);
+                self.cells[next_idx] = Cell {
+                    symbol: String::from(" "),
+                    width: 1,
+                    style,
+                    link,
+                };
+                return 2;
+            }
+            return 1;
+        }
         let w = grapheme_width(grapheme);
         if w == 0 {
             return 0;
@@ -562,6 +586,53 @@ impl CellGrid {
             copy_text: Some(self.to_plain_string()),
             lines: code_lines,
             virtual_window: None,
+        }
+    }
+
+    /// Projects this styled [`CellGrid`] into a portable [`Block::CodeBlock`]
+    /// with coalesced semantic [`TextRun`] rows so static HTML and Markdown
+    /// showcases render live colored terminal previews without escape-sequence
+    /// round-tripping.
+    #[must_use]
+    pub fn to_preview_block(&self) -> Block {
+        let mut lines = Vec::with_capacity(usize::from(self.height));
+        for y in 0..self.height {
+            let mut runs: Vec<TextRun> = Vec::new();
+            if let Some(row) = self.row(y) {
+                let mut cur_key: Option<(CellStyle, Option<Link>)> = None;
+                let mut buf = String::new();
+                for cell in row {
+                    if cell.is_continuation() {
+                        continue;
+                    }
+                    let key = (cell.style, cell.link.clone());
+                    if cur_key.as_ref() != Some(&key) {
+                        if let Some((style, link)) = cur_key.take()
+                            && !buf.is_empty()
+                        {
+                            runs.push(cell_style_to_text_run(
+                                core::mem::take(&mut buf),
+                                style,
+                                link,
+                            ));
+                        }
+                        cur_key = Some(key);
+                    }
+                    buf.push_str(&cell.symbol);
+                }
+                if let Some((style, link)) = cur_key
+                    && !buf.is_empty()
+                {
+                    runs.push(cell_style_to_text_run(buf, style, link));
+                }
+            }
+            lines.push(DocCodeLine::new(RichText { runs }));
+        }
+        Block::CodeBlock {
+            title: None,
+            caption: None,
+            language: None,
+            lines,
         }
     }
 }

@@ -11,12 +11,37 @@
 
 use surco_tokens::v2::{Space, Tone, TypeRole};
 
+use crate::v1::doc::{
+    Block, CodeLine as DocCodeLine, Document, ListItem as DocListItem,
+    TableColumn as DocTableColumn, TableRow as DocTableRow,
+};
+use crate::v1::icon::IconKind;
 use crate::v1::id::NodeId;
 use crate::v1::node::{
     Axis, CardSurface, CheckState, CodeLine, ColumnAlign, ListItem, Node, TableColumn, TableRow,
     ToggleKind,
 };
-use crate::v1::text::{HeadingLevel, Link, RichText, TextRun};
+use crate::v1::text::{HeadingLevel, Link, RichText, TextRun, WrapMode};
+
+/// Parses CommonMark / GFM Markdown source `src` into a portable [`Document`].
+///
+/// Maps ATX headings to nested [`Block::Section`]s, bullet/ordered/task lists to
+/// [`Block::List`], blockquotes and GitHub alerts (`[!NOTE]`, `[!TIP]`,
+/// `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) to [`Block::Callout`], fenced
+/// code blocks to [`Block::CodeBlock`], GFM pipe tables to [`Block::Table`],
+/// thematic breaks to [`Block::Divider`], and paragraphs to [`Block::Paragraph`].
+/// Never panics on malformed, truncated, or adversarial inputs.
+#[must_use]
+pub fn parse_document(src: &str) -> Document {
+    let lines: Vec<&str> = src.lines().collect();
+    let flat = parse_doc_blocks(&lines, 0);
+    Document {
+        title: None,
+        subtitle: None,
+        metadata: Vec::new(),
+        blocks: nest_sections(flat),
+    }
+}
 
 /// Parses Markdown source `src` into a pure semantic [`Node`] tree.
 ///
@@ -83,7 +108,7 @@ pub fn parse_inline(src: &str) -> RichText {
             no_close_backtick = true;
         }
 
-        // Link: [label](url) — strictly sanitized via Link::parse.
+        // Link: [label](url) — strictly sanitized via Link::parse; empty labels omitted.
         if bytes[i] == b'['
             && !no_close_bracket
             && !no_close_paren
@@ -91,11 +116,13 @@ pub fn parse_inline(src: &str) -> RichText {
                 parse_link_at(src, i, &mut no_close_bracket, &mut no_close_paren)
         {
             flush_plain(&mut plain_buf, &mut runs);
-            if let Some(valid_link) = Link::parse(url) {
-                runs.push(TextRun::plain(label).tone(Tone::Accent).link(valid_link));
-            } else {
-                // Unsafe schemes (javascript:, data:, vbscript:, etc.) degrade to plain text.
-                runs.push(TextRun::plain(label));
+            if !label.is_empty() {
+                if let Some(valid_link) = Link::parse(url) {
+                    runs.push(TextRun::plain(label).tone(Tone::Accent).link(valid_link));
+                } else {
+                    // Unsafe schemes (javascript:, data:, vbscript:, file://, etc.) degrade to plain text.
+                    runs.push(TextRun::plain(label));
+                }
             }
             i = next_idx;
             continue;
@@ -479,34 +506,276 @@ fn is_thematic_break(trimmed: &str) -> bool {
     count >= 3
 }
 
-fn parse_list_marker(trimmed: &str) -> Option<(Option<bool>, &str)> {
-    let rest = if let Some(after) = trimmed
+fn parse_doc_blocks(lines: &[&str], depth: usize) -> Vec<Block> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let line = lines[i];
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+
+        // 1. Fenced code block (``` or ~~~)
+        if let Some((fence_char, fence_len, lang)) = parse_fence_open(trimmed) {
+            i += 1;
+            let mut code_lines = Vec::new();
+            while i < lines.len() {
+                if is_fence_close(lines[i].trim(), fence_char, fence_len) {
+                    i += 1;
+                    break;
+                }
+                let num = u32::try_from(code_lines.len() + 1).unwrap_or(u32::MAX);
+                code_lines.push(DocCodeLine::new(RichText::plain(lines[i])).number(num));
+                i += 1;
+            }
+            out.push(Block::CodeBlock {
+                title: None,
+                caption: None,
+                language: lang,
+                lines: code_lines,
+            });
+            continue;
+        }
+
+        // 2. ATX Heading (#..######) -> flat Section (nested deterministically afterward)
+        if let Some((level, title_src)) = parse_atx_heading(trimmed) {
+            out.push(Block::Section {
+                level: Some(level),
+                title: parse_inline(title_src),
+                subtitle: None,
+                children: Vec::new(),
+            });
+            i += 1;
+            continue;
+        }
+
+        // 3. Thematic horizontal rule (---, ***, ___)
+        if is_thematic_break(trimmed) {
+            out.push(Block::Divider { label: None });
+            i += 1;
+            continue;
+        }
+
+        // 4. Blockquote (`> ...`) and GitHub-Flavored Markdown alerts (`> [!NOTE]` etc.)
+        if trimmed.starts_with('>') && depth < MAX_BLOCKQUOTE_DEPTH {
+            let mut quoted = Vec::new();
+            while i < lines.len() {
+                let t = lines[i].trim_start();
+                if let Some(rest) = t.strip_prefix('>') {
+                    quoted.push(rest.strip_prefix(' ').unwrap_or(rest));
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let (tone, icon, title, body_lines) = parse_gfm_alert(&quoted);
+            let body = nest_sections(parse_doc_blocks(body_lines, depth + 1));
+            out.push(Block::Callout {
+                tone,
+                icon,
+                title,
+                body,
+            });
+            continue;
+        }
+
+        // 5. GFM Pipe Table
+        if i + 1 < lines.len()
+            && let Some((header_cells, aligns)) = parse_table_header(line, lines[i + 1])
+        {
+            let col_count = aligns.len();
+            let columns: Vec<DocTableColumn> = (0..col_count)
+                .map(|c| {
+                    let raw_title = header_cells.get(c).copied().unwrap_or("").trim();
+                    let title = parse_inline(raw_title).plain_text();
+                    let align = aligns.get(c).copied().unwrap_or(ColumnAlign::Left);
+                    DocTableColumn::new(title).align(align)
+                })
+                .collect();
+            i += 2;
+            let mut rows = Vec::new();
+            while i < lines.len() {
+                let row_line = lines[i];
+                if row_line.trim().is_empty() || !row_line.contains('|') {
+                    break;
+                }
+                let raw_cells = split_table_row(row_line);
+                let cells: Vec<RichText> = (0..col_count)
+                    .map(|c| {
+                        let cell_src = raw_cells.get(c).copied().unwrap_or("").trim();
+                        parse_inline(cell_src)
+                    })
+                    .collect();
+                rows.push(DocTableRow::new(cells));
+                i += 1;
+            }
+            out.push(Block::Table {
+                caption: None,
+                columns,
+                rows,
+                empty: None,
+            });
+            continue;
+        }
+
+        // 6. Ordered, unordered, or GFM task list (grouping homogeneous ordered/unordered runs)
+        if let Some((first_ordered, _, _)) = parse_typed_list_marker(trimmed) {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                let t = lines[i].trim();
+                let Some((is_ordered, task_checked, content_src)) = parse_typed_list_marker(t)
+                else {
+                    break;
+                };
+                if is_ordered != first_ordered {
+                    break;
+                }
+                let mut item = DocListItem::new(parse_inline(content_src));
+                item.checked = task_checked;
+                items.push(item);
+                i += 1;
+            }
+            out.push(Block::List {
+                ordered: first_ordered,
+                items,
+            });
+            continue;
+        }
+
+        // 7. Paragraph
+        let start_i = i;
+        let mut para = String::new();
+        while i < lines.len() {
+            let cur = lines[i];
+            let cur_trimmed = cur.trim();
+            if cur_trimmed.is_empty()
+                || parse_fence_open(cur_trimmed).is_some()
+                || parse_atx_heading(cur_trimmed).is_some()
+                || is_thematic_break(cur_trimmed)
+                || (depth < MAX_BLOCKQUOTE_DEPTH && cur_trimmed.starts_with('>'))
+                || parse_typed_list_marker(cur_trimmed).is_some()
+                || (i + 1 < lines.len() && parse_table_header(cur, lines[i + 1]).is_some())
+            {
+                break;
+            }
+            if !para.is_empty() {
+                para.push(' ');
+            }
+            para.push_str(cur_trimmed);
+            i += 1;
+        }
+        if !para.is_empty() {
+            out.push(Block::Paragraph {
+                role: TypeRole::Body,
+                wrap: WrapMode::Wrap,
+                content: parse_inline(&para),
+            });
+        } else if i == start_i {
+            out.push(Block::Paragraph {
+                role: TypeRole::Body,
+                wrap: WrapMode::Wrap,
+                content: parse_inline(trimmed),
+            });
+            i += 1;
+        }
+    }
+
+    out
+}
+
+/// Nests flat heading [`Block::Section`]s by heading level deterministically.
+fn nest_sections(flat: Vec<Block>) -> Vec<Block> {
+    let mut root: Vec<Block> = Vec::new();
+    let mut stack: Vec<(u8, Block)> = Vec::new();
+
+    for block in flat {
+        if let Block::Section { level, .. } = &block {
+            let rank = level.map_or(1, HeadingLevel::as_u8);
+            while let Some(&(top_rank, _)) = stack.last() {
+                if top_rank >= rank {
+                    if let Some((_, finished)) = stack.pop() {
+                        push_into_section_or_root(&mut stack, &mut root, finished);
+                    }
+                } else {
+                    break;
+                }
+            }
+            stack.push((rank, block));
+        } else {
+            push_into_section_or_root(&mut stack, &mut root, block);
+        }
+    }
+    while let Some((_, finished)) = stack.pop() {
+        push_into_section_or_root(&mut stack, &mut root, finished);
+    }
+    root
+}
+
+fn push_into_section_or_root(stack: &mut [(u8, Block)], root: &mut Vec<Block>, block: Block) {
+    if let Some((_, Block::Section { children, .. })) = stack.last_mut() {
+        children.push(block);
+    } else {
+        root.push(block);
+    }
+}
+
+fn parse_gfm_alert<'a>(
+    quoted: &'a [&'a str],
+) -> (Tone, Option<IconKind>, Option<RichText>, &'a [&'a str]) {
+    let Some(first) = quoted.first().map(|s| s.trim()) else {
+        return (Tone::Muted, None, None, quoted);
+    };
+    let alert = match first.to_ascii_uppercase().as_str() {
+        "[!NOTE]" => Some((Tone::Info, IconKind::Info, "Note")),
+        "[!TIP]" => Some((Tone::Success, IconKind::Sparkles, "Tip")),
+        "[!IMPORTANT]" => Some((Tone::Accent, IconKind::Info, "Important")),
+        "[!WARNING]" => Some((Tone::Warning, IconKind::Warning, "Warning")),
+        "[!CAUTION]" => Some((Tone::Danger, IconKind::Danger, "Caution")),
+        _ => None,
+    };
+    if let Some((tone, icon, title)) = alert {
+        (tone, Some(icon), Some(RichText::plain(title)), &quoted[1..])
+    } else {
+        (Tone::Muted, None, None, quoted)
+    }
+}
+
+fn parse_typed_list_marker(trimmed: &str) -> Option<(bool, Option<bool>, &str)> {
+    let (ordered, rest) = if let Some(after) = trimmed
         .strip_prefix("- ")
         .or_else(|| trimmed.strip_prefix("* "))
         .or_else(|| trimmed.strip_prefix("+ "))
     {
-        after
+        (false, after)
     } else {
         let digits = trimmed.bytes().take_while(u8::is_ascii_digit).count();
         if digits == 0 || digits > 9 {
             return None;
         }
         let after_num = &trimmed[digits..];
-        after_num
+        let after = after_num
             .strip_prefix(". ")
-            .or_else(|| after_num.strip_prefix(") "))?
+            .or_else(|| after_num.strip_prefix(") "))?;
+        (true, after)
     };
 
     if let Some(task) = rest
         .strip_prefix("[x] ")
         .or_else(|| rest.strip_prefix("[X] "))
     {
-        return Some((Some(true), task.trim()));
+        return Some((ordered, Some(true), task.trim()));
     }
     if let Some(task) = rest.strip_prefix("[ ] ") {
-        return Some((Some(false), task.trim()));
+        return Some((ordered, Some(false), task.trim()));
     }
-    Some((None, rest.trim()))
+    Some((ordered, None, rest.trim()))
+}
+
+fn parse_list_marker(trimmed: &str) -> Option<(Option<bool>, &str)> {
+    parse_typed_list_marker(trimmed).map(|(_, checked, content)| (checked, content))
 }
 
 fn parse_table_header<'a>(
@@ -539,9 +808,14 @@ fn parse_table_delimiter(line: &str) -> Option<Vec<ColumnAlign>> {
         if cell.is_empty() {
             return None;
         }
-        let left = cell.starts_with(':');
-        let right = cell.ends_with(':');
-        let core = cell.trim_start_matches(':').trim_end_matches(':');
+        let (left, core) = match cell.strip_prefix(':') {
+            Some(rest) => (true, rest),
+            None => (false, cell),
+        };
+        let (right, core) = match core.strip_suffix(':') {
+            Some(rest) => (true, rest),
+            None => (false, core),
+        };
         if core.is_empty() || !core.bytes().all(|b| b == b'-') {
             return None;
         }

@@ -54,7 +54,7 @@ pub(crate) fn flatten_node_inline(node: &Node, glyphs: GlyphSet) -> String {
                     if s.is_empty() {
                         t
                     } else {
-                        format!("{t} — {s}")
+                        format!("{t} {} {s}", glyphs.em_dash())
                     }
                 }
                 None => t,
@@ -420,30 +420,36 @@ fn paint_wrapped_rich(grid: &mut CellGrid, rect: Rect, content: &RichText, base_
             continue;
         }
 
-        // Split paragraph atoms on single space atoms to match `para.split(' ')`.
-        let mut words: Vec<&[StyledAtom]> = Vec::new();
+        // Split paragraph atoms on single space atoms, keeping each space atom's
+        // original style & link so wrapped rich text preserves bg/link continuity.
+        let mut words: Vec<(Option<&StyledAtom>, &[StyledAtom])> = Vec::new();
         let mut start = 0usize;
+        let mut pending_space: Option<&StyledAtom> = None;
         for (idx, atom) in para.iter().enumerate() {
             if atom.glyph == " " {
-                words.push(&para[start..idx]);
+                words.push((pending_space.take(), &para[start..idx]));
+                pending_space = Some(atom);
                 start = idx + 1;
             }
         }
-        words.push(&para[start..]);
+        words.push((pending_space, &para[start..]));
 
         let mut cur_w = 0usize;
-        for word in words {
+        for (lead_space, word) in words {
             if row >= rect.bottom() {
                 return;
             }
             if word.is_empty() {
                 if cur_w > 0 && cur_w < max_cols {
+                    let (sp_style, sp_link) =
+                        lead_space.map_or((base_style, None), |s| (s.style, s.link.clone()));
                     let _ = grid.put_grapheme(
-                        rect.x.saturating_add(cur_w as u16),
+                        rect.x
+                            .saturating_add(cur_w.min(usize::from(u16::MAX)) as u16),
                         row,
                         " ",
-                        base_style,
-                        None,
+                        sp_style,
+                        sp_link,
                     );
                     cur_w += 1;
                 }
@@ -458,15 +464,24 @@ fn paint_wrapped_rich(grid: &mut CellGrid, rect: Rect, content: &RichText, base_
                     hard_wrap_atoms(grid, rect, &mut row, &mut cur_w, word);
                 }
             } else if cur_w + 1 + word_w <= max_cols {
+                let (sp_style, sp_link) =
+                    lead_space.map_or((base_style, None), |s| (s.style, s.link.clone()));
                 let _ = grid.put_grapheme(
-                    rect.x.saturating_add(cur_w as u16),
+                    rect.x
+                        .saturating_add(cur_w.min(usize::from(u16::MAX)) as u16),
                     row,
                     " ",
-                    base_style,
-                    None,
+                    sp_style,
+                    sp_link,
                 );
                 cur_w += 1;
-                write_atoms(grid, rect.x.saturating_add(cur_w as u16), row, word);
+                write_atoms(
+                    grid,
+                    rect.x
+                        .saturating_add(cur_w.min(usize::from(u16::MAX)) as u16),
+                    row,
+                    word,
+                );
                 cur_w += word_w;
             } else {
                 row = row.saturating_add(1);
@@ -514,7 +529,8 @@ fn hard_wrap_atoms(
             }
         }
         let used = grid.put_grapheme(
-            rect.x.saturating_add(*cur_w as u16),
+            rect.x
+                .saturating_add((*cur_w).min(usize::from(u16::MAX)) as u16),
             *row,
             &atom.glyph,
             atom.style,
@@ -939,8 +955,10 @@ pub(crate) fn paint_select(
     }
     let hit_h = match mode {
         SelectMode::Compact | SelectMode::Inline => 1,
-        SelectMode::List => (options.len().max(1) as u16).min(rect.height),
-        SelectMode::Searchable => ((options.len() + 1) as u16).min(rect.height),
+        SelectMode::List => (options.len().clamp(1, usize::from(u16::MAX)) as u16).min(rect.height),
+        SelectMode::Searchable => {
+            (options.len().saturating_add(1).min(usize::from(u16::MAX)) as u16).min(rect.height)
+        }
     };
     ctx.register_hit(id.clone(), Rect::new(rect.x, rect.y, rect.width, hit_h));
 
@@ -2322,7 +2340,11 @@ pub(crate) fn paint_chart(ctx: &mut PaintCtx<'_>, rect: Rect, spec: &ChartSpec) 
         }
         let avail_after_label = rect.right().saturating_sub(bar_x);
         if !pt.value.is_finite() {
-            let na = truncate_graphemes("—", usize::from(avail_after_label), ctx.glyphs.ellipsis());
+            let na = truncate_graphemes(
+                ctx.glyphs.em_dash(),
+                usize::from(avail_after_label),
+                ctx.glyphs.ellipsis(),
+            );
             let _ = ctx.grid.write_str(
                 bar_x,
                 y,
@@ -2335,7 +2357,8 @@ pub(crate) fn paint_chart(ctx: &mut PaintCtx<'_>, rect: Rect, spec: &ChartSpec) 
             continue;
         }
         let val_s = format!(" {:.1}", pt.value);
-        let val_w = (display_width(&val_s) as u16).min(avail_after_label);
+        let val_w =
+            (display_width(&val_s).min(usize::from(u16::MAX)) as u16).min(avail_after_label);
         let bar_max = avail_after_label.saturating_sub(val_w);
         let bar_written = if bar_max > 0 {
             let filled =
@@ -2452,9 +2475,10 @@ pub(crate) fn paint_flow(ctx: &mut PaintCtx<'_>, rect: Rect, spec: &FlowSpec) {
         };
         let mut line = match &node.note {
             Some(note) => format!(
-                "[{}] {} — {}",
+                "[{}] {} {} {}",
                 sanitize_inline_text(&node.id),
                 sanitize_inline_text(&node.label),
+                ctx.glyphs.em_dash(),
                 sanitize_inline_text(note)
             ),
             None => format!(

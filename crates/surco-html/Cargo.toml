@@ -1,0 +1,19 @@
+[package]
+name = "surco-html"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/surco-html"
+keywords.workspace = true
+categories.workspace = true
+description = "Pure static HTML5 and scoped inline SVG document renderer for Surco."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+surco-tokens.workspace = true
+surco-core.workspace = true

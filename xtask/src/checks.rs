@@ -12,9 +12,16 @@ const PURE_CRATES: &[&str] = &[
     "surco-core",
     "surco-term",
     "surco-markdown",
+    "surco-html",
     "surco-catalog",
 ];
-const HOST_CRATES: &[&str] = &["surco-cli", "surco-tui", "surco-web", "surco-desktop"];
+const HOST_CRATES: &[&str] = &[
+    "surco-cli",
+    "surco-tui",
+    "surco-html",
+    "surco-web",
+    "surco-desktop",
+];
 const MULTI_HOST_ALLOWED: &[&str] = &[
     "surco-test",
     "surco-studio",
