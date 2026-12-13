@@ -45,13 +45,13 @@ fn contains_forbidden_chars(s: &str) -> bool {
 }
 
 fn has_traversal_segment(path_part: &str) -> bool {
-    path_part.split('/').any(|seg| {
-        if seg == ".." {
-            return true;
-        }
-        let lower = seg.to_ascii_lowercase();
-        lower == "%2e%2e" || lower == ".%2e" || lower == "%2e."
-    })
+    let normalized = path_part
+        .to_ascii_lowercase()
+        .replace("%2f", "/")
+        .replace("%5c", "/");
+    normalized
+        .split('/')
+        .any(|seg| matches!(seg, ".." | "%2e%2e" | ".%2e" | "%2e."))
 }
 
 fn is_safe_relative(s: &str) -> bool {

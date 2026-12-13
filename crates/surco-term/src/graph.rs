@@ -522,7 +522,14 @@ fn draw_horizontal(
         return None;
     }
 
-    // Channel layout between layers: channels[0..=layer_count].
+    // Channel layout between layers: channels[0..=layer_count], indexed in visual order.
+    let vis_ch = |logical_ch: usize| -> usize {
+        if reversed {
+            layer_count - logical_ch
+        } else {
+            logical_ch
+        }
+    };
     let mut ch_runs = vec![0usize; layer_count + 1];
     let mut ch_arrives = vec![false; layer_count + 1];
     let mut ch_label = vec![0usize; layer_count + 1];
@@ -533,7 +540,7 @@ fn draw_horizontal(
         let steps = path.len().saturating_sub(1);
         let mut lanes = Vec::with_capacity(steps);
         for step in 0..steps {
-            let ch = first + step + 1;
+            let ch = vis_ch(first + step + 1);
             let lane = ch_runs[ch];
             ch_runs[ch] += 1;
             if step + 1 == steps {
@@ -551,13 +558,15 @@ fn draw_horizontal(
     for &ei in &prep.back {
         let from_l = prep.depths[prep.edges[ei].from];
         let to_l = prep.depths[prep.edges[ei].to];
-        let out_lane = ch_runs[from_l + 1];
-        ch_runs[from_l + 1] += 1;
-        let in_lane = ch_runs[to_l];
-        ch_runs[to_l] += 1;
-        ch_arrives[to_l] = true;
+        let out_ch = vis_ch(from_l + 1);
+        let in_ch = vis_ch(to_l);
+        let out_lane = ch_runs[out_ch];
+        ch_runs[out_ch] += 1;
+        let in_lane = ch_runs[in_ch];
+        ch_runs[in_ch] += 1;
+        ch_arrives[in_ch] = true;
         if let Some(lbl) = &prep.edges[ei].label {
-            ch_label[to_l] = ch_label[to_l].max(display_width(lbl));
+            ch_label[in_ch] = ch_label[in_ch].max(display_width(lbl));
         }
         back_lanes.push((out_lane, in_lane));
     }
@@ -694,7 +703,13 @@ fn draw_horizontal(
             if ch_w == 0 {
                 continue;
             }
-            let lane_x = (ch_x + 1 + lanes[step]).min(ch_x + ch_w - 1);
+            let lane_x = if reversed {
+                (ch_x + ch_w.saturating_sub(1))
+                    .saturating_sub(lanes[step])
+                    .max(ch_x)
+            } else {
+                (ch_x + 1 + lanes[step]).min(ch_x + ch_w - 1)
+            };
             let (ty, tx) = match pair[1] {
                 LayerEl::Node(ni) => {
                     let (nx, ny) = node_pos[ni];
@@ -730,8 +745,14 @@ fn draw_horizontal(
                 if let Some(lbl) = &edge.label {
                     let said = format!(" {lbl} ");
                     let lw = display_width(&said);
-                    let start = (lane_x + 1).min(tx.saturating_sub(lw));
-                    if start + lw <= tx && canvas.is_lines_only(start, ty, lw) {
+                    let (start, fits) = if reversed {
+                        let s = tx + 1;
+                        (s, s + lw <= lane_x)
+                    } else {
+                        let s = (lane_x + 1).min(tx.saturating_sub(lw));
+                        (s, s + lw <= tx)
+                    };
+                    if fits && canvas.is_lines_only(start, ty, lw) {
                         canvas.write_text(start, ty, &said, label_style);
                     }
                 }
@@ -799,6 +820,13 @@ fn draw_vertical(
         return None;
     }
 
+    let vis_ch = |logical_ch: usize| -> usize {
+        if reversed {
+            layer_count - logical_ch
+        } else {
+            logical_ch
+        }
+    };
     let mut ch_runs = vec![0usize; layer_count + 1];
     let mut ch_arrives = vec![false; layer_count + 1];
     let mut ch_label = vec![0usize; layer_count + 1];
@@ -809,7 +837,7 @@ fn draw_vertical(
         let steps = path.len().saturating_sub(1);
         let mut lanes = Vec::with_capacity(steps);
         for step in 0..steps {
-            let ch = first + step + 1;
+            let ch = vis_ch(first + step + 1);
             let lane = ch_runs[ch];
             ch_runs[ch] += 1;
             if step + 1 == steps {
@@ -827,11 +855,13 @@ fn draw_vertical(
     for &ei in &prep.back {
         let from_l = prep.depths[prep.edges[ei].from];
         let to_l = prep.depths[prep.edges[ei].to];
-        let out_lane = ch_runs[from_l + 1];
-        ch_runs[from_l + 1] += 1;
-        let in_lane = ch_runs[to_l];
-        ch_runs[to_l] += 1;
-        ch_arrives[to_l] = true;
+        let out_ch = vis_ch(from_l + 1);
+        let in_ch = vis_ch(to_l);
+        let out_lane = ch_runs[out_ch];
+        ch_runs[out_ch] += 1;
+        let in_lane = ch_runs[in_ch];
+        ch_runs[in_ch] += 1;
+        ch_arrives[in_ch] = true;
         back_lanes.push((out_lane, in_lane));
     }
 

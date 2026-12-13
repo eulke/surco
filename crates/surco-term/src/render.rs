@@ -66,7 +66,7 @@ pub fn render_document(doc: &Document, opts: &TermOptions<'_>) -> CellGrid {
     let mut sections: Vec<CellGrid> = Vec::new();
 
     if let Some(title) = &doc.title {
-        let mut hdr = render_heading_grid(
+        let hdr = render_heading_grid(
             Some(HeadingLevel::H1),
             &RichText::plain(title),
             doc.subtitle.as_ref(),
@@ -74,7 +74,7 @@ pub fn render_document(doc: &Document, opts: &TermOptions<'_>) -> CellGrid {
             opts.glyphs,
         );
         if hdr.height() > 0 {
-            sections.push(core::mem::replace(&mut hdr, CellGrid::new(0, 0)));
+            sections.push(hdr);
         }
     } else if let Some(sub) = &doc.subtitle {
         let grid = render_paragraph_grid(
@@ -239,7 +239,6 @@ fn render_heading_grid(
     glyphs: GlyphSet,
 ) -> CellGrid {
     let is_h1 = matches!(level, Some(HeadingLevel::H1));
-    let title_style = CellStyle::plain().tone(Tone::Strong).bold();
     let mut rows = vec![render_paragraph_grid(
         title,
         TypeRole::Title1,
@@ -264,7 +263,6 @@ fn render_heading_grid(
             glyphs,
         ));
     }
-    let _ = title_style;
     stack_grids(width, &rows, 0)
 }
 
@@ -818,6 +816,7 @@ fn render_callout_grid(
     };
     let inner_w = width.saturating_sub(inner_x).max(1);
 
+    let has_title = title.is_some_and(|t| !t.is_empty());
     let mut inner_parts = Vec::new();
     if let Some(t) = title
         && !t.is_empty()
@@ -843,11 +842,8 @@ fn render_callout_grid(
         ));
     }
 
-    let body_w = if title.is_none() && icon.is_some() && inner_w > 3 {
-        inner_w - 2
-    } else {
-        inner_w
-    };
+    let leading_icon = !has_title && icon.is_some() && inner_w > 3;
+    let body_w = if leading_icon { inner_w - 2 } else { inner_w };
     for b in body {
         let g = render_block(b, body_w, opts);
         if g.height() > 0 {
@@ -855,9 +851,12 @@ fn render_callout_grid(
         }
     }
 
-    let stacked = stack_grids(inner_w, &inner_parts, 0);
+    let stack_w = if leading_icon { body_w } else { inner_w };
+    let mut stacked = stack_grids(stack_w, &inner_parts, 0);
     let h = stacked.height().max(1);
     let bg_style = CellStyle::plain().bg(CellBg::ToneBg(tone));
+    // Preserve callout tint across body cells that did not specify an explicit background.
+    stacked.apply_fallback_bg(CellBg::ToneBg(tone));
     let mut out = CellGrid::filled(width, h, bg_style);
     for y in 0..h {
         let _ = out.put_grapheme(
@@ -868,10 +867,7 @@ fn render_callout_grid(
             None,
         );
     }
-    let body_x = if title.is_none()
-        && let Some(ic) = icon
-        && inner_w > 3
-    {
+    let body_x = if leading_icon && let Some(ic) = icon {
         let _ = out.write_str(
             inner_x,
             0,
@@ -1043,7 +1039,11 @@ fn render_progress_grid(kind: &ProgressKind, width: u16, glyphs: GlyphSet) -> Ce
             }
             let bar_w = width.saturating_sub(pre_w);
             let denom = (*denominator)
-                .max(segments.iter().map(|s| s.count).sum::<u64>())
+                .max(
+                    segments
+                        .iter()
+                        .fold(0u64, |acc, s| acc.saturating_add(s.count)),
+                )
                 .max(1);
             let mut x = pre_w;
             for seg in segments {
@@ -1283,7 +1283,7 @@ fn render_chart_grid(spec: &ChartSpec, width: u16, glyphs: GlyphSet) -> CellGrid
                 .min(usize::from(width / 3).max(1)) as u16;
             let span = (hi - lo).max(1e-9);
 
-            for (si, series) in spec.series.iter().enumerate() {
+            for series in &spec.series {
                 if spec.series.len() > 1 && spec.show_legend {
                     let mut lg = CellGrid::new(width, 1);
                     let fit =
@@ -1328,7 +1328,7 @@ fn render_chart_grid(spec: &ChartSpec, width: u16, glyphs: GlyphSet) -> CellGrid
                     if let Some(v) = sanitize_value(pt.value)
                         && bar_w > 0
                     {
-                        let frac = ((v - lo.min(0.0)) / span).clamp(0.0, 1.0);
+                        let frac = ((v - lo) / span).clamp(0.0, 1.0);
                         let filled = (frac * f64::from(bar_w)).round() as u16;
                         let filled = filled.min(bar_w);
                         let bar = glyphs.bar_filled().repeat(usize::from(filled));
@@ -1349,7 +1349,6 @@ fn render_chart_grid(spec: &ChartSpec, width: u16, glyphs: GlyphSet) -> CellGrid
                     }
                     parts.push(rg);
                 }
-                let _ = si;
             }
         }
     }

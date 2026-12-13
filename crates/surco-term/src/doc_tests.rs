@@ -261,3 +261,93 @@ fn render_graph_draws_all_four_directions_and_falls_back_cleanly_when_narrow() {
         assert!(narrow.height() > 0);
     }
 }
+
+#[test]
+fn render_graph_preserves_reversed_back_edges_and_labels() {
+    let theme = Theme::dark();
+    for dir in [GraphDirection::Left, GraphDirection::Up] {
+        let spec = GraphSpec::new()
+            .direction(dir)
+            .node(GraphNode::new("a", "Alpha"))
+            .node(GraphNode::new("b", "Beta"))
+            .node(GraphNode::new("c", "Gamma"))
+            .edge(GraphEdge::new("a", "b").label("ok"))
+            .edge(GraphEdge::new("b", "c"))
+            .edge(GraphEdge::new("b", "a").role(surco_core::v1::graph::EdgeRole::LoopBack));
+
+        let grid = render_graph(&spec, 100, &theme, ColorDepth::Truecolor, GlyphSet::Unicode);
+        assert!(grid.has_valid_grapheme_invariants());
+        let plain = render_plain(&grid);
+        assert!(plain.contains("Alpha") && plain.contains("Beta") && plain.contains("Gamma"));
+        assert!(
+            plain.contains("ok"),
+            "reversed direction {dir:?} dropped forward edge label:\n{plain}"
+        );
+    }
+}
+
+#[test]
+fn render_document_preserves_callout_bg_nonzero_chart_scale_and_u64_saturation() {
+    let theme = Theme::dark();
+    let doc = Document::new()
+        .with(Block::Callout {
+            tone: Tone::Warning,
+            icon: Some(IconKind::Warning),
+            title: Some(RichText::new()),
+            body: vec![Block::paragraph("Body keeps warning tint")],
+        })
+        .with(Block::Chart(Box::new(
+            ChartSpec::new(ChartKind::Line {
+                curve: surco_core::v1::doc::CurveStyle::Linear,
+                show_points: false,
+            })
+            .series(ChartSeries::new(
+                "s",
+                "Series",
+                vec![
+                    ChartPoint::new("A", 100.0),
+                    ChartPoint::new("B", 105.0),
+                    ChartPoint::new("C", 110.0),
+                ],
+            )),
+        )))
+        .with(Block::Progress {
+            kind: ProgressKind::Segmented {
+                label: String::from("Sat"),
+                denominator: 100,
+                segments: vec![
+                    BarSegment::new("One", u64::MAX, Tone::Accent),
+                    BarSegment::new("Two", u64::MAX, Tone::Success),
+                ],
+                show_legend: false,
+            },
+        });
+
+    let grid = render_document(&doc, &TermOptions::new(60, &theme));
+    assert!(grid.has_valid_grapheme_invariants());
+    // Callout body cell must keep `CellBg::ToneBg(Tone::Warning)` and render icon even with empty title.
+    let body_cell = grid.get(4, 0).expect("callout body cell");
+    assert_eq!(body_cell.style.bg, Some(CellBg::ToneBg(Tone::Warning)));
+    let plain = render_plain(&grid);
+    assert!(plain.contains(crate::glyph::icon_glyph(
+        IconKind::Warning,
+        GlyphSet::Unicode
+    )));
+    // Chart lines for 100 vs 110 must have distinct bar lengths (not all clamped to 100%).
+    let bar_a = plain
+        .lines()
+        .find(|l| l.starts_with('A'))
+        .expect("row A")
+        .matches('█')
+        .count();
+    let bar_c = plain
+        .lines()
+        .find(|l| l.starts_with('C'))
+        .expect("row C")
+        .matches('█')
+        .count();
+    assert!(
+        bar_c > bar_a,
+        "expected bar C ({bar_c}) > bar A ({bar_a}) in:\n{plain}"
+    );
+}

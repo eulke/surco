@@ -137,7 +137,9 @@ pub(crate) fn flatten_node_inline(node: &Node, glyphs: GlyphSet) -> String {
                 segments,
                 ..
             } => {
-                let sum: u64 = segments.iter().map(|s| s.count).sum();
+                let sum: u64 = segments
+                    .iter()
+                    .fold(0u64, |acc, s| acc.saturating_add(s.count));
                 format!("{} {sum}/{denominator}", sanitize_inline_text(label))
             }
             ProgressKind::Spinner { label, .. } => {

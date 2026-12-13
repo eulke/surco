@@ -1443,8 +1443,12 @@ fn paint_node(ctx: &mut PaintCtx<'_>, node: &Node, rect: Rect) {
             drop_target,
             child,
         } => {
-            let pad = space_cells(*padding).min(1);
             let target_w = apply_measure(rect.width, *max_width);
+            let pad = if target_w <= 4 {
+                0
+            } else {
+                space_cells(*padding).min(1)
+            };
             let dx = rect.width.saturating_sub(target_w) / 2;
             let frame_rect = Rect::new(rect.x + dx, rect.y, target_w, rect.height);
             if let Some(dt) = drop_target {

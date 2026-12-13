@@ -743,6 +743,9 @@ pub fn nice_ticks(min: f64, max: f64, target_ticks: usize) -> Vec<f64> {
     }
     let graph_min = (lo / step).floor() * step;
     let graph_max = (hi / step).ceil() * step;
+    if !graph_min.is_finite() || !graph_max.is_finite() {
+        return vec![lo, hi];
+    }
     let mut ticks = Vec::new();
     let mut cur = graph_min;
     // Cap iterations tightly to guarantee termination even for tiny floating steps.
@@ -793,7 +796,12 @@ pub fn format_chart_number(value: f64) -> String {
         format!("{}", v.round() as i64)
     } else {
         let s = format!("{v:.2}");
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
+        let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+        if trimmed == "-0" || trimmed.is_empty() {
+            String::from("0")
+        } else {
+            trimmed.to_string()
+        }
     }
 }
 

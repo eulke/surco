@@ -418,7 +418,11 @@ impl GraphSpec {
 
         let mut drawn = vec![false; valid_edges.len()];
         let mut lines = Vec::new();
-        for start in 0..valid_edges.len() {
+        // Prioritize chain starts (nodes without a single predecessor) so reverse-ordered
+        // edges like `[B->C, A->B]` merge cleanly into `A -> B -> C`.
+        let mut order: Vec<usize> = (0..valid_edges.len()).collect();
+        order.sort_by_key(|&ei| usize::from(incoming(valid_edges[ei].0) == 1));
+        for start in order {
             if drawn[start] {
                 continue;
             }
@@ -769,8 +773,14 @@ pub fn layout_graph(spec: &GraphSpec, metrics: &dyn TextMetrics) -> GraphLayout 
     let mut max_x = MARGIN;
     let mut max_y = MARGIN;
 
+    let top_margin = if spec.groups.is_empty() {
+        MARGIN
+    } else {
+        MARGIN + 30.0
+    };
+
     if horizontal {
-        let mut band_y = MARGIN;
+        let mut band_y = top_margin;
         for (band_idx, band) in ordered_layers.chunks(max_cols).enumerate() {
             let mut col_x = MARGIN;
             let mut band_h = 0.0_f32;
@@ -821,7 +831,7 @@ pub fn layout_graph(spec: &GraphSpec, metrics: &dyn TextMetrics) -> GraphLayout 
             band_y += band_h + BAND_GAP;
         }
     } else {
-        let mut row_y = MARGIN;
+        let mut row_y = top_margin;
         for (visual_layer, layer) in ordered_layers.iter().enumerate() {
             let orig_layer = if reversed {
                 total_layers.saturating_sub(1 + visual_layer)
@@ -975,6 +985,7 @@ pub fn layout_graph(spec: &GraphSpec, metrics: &dyn TextMetrics) -> GraphLayout 
     let mut placed_edges = Vec::with_capacity(indexed_edges.len());
     let mut placed_label_rects: Vec<LayoutRect> = Vec::new();
     let mut back_lane_idx = 0usize;
+    let base_max_x = max_x;
 
     for &(edge_idx, from_idx, to_idx) in &indexed_edges {
         let edge = &spec.edges[edge_idx];
@@ -990,7 +1001,7 @@ pub fn layout_graph(spec: &GraphSpec, metrics: &dyn TextMetrics) -> GraphLayout 
             // Self-loop arching above the top-right corner of the node.
             let x0 = from_rect.x + from_rect.width - 18.0;
             let y0 = from_rect.y;
-            let top = (y0 - 24.0).max(6.0);
+            let top = y0 - 24.0;
             vec![
                 (x0, y0),
                 (x0, top),
@@ -1002,7 +1013,7 @@ pub fn layout_graph(spec: &GraphSpec, metrics: &dyn TextMetrics) -> GraphLayout 
             let lane_offset = 24.0 + (back_lane_idx as f32) * 18.0;
             back_lane_idx += 1;
             if horizontal {
-                let arch_y = (from_rect.y.min(to_rect.y) - lane_offset).max(8.0);
+                let arch_y = from_rect.y.min(to_rect.y) - lane_offset;
                 let sx = from_rect.x + from_rect.width * 0.5;
                 let tx = to_rect.x + to_rect.width * 0.5;
                 vec![
@@ -1012,7 +1023,7 @@ pub fn layout_graph(spec: &GraphSpec, metrics: &dyn TextMetrics) -> GraphLayout 
                     (tx, to_rect.y),
                 ]
             } else {
-                let arch_x = max_x + lane_offset - MARGIN;
+                let arch_x = base_max_x - MARGIN + lane_offset;
                 let sy = from_rect.y + from_rect.height * 0.5;
                 let ty = to_rect.y + to_rect.height * 0.5;
                 vec![
@@ -1076,6 +1087,46 @@ pub fn layout_graph(spec: &GraphSpec, metrics: &dyn TextMetrics) -> GraphLayout 
             waypoints,
             label_rect,
         });
+    }
+
+    // Shift layout downward if overhead back-edges, self-loops, or labels
+    // extended above `y = 12.0` so distinct back-edge lanes never collapse.
+    let mut min_y = f32::INFINITY;
+    for node in &placed_nodes {
+        min_y = min_y.min(node.rect.y);
+    }
+    for group in &placed_groups {
+        min_y = min_y.min(group.rect.y);
+    }
+    for edge in &placed_edges {
+        for &(_, py) in &edge.waypoints {
+            min_y = min_y.min(py);
+        }
+        if let Some(lr) = edge.label_rect {
+            min_y = min_y.min(lr.y);
+        }
+    }
+    let shift_y = if min_y.is_finite() && min_y < 12.0 {
+        12.0 - min_y
+    } else {
+        0.0
+    };
+    if shift_y > 0.0 {
+        for node in &mut placed_nodes {
+            node.rect.y += shift_y;
+        }
+        for group in &mut placed_groups {
+            group.rect.y += shift_y;
+        }
+        for edge in &mut placed_edges {
+            for (_, py) in &mut edge.waypoints {
+                *py += shift_y;
+            }
+            if let Some(lr) = &mut edge.label_rect {
+                lr.y += shift_y;
+            }
+        }
+        max_y += shift_y;
     }
 
     GraphLayout {

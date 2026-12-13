@@ -52,11 +52,13 @@ pub(crate) fn write_escaped_attr(out: &mut String, text: &str) {
     }
 }
 
-/// Sanitizes an inline `<script>` body against premature `</script` closing tags
+/// Normalizes CRLF/CR line endings to LF (matching WHATWG HTML5 §13.2.3.5) and
+/// neutralizes HTML5 `<script>` / `</script` / `<!--` parser-state breakouts
 /// deterministically BEFORE SHA-256 CSP hashing so hash and emitted bytes match 1:1.
 pub(crate) fn sanitize_inline_script(script: &str) -> String {
-    let bytes = script.as_bytes();
-    let mut out = String::with_capacity(script.len());
+    let normalized = script.replace("\r\n", "\n").replace('\r', "\n");
+    let bytes = normalized.as_bytes();
+    let mut out = String::with_capacity(normalized.len());
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'<'
@@ -64,9 +66,19 @@ pub(crate) fn sanitize_inline_script(script: &str) -> String {
             && bytes[i + 1..i + 8].eq_ignore_ascii_case(b"/script")
         {
             out.push_str("<\\/");
-            out.push_str(&script[i + 2..i + 8]);
+            out.push_str(&normalized[i + 2..i + 8]);
             i += 8;
-        } else if let Some(ch) = script[i..].chars().next() {
+        } else if bytes[i] == b'<'
+            && i + 7 <= bytes.len()
+            && bytes[i + 1..i + 7].eq_ignore_ascii_case(b"script")
+        {
+            out.push_str("<\\");
+            out.push_str(&normalized[i + 1..i + 7]);
+            i += 7;
+        } else if bytes[i] == b'<' && i + 4 <= bytes.len() && &bytes[i + 1..i + 4] == b"!--" {
+            out.push_str("<\\!--");
+            i += 4;
+        } else if let Some(ch) = normalized[i..].chars().next() {
             out.push(ch);
             i += ch.len_utf8();
         } else {

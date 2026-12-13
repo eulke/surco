@@ -528,3 +528,66 @@ fn main() {}
     ));
     assert!(matches!(&sub[5], Block::Divider { label: None }));
 }
+
+#[test]
+fn link_rejects_encoded_separator_traversal_and_graph_handles_groups_and_back_edges() {
+    for bad in [
+        "docs/%2e%2e%2fsecret",
+        "docs/..%2fsecret",
+        "docs/..%5csecret",
+        "%2e%2e%2Fetc/passwd",
+    ] {
+        assert!(
+            Link::parse(bad).is_none(),
+            "must reject encoded traversal: {bad}"
+        );
+    }
+
+    assert_eq!(format_chart_number(-0.001), "0");
+    let huge = nice_ticks(1.7e308, 1.79e308, 5);
+    assert!(huge.iter().all(|v| v.is_finite()));
+
+    // Reverse-ordered chain merges cleanly in outline().
+    let rev_chain = GraphSpec::new()
+        .node(GraphNode::new("a", "A"))
+        .node(GraphNode::new("b", "B"))
+        .node(GraphNode::new("c", "C"))
+        .edge(GraphEdge::new("b", "c"))
+        .edge(GraphEdge::new("a", "b"));
+    assert_eq!(rev_chain.outline(), vec![String::from("A -> B -> C")]);
+
+    // Vertical back-edges step linearly (no quadratic drift) and top group header clears nodes.
+    let vgraph = GraphSpec::new()
+        .direction(GraphDirection::Down)
+        .node(GraphNode::new("a", "Alpha"))
+        .node(GraphNode::new("b", "Beta"))
+        .node(GraphNode::new("c", "Gamma"))
+        .edge(GraphEdge::new("a", "b"))
+        .edge(GraphEdge::new("b", "c"))
+        .edge(GraphEdge::new("b", "a").role(EdgeRole::LoopBack))
+        .edge(GraphEdge::new("c", "a").role(EdgeRole::LoopBack))
+        .edge(GraphEdge::new("c", "b").role(EdgeRole::LoopBack))
+        .group(GraphGroup::new("g", "Top", ["a"]));
+    let layout = layout_graph(&vgraph, &DefaultProportionalMetrics::new());
+    let g_rect = layout.groups[0].rect;
+    let a_rect = layout.nodes.iter().find(|n| n.id == "a").unwrap().rect;
+    assert!(
+        a_rect.y - g_rect.y >= 34.0,
+        "group header must leave clearance above top node: g.y={}, a.y={}",
+        g_rect.y,
+        a_rect.y
+    );
+    let back_xs: Vec<f32> = layout
+        .edges
+        .iter()
+        .filter(|e| e.back)
+        .map(|e| e.waypoints[1].0)
+        .collect();
+    assert_eq!(back_xs.len(), 3);
+    let step1 = back_xs[1] - back_xs[0];
+    let step2 = back_xs[2] - back_xs[1];
+    assert!(
+        (step1 - 18.0).abs() < 0.01 && (step2 - 18.0).abs() < 0.01,
+        "vertical back-edges must step linearly by 18.0, got {back_xs:?}"
+    );
+}

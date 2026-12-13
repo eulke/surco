@@ -62,19 +62,21 @@ impl<'a> Page<'a> {
         self
     }
 
-    /// Links an external stylesheet (`<link rel="stylesheet" href="...">`)
-    /// instead of embedding [`document_css`] inline.
+    /// Links a same-origin relative external stylesheet
+    /// (`<link rel="stylesheet" href="...">`) instead of embedding
+    /// [`document_css`] inline.
     ///
-    /// Unsafe stylesheet URLs (e.g. `javascript:`, `data:`, `file://`,
-    /// protocol-relative `//`, or `..` traversal) are rejected safely by falling
-    /// back to embedded CSS.
+    /// Unsafe or external stylesheet URLs (e.g. `https://...`, `javascript:`,
+    /// `data:`, `file://`, protocol-relative `//`, or `..` traversal) are
+    /// rejected safely by falling back to embedded CSS so the page obeys
+    /// `style-src 'self' 'unsafe-inline'`.
     #[must_use]
     pub fn with_external_stylesheet(mut self, href: impl Into<String>) -> Self {
         let raw = href.into();
         if let Some(parsed) = Link::parse(&raw)
-            && matches!(parsed.target(), Target::Relative(_) | Target::Web(_))
+            && let Target::Relative(rel) = parsed.target()
         {
-            self.external_stylesheet = Some(raw);
+            self.external_stylesheet = Some(rel.to_string());
         } else {
             self.external_stylesheet = None;
         }
@@ -121,7 +123,10 @@ impl<'a> Page<'a> {
             Some(t) if t == Theme::high_contrast_dark() => {
                 (r#" data-theme="dark" data-contrast="high""#, None)
             }
-            Some(custom) => (r#" data-theme="custom""#, Some(custom)),
+            Some(custom) => (
+                r#" data-theme="custom" data-contrast="standard""#,
+                Some(custom),
+            ),
         };
 
         let mut out = String::with_capacity(8192);
@@ -140,7 +145,7 @@ impl<'a> Page<'a> {
             write_escaped_attr(&mut out, href);
             out.push_str("\">\n");
             if let Some(custom) = custom_theme {
-                out.push_str("<style>\n[data-theme=\"custom\"] {\n");
+                out.push_str("<style>\n:root[data-theme=\"custom\"] {\n");
                 out.push_str(&theme_to_css_vars(&custom, "s"));
                 out.push_str("}\n</style>\n");
             }
@@ -148,7 +153,7 @@ impl<'a> Page<'a> {
             out.push_str("<style>\n");
             out.push_str(&document_css());
             if let Some(custom) = custom_theme {
-                out.push_str("\n[data-theme=\"custom\"] {\n");
+                out.push_str("\n:root[data-theme=\"custom\"] {\n");
                 out.push_str(&theme_to_css_vars(&custom, "s"));
                 out.push_str("}\n");
             }
@@ -676,7 +681,9 @@ fn write_progress(out: &mut String, kind: &ProgressKind) {
             segments,
             show_legend,
         } => {
-            let sum: u64 = segments.iter().map(|s| s.count).sum();
+            let sum: u64 = segments
+                .iter()
+                .fold(0u64, |acc, s| acc.saturating_add(s.count));
             let denom = (*denominator).max(sum).max(1);
             out.push_str("<div class=\"s-progress s-progress-segmented\">\n");
             if !label.is_empty() {
@@ -767,7 +774,12 @@ fn write_text_run(out: &mut String, run: &TextRun) {
                 write_escaped_attr(out, url);
                 out.push_str("\" rel=\"noopener noreferrer\">");
             }
-            Target::Mail(url) | Target::Within(url) | Target::Relative(url) => {
+            Target::Within(anchor) => {
+                out.push_str("<a class=\"s-link\" href=\"#");
+                write_escaped_attr(out, anchor);
+                out.push_str("\">");
+            }
+            Target::Mail(url) | Target::Relative(url) => {
                 out.push_str("<a class=\"s-link\" href=\"");
                 write_escaped_attr(out, url);
                 out.push_str("\">");

@@ -832,7 +832,8 @@ fn render_line_or_area(
         }
     };
 
-    let mut stack_acc = vec![0.0_f64; max_pts];
+    let mut pos_acc = vec![0.0_f64; max_pts];
+    let mut neg_acc = vec![0.0_f64; max_pts];
     for s in &spec.series {
         let mut top_pts: Vec<(f64, f64)> = Vec::with_capacity(s.points.len());
         let mut bot_pts: Vec<(f64, f64)> = Vec::with_capacity(s.points.len());
@@ -842,13 +843,23 @@ fn render_line_or_area(
             };
             let px = x_of(idx, pt.x_num);
             if stacked {
-                let prev = stack_acc.get(idx).copied().unwrap_or(0.0);
-                let next = prev + v;
-                if let Some(slot) = stack_acc.get_mut(idx) {
-                    *slot = next;
+                if v >= 0.0 {
+                    let prev = pos_acc.get(idx).copied().unwrap_or(0.0);
+                    let next = prev + v;
+                    if let Some(slot) = pos_acc.get_mut(idx) {
+                        *slot = next;
+                    }
+                    top_pts.push((px, y_of(next)));
+                    bot_pts.push((px, y_of(prev)));
+                } else {
+                    let prev = neg_acc.get(idx).copied().unwrap_or(0.0);
+                    let next = prev + v;
+                    if let Some(slot) = neg_acc.get_mut(idx) {
+                        *slot = next;
+                    }
+                    top_pts.push((px, y_of(next)));
+                    bot_pts.push((px, y_of(prev)));
                 }
-                top_pts.push((px, y_of(next)));
-                bot_pts.push((px, y_of(prev)));
             } else {
                 top_pts.push((px, y_of(v)));
                 bot_pts.push((px, base_y));
@@ -1297,6 +1308,13 @@ fn build_graph_bezier_path(pts: &[(f64, f64)], horizontal: bool) -> String {
     for seg in pts.windows(2) {
         let (ax, ay) = seg[0];
         let (bx, by) = seg[1];
+        if (bx - ax).abs() < 0.5 || (by - ay).abs() < 0.5 {
+            d.push_str(" L ");
+            write_svg_num(&mut d, bx);
+            d.push(' ');
+            write_svg_num(&mut d, by);
+            continue;
+        }
         let (c1x, c1y, c2x, c2y) = if horizontal {
             let offset = ((bx - ax).abs() * 0.45).max(16.0);
             let dir = if bx >= ax { 1.0 } else { -1.0 };
@@ -1485,7 +1503,11 @@ fn render_graph_node(out: &mut String, node: &PlacedNode) {
 
     if let Some(icon) = node.icon {
         let icon_size = 14.0;
-        let icon_x = x + 12.0;
+        let icon_x = if node.shape == GraphShape::Decision {
+            x + 26.0
+        } else {
+            x + 12.0
+        };
         let icon_y = label_y - 11.0;
         write_icon_group(out, icon, icon_x, icon_y, icon_size, ink);
     }

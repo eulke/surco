@@ -88,14 +88,15 @@ pub fn description(doc: &Document, max_chars: usize) -> String {
     let total = lines.len();
     let mut buf = String::new();
     let mut buf_chars = 0usize;
-    let mut open_fence: Option<(char, usize)> = None;
-    let mut open_details = 0usize;
+    let mut open_fence: Option<(String, char, usize)> = None;
+    let mut open_details: Vec<String> = Vec::new();
     let mut taken = 0usize;
 
     for (idx, &line) in lines.iter().enumerate() {
-        let (next_fence, next_details) = advance_state(line, open_fence, open_details);
+        let (next_fence, next_details) =
+            advance_state(line, open_fence.clone(), open_details.clone());
         let remaining_after = total.saturating_sub(idx + 1);
-        let close_overhead = closing_overhead(next_fence, next_details);
+        let close_overhead = closing_overhead(next_fence.as_ref(), &next_details);
         let suffix_len = if remaining_after > 0 {
             let suffix = format!("… (+{remaining_after} more)");
             1 + suffix.chars().count()
@@ -121,21 +122,25 @@ pub fn description(doc: &Document, max_chars: usize) -> String {
     }
 
     // Close any active code fence and open `<details>` tags deterministically.
-    if let Some((marker, count)) = open_fence {
+    if let Some((prefix, marker, count)) = open_fence {
         if !buf.is_empty() {
             buf.push('\n');
             buf_chars += 1;
         }
+        buf.push_str(&prefix);
+        buf_chars += prefix.chars().count();
         for _ in 0..count {
             buf.push(marker);
             buf_chars += 1;
         }
     }
-    for _ in 0..open_details {
+    for prefix in open_details.into_iter().rev() {
         if !buf.is_empty() {
             buf.push('\n');
             buf_chars += 1;
         }
+        buf.push_str(&prefix);
+        buf_chars += prefix.chars().count();
         buf.push_str("</details>");
         buf_chars += 10;
     }
@@ -160,34 +165,80 @@ pub fn description(doc: &Document, max_chars: usize) -> String {
     buf
 }
 
+fn strip_blockquote_prefix(line: &str) -> (String, &str) {
+    let mut rest = line.trim_start();
+    let mut depth = 0usize;
+    while let Some(after) = rest.strip_prefix('>') {
+        depth += 1;
+        rest = after.trim_start();
+    }
+    let prefix = if depth == 0 {
+        String::new()
+    } else {
+        "> ".repeat(depth)
+    };
+    (prefix, rest.trim_end())
+}
+
 fn advance_state(
     line: &str,
-    mut fence: Option<(char, usize)>,
-    mut details: usize,
-) -> (Option<(char, usize)>, usize) {
-    let trimmed = line.trim();
-    if let Some((marker, count)) = fence {
-        if is_closing_fence(trimmed, marker, count) {
+    mut fence: Option<(String, char, usize)>,
+    mut details: Vec<String>,
+) -> (Option<(String, char, usize)>, Vec<String>) {
+    let (bq_prefix, trimmed) = strip_blockquote_prefix(line);
+    if let Some((_, marker, count)) = &fence {
+        if is_closing_fence(trimmed, *marker, *count) {
             fence = None;
         }
     } else if let Some(opened) = parse_opening_fence(trimmed) {
-        fence = Some((opened.marker, opened.count));
-    } else if trimmed.starts_with("<details") && trimmed.ends_with('>') {
-        details = details.saturating_add(1);
-    } else if trimmed == "</details>" {
-        details = details.saturating_sub(1);
+        fence = Some((bq_prefix, opened.marker, opened.count));
+    } else {
+        // Track `<details...>` opens and `</details>` closes, including same-line pairs.
+        let mut scan = trimmed;
+        while !scan.is_empty() {
+            let next_open = scan.find("<details");
+            let next_close = scan.find("</details>");
+            match (next_open, next_close) {
+                (Some(o), Some(c)) if o < c => {
+                    if let Some(gt) = scan[o..].find('>') {
+                        details.push(bq_prefix.clone());
+                        scan = &scan[o + gt + 1..];
+                    } else {
+                        break;
+                    }
+                }
+                (_, Some(c)) => {
+                    let _ = details.pop();
+                    scan = &scan[c + "</details>".len()..];
+                }
+                (Some(o), None) => {
+                    if let Some(gt) = scan[o..].find('>') {
+                        details.push(bq_prefix.clone());
+                        scan = &scan[o + gt + 1..];
+                    } else {
+                        break;
+                    }
+                }
+                (None, None) => break,
+            }
+        }
     }
     (fence, details)
 }
 
-fn closing_overhead(fence: Option<(char, usize)>, details: usize) -> usize {
-    let fence_len = fence.map_or(0, |(_, count)| 1 + count);
-    let details_len = details.saturating_mul(11); // "\n</details>"
-    fence_len + details_len
+fn closing_overhead(fence: Option<&(String, char, usize)>, details: &[String]) -> usize {
+    let fence_len = fence.map_or(0, |(prefix, _, count)| 1 + prefix.chars().count() + count);
+    let details_len: usize = details.iter().fold(0usize, |acc, prefix| {
+        acc.saturating_add(11 + prefix.chars().count())
+    });
+    fence_len.saturating_add(details_len)
 }
 
 /// Renders `doc` for chat platforms (no raw HTML, outline graphs, split-safe
 /// code fences and repeated table headers) packed into [`Message`]s obeying `limits`.
+///
+/// Effective markdown and plain-text budgets are floored at `8` characters so
+/// truncation ellipses and minimal delimiters remain representable.
 #[must_use]
 pub fn chat(doc: &Document, limits: Limits) -> Vec<Message> {
     let max_md = limits.markdown.max(8);
@@ -354,7 +405,9 @@ fn render_block(block: &Block, mode: RenderMode, heading_depth: u8) -> String {
                 segments,
                 ..
             } => {
-                let total: u64 = segments.iter().map(|s| s.count).sum();
+                let total: u64 = segments
+                    .iter()
+                    .fold(0u64, |acc, s| acc.saturating_add(s.count));
                 let denom = (*denominator).max(total);
                 let breakdown = segments
                     .iter()
@@ -414,12 +467,14 @@ fn render_block(block: &Block, mode: RenderMode, heading_depth: u8) -> String {
                 if let Some(title) = &spec.title {
                     let _ = writeln!(out, "**{title}**\n");
                 }
-                out.push_str("```mermaid\n");
-                out.push_str(&spec.to_mermaid());
+                let mermaid = spec.to_mermaid();
+                let fence = "`".repeat(longest_backtick_run(&mermaid).max(2) + 1);
+                let _ = writeln!(out, "{fence}mermaid");
+                out.push_str(&mermaid);
                 if !out.ends_with('\n') {
                     out.push('\n');
                 }
-                out.push_str("```");
+                out.push_str(&fence);
                 out
             }
             RenderMode::Chat => {
@@ -610,9 +665,9 @@ fn render_code_block(
     let fence_len = longest_backtick_run(&body).max(2) + 1;
     let fence = "`".repeat(fence_len);
     let lang = if has_diff && language.is_none() {
-        "diff"
+        String::from("diff")
     } else {
-        language.unwrap_or("")
+        sanitize_fence_info(language.unwrap_or(""))
     };
 
     let mut out = String::new();
@@ -772,8 +827,19 @@ fn inline_code_span(text: &str) -> String {
     }
 }
 
+fn sanitize_fence_info(raw: &str) -> String {
+    raw.split_whitespace()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|&c| !c.is_control() && c != '`')
+        .collect()
+}
+
 fn escape_link_label(s: &str) -> String {
-    s.replace('[', "\\[").replace(']', "\\]")
+    s.replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
 }
 
 fn escape_link_dest(s: &str) -> String {
@@ -806,68 +872,128 @@ fn split_piece(piece: &str, max_md: usize) -> Vec<String> {
     let mut out = Vec::new();
     let mut buf = String::new();
     let mut fence: Option<OpenFence> = None;
+    let mut dropped_fence: Option<(char, usize)> = None;
     let mut table: Option<OpenTable> = None;
 
     let mut i = 0usize;
     while i < lines.len() {
         let raw_line = lines[i];
 
+        if let Some((m, c)) = dropped_fence
+            && is_closing_fence(raw_line, m, c)
+        {
+            dropped_fence = None;
+            i += 1;
+            continue;
+        }
+
+        // Table header pair: only repeat headers across splits when `header + \n + sep + \n + 1 char` fits in `max_md`.
         if fence.is_none()
+            && dropped_fence.is_none()
             && table.is_none()
             && is_table_row(raw_line)
             && lines.get(i + 1).is_some_and(|next| is_table_sep(next))
         {
-            let header = truncate_chars(raw_line, max_md);
-            let sep = truncate_chars(lines[i + 1], max_md);
-            let pair = format!("{header}\n{sep}");
-            let needed = if buf.is_empty() {
-                pair.chars().count()
-            } else {
-                buf.chars().count() + 1 + pair.chars().count()
-            };
-            if !buf.is_empty() && needed > max_md {
-                out.push(core::mem::take(&mut buf));
-            }
-            if !buf.is_empty() {
+            let header = raw_line;
+            let sep = lines[i + 1];
+            let pair_len = header.chars().count() + 1 + sep.chars().count();
+            if pair_len + 2 <= max_md {
+                let needed = if buf.is_empty() {
+                    pair_len
+                } else {
+                    buf.chars().count() + 1 + pair_len
+                };
+                if !buf.is_empty() && needed > max_md {
+                    out.push(core::mem::take(&mut buf));
+                }
+                if !buf.is_empty() {
+                    buf.push('\n');
+                }
+                buf.push_str(header);
                 buf.push('\n');
+                buf.push_str(sep);
+                table = Some(OpenTable {
+                    header_line: header.to_string(),
+                    sep_line: sep.to_string(),
+                });
+                i += 2;
+                continue;
             }
-            buf.push_str(&pair);
-            table = Some(OpenTable {
-                header_line: header,
-                sep_line: sep,
-            });
-            i += 2;
-            continue;
         }
 
         if table.is_some() && !is_table_row(raw_line) {
             table = None;
         }
 
-        let mut closing_this_line = false;
-        let mut opening_this_line: Option<OpenFence> = None;
-        if let Some(open) = &fence {
-            if is_closing_fence(raw_line, open.marker, open.count) {
-                closing_this_line = true;
+        // Closing an active fence: always fits because we reserve `close_overhead` on every write.
+        if let Some(open) = &fence
+            && is_closing_fence(raw_line, open.marker, open.count)
+        {
+            if !buf.is_empty() {
+                buf.push('\n');
             }
-        } else if let Some(opened) = parse_opening_fence(raw_line) {
-            opening_this_line = Some(opened);
+            for _ in 0..open.count {
+                buf.push(open.marker);
+            }
+            fence = None;
+            i += 1;
+            continue;
         }
 
-        let close_overhead = fence
-            .as_ref()
-            .filter(|_| !closing_this_line)
-            .map_or(0, |f| 1 + f.count);
+        // Opening a new code fence: only track as active fence when `opening + \n + 1 + \n + close <= max_md`.
+        if fence.is_none()
+            && dropped_fence.is_none()
+            && let Some(mut opened) = parse_opening_fence(raw_line)
+        {
+            let close_len = 1 + opened.count;
+            let min_fenced_len = opened.count + 2 + close_len; // marker + "\n" + 1 char + "\n" + marker
+            if min_fenced_len <= max_md {
+                let max_open_len = max_md.saturating_sub(close_len + 2).max(opened.count);
+                if opened.opening_line.chars().count() > max_open_len {
+                    // Drop or shorten info string while preserving exact fence marker run.
+                    let markers: String =
+                        std::iter::repeat_n(opened.marker, opened.count).collect();
+                    opened.opening_line = markers;
+                }
+                let open_len = opened.opening_line.chars().count();
+                let needed = if buf.is_empty() {
+                    open_len + close_len
+                } else {
+                    buf.chars().count() + 1 + open_len + close_len
+                };
+                if !buf.is_empty() && needed > max_md {
+                    out.push(core::mem::take(&mut buf));
+                }
+                if !buf.is_empty() {
+                    buf.push('\n');
+                }
+                buf.push_str(&opened.opening_line);
+                fence = Some(opened);
+                i += 1;
+                continue;
+            }
+            // Budget too tight for fenced code delimiters; emit body lines unfenced cleanly.
+            dropped_fence = Some((opened.marker, opened.count));
+            i += 1;
+            continue;
+        }
 
-        let line_budget = max_md.saturating_sub(close_overhead).max(1);
-        let line = truncate_chars(raw_line, line_budget);
-        let extra = if buf.is_empty() {
-            line.chars().count()
+        let close_overhead = fence.as_ref().map_or(0, |f| 1 + f.count);
+        let raw_len = raw_line.chars().count();
+        let current_prefix = if buf.is_empty() {
+            0
         } else {
-            1 + line.chars().count()
+            buf.chars().count() + 1
         };
+        let avail_now = max_md.saturating_sub(current_prefix + close_overhead);
 
-        if !buf.is_empty() && buf.chars().count() + extra + close_overhead > max_md {
+        // Flush `buf` before appending if the line won't fit (and `buf` isn't already a fresh header/fence opener).
+        let is_fresh_opener = fence.as_ref().is_some_and(|f| buf == f.opening_line)
+            || table
+                .as_ref()
+                .is_some_and(|t| buf == format!("{}\n{}", t.header_line, t.sep_line));
+
+        if !buf.is_empty() && raw_len > avail_now && !is_fresh_opener {
             if let Some(open) = &fence {
                 buf.push('\n');
                 for _ in 0..open.count {
@@ -890,27 +1016,59 @@ fn split_piece(piece: &str, max_md: usize) -> Vec<String> {
         } else {
             buf.chars().count() + 1
         };
-        let avail = max_md
-            .saturating_sub(prefix_len)
-            .saturating_sub(close_overhead)
-            .max(1);
-        let fitted = truncate_chars(&line, avail);
+        let avail = max_md.saturating_sub(prefix_len + close_overhead);
+        if prefix_len + close_overhead > max_md || (avail == 0 && !raw_line.is_empty()) {
+            if let Some(open) = &fence {
+                buf.push('\n');
+                for _ in 0..open.count {
+                    buf.push(open.marker);
+                }
+            }
+            if !buf.is_empty() {
+                out.push(core::mem::take(&mut buf));
+            }
+            if let Some(open) = &fence {
+                buf.push_str(&open.opening_line);
+            } else if let Some(tbl) = &table {
+                buf.push_str(&tbl.header_line);
+                buf.push('\n');
+                buf.push_str(&tbl.sep_line);
+            }
+        }
+        let final_prefix = if buf.is_empty() {
+            0
+        } else {
+            buf.chars().count() + 1
+        };
+        let final_avail = max_md.saturating_sub(final_prefix + close_overhead);
+        let fitted = truncate_chars(raw_line, final_avail);
 
         if !buf.is_empty() {
             buf.push('\n');
         }
         buf.push_str(&fitted);
-
-        if closing_this_line {
-            fence = None;
-        } else if let Some(opened) = opening_this_line {
-            fence = Some(opened);
-        }
         i += 1;
     }
 
     if !buf.is_empty() {
+        if let Some(open) = &fence {
+            let close_len = 1 + open.count;
+            if buf.chars().count() + close_len <= max_md {
+                buf.push('\n');
+                for _ in 0..open.count {
+                    buf.push(open.marker);
+                }
+            }
+        }
         out.push(buf);
+    }
+
+    for chunk in &out {
+        debug_assert!(
+            chunk.chars().count() <= max_md,
+            "chat chunk exceeded max_md ({} > {max_md}): {chunk:?}",
+            chunk.chars().count()
+        );
     }
     out
 }
@@ -1020,8 +1178,29 @@ fn strip_markdown(md: &str) -> String {
 #[must_use]
 pub fn strip_inline_markup(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
+    // Pre-index backtick run positions in one O(N) pass so code-span matching is never quadratic.
+    let mut tick_runs: std::collections::BTreeMap<usize, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    let mut scan = 0usize;
+    while scan < chars.len() {
+        if chars[scan] == '`' {
+            let run = chars[scan..].iter().take_while(|&&c| c == '`').count();
+            tick_runs.entry(run).or_default().push(scan);
+            scan += run;
+        } else {
+            scan += 1;
+        }
+    }
+
     let mut out = String::with_capacity(text.len());
     let mut i = 0usize;
+    let mut no_close_bracket = false;
+    let mut no_close_paren = false;
+    let mut no_close_star2 = false;
+    let mut no_close_star1 = false;
+    let mut no_close_under2 = false;
+    let mut no_close_under1 = false;
+    let mut no_close_tilde2 = false;
 
     while i < chars.len() {
         // Backslash escape for ASCII punctuation.
@@ -1034,101 +1213,130 @@ pub fn strip_inline_markup(text: &str) -> String {
         // Inline code spans (1+ backticks): emit inner content verbatim!
         if chars[i] == '`' {
             let ticks = chars[i..].iter().take_while(|&&c| c == '`').count();
-            if let Some(close) = find_matching_backticks(&chars, i + ticks, ticks) {
-                let mut inner: String = chars[i + ticks..close].iter().collect();
-                if inner.len() >= 2
-                    && inner.starts_with(' ')
-                    && inner.ends_with(' ')
-                    && inner.chars().any(|c| c != ' ')
-                {
-                    inner = inner[1..inner.len() - 1].to_string();
+            if let Some(positions) = tick_runs.get(&ticks) {
+                let next_idx = positions.partition_point(|&pos| pos < i + ticks);
+                if let Some(&close) = positions.get(next_idx) {
+                    let mut inner: String = chars[i + ticks..close].iter().collect();
+                    if inner.len() >= 2
+                        && inner.starts_with(' ')
+                        && inner.ends_with(' ')
+                        && inner.chars().any(|c| c != ' ')
+                    {
+                        inner = inner[1..inner.len() - 1].to_string();
+                    }
+                    out.push_str(&inner);
+                    i = close + ticks;
+                    continue;
                 }
-                out.push_str(&inner);
-                i = close + ticks;
-                continue;
             }
+            for _ in 0..ticks {
+                out.push('`');
+            }
+            i += ticks;
+            continue;
         }
 
         // Inline link `[label](url)` -> stripped label.
-        if chars[i] == '['
-            && let Some((label, end_idx)) = parse_md_link(&chars, i)
-        {
-            out.push_str(&strip_inline_markup(&label));
-            i = end_idx;
-            continue;
+        if chars[i] == '[' && !no_close_bracket && !no_close_paren {
+            match parse_md_link(&chars, i) {
+                LinkScan::Found(label, end_idx) => {
+                    out.push_str(&strip_inline_markup(&label));
+                    i = end_idx;
+                    continue;
+                }
+                LinkScan::NoBracket => no_close_bracket = true,
+                LinkScan::NoParen => no_close_paren = true,
+                LinkScan::NotLink => {}
+            }
         }
 
         // `**bold**`
-        if chars[i] == '*'
+        if !no_close_star2
+            && chars[i] == '*'
             && chars.get(i + 1) == Some(&'*')
             && chars.get(i + 2).is_some_and(|c| !c.is_whitespace())
-            && let Some(close) = find_delim_chars(&chars, i + 2, &['*', '*'], false)
         {
-            let inner: String = chars[i + 2..close].iter().collect();
-            out.push_str(&strip_inline_markup(&inner));
-            i = close + 2;
-            continue;
-        }
-
-        // `~~strikethrough~~`
-        if chars[i] == '~'
-            && chars.get(i + 1) == Some(&'~')
-            && chars.get(i + 2).is_some_and(|c| !c.is_whitespace())
-            && let Some(close) = find_delim_chars(&chars, i + 2, &['~', '~'], false)
-        {
-            let inner: String = chars[i + 2..close].iter().collect();
-            out.push_str(&strip_inline_markup(&inner));
-            i = close + 2;
-            continue;
-        }
-
-        // `__strong__` (intraword-safe + preserve single-token `__dunder__` identifiers).
-        if chars[i] == '_'
-            && chars.get(i + 1) == Some(&'_')
-            && (i == 0 || !chars[i - 1].is_alphanumeric())
-            && chars.get(i + 2).is_some_and(|c| !c.is_whitespace())
-            && let Some(close) = find_delim_chars(&chars, i + 2, &['_', '_'], true)
-        {
-            let inner_slice = &chars[i + 2..close];
-            let looks_like_dunder = !inner_slice.is_empty()
-                && inner_slice
-                    .iter()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
-                && inner_slice.iter().any(|c| c.is_ascii_lowercase());
-            if !looks_like_dunder {
-                let inner: String = inner_slice.iter().collect();
+            if let Some(close) = find_delim_chars(&chars, i + 2, &['*', '*'], false) {
+                let inner: String = chars[i + 2..close].iter().collect();
                 out.push_str(&strip_inline_markup(&inner));
                 i = close + 2;
                 continue;
             }
+            no_close_star2 = true;
+        }
+
+        // `~~strikethrough~~`
+        if !no_close_tilde2
+            && chars[i] == '~'
+            && chars.get(i + 1) == Some(&'~')
+            && chars.get(i + 2).is_some_and(|c| !c.is_whitespace())
+        {
+            if let Some(close) = find_delim_chars(&chars, i + 2, &['~', '~'], false) {
+                let inner: String = chars[i + 2..close].iter().collect();
+                out.push_str(&strip_inline_markup(&inner));
+                i = close + 2;
+                continue;
+            }
+            no_close_tilde2 = true;
+        }
+
+        // `__strong__` (intraword-safe + preserve single-token `__dunder__` identifiers).
+        if !no_close_under2
+            && chars[i] == '_'
+            && chars.get(i + 1) == Some(&'_')
+            && (i == 0 || !chars[i - 1].is_alphanumeric())
+            && chars.get(i + 2).is_some_and(|c| !c.is_whitespace())
+        {
+            if let Some(close) = find_delim_chars(&chars, i + 2, &['_', '_'], true) {
+                let inner_slice = &chars[i + 2..close];
+                let looks_like_dunder = !inner_slice.is_empty()
+                    && inner_slice
+                        .iter()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
+                    && inner_slice.iter().any(|c| c.is_ascii_lowercase());
+                if !looks_like_dunder {
+                    let inner: String = inner_slice.iter().collect();
+                    out.push_str(&strip_inline_markup(&inner));
+                    i = close + 2;
+                    continue;
+                }
+            } else {
+                no_close_under2 = true;
+            }
         }
 
         // `*italic*`
-        if chars[i] == '*'
+        if !no_close_star1
+            && chars[i] == '*'
             && (i == 0 || chars[i - 1] != '*')
             && chars
                 .get(i + 1)
                 .is_some_and(|c| !c.is_whitespace() && *c != '*')
-            && let Some(close) = find_delim_chars(&chars, i + 1, &['*'], false)
         {
-            let inner: String = chars[i + 1..close].iter().collect();
-            out.push_str(&strip_inline_markup(&inner));
-            i = close + 1;
-            continue;
+            if let Some(close) = find_delim_chars(&chars, i + 1, &['*'], false) {
+                let inner: String = chars[i + 1..close].iter().collect();
+                out.push_str(&strip_inline_markup(&inner));
+                i = close + 1;
+                continue;
+            }
+            no_close_star1 = true;
         }
 
         // `_italic_` (CommonMark intraword-safe: `surco_core` stays untouched!).
-        if chars[i] == '_'
+        if !no_close_under1
+            && chars[i] == '_'
             && (i == 0 || !chars[i - 1].is_alphanumeric() && chars[i - 1] != '_')
             && chars
                 .get(i + 1)
                 .is_some_and(|c| !c.is_whitespace() && *c != '_')
-            && let Some(close) = find_delim_chars(&chars, i + 1, &['_'], true)
         {
-            let inner: String = chars[i + 1..close].iter().collect();
-            out.push_str(&strip_inline_markup(&inner));
-            i = close + 1;
-            continue;
+            if let Some(close) = find_delim_chars(&chars, i + 1, &['_'], true) {
+                let inner: String = chars[i + 1..close].iter().collect();
+                out.push_str(&strip_inline_markup(&inner));
+                i = close + 1;
+                continue;
+            }
+            no_close_under1 = true;
         }
 
         out.push(chars[i]);
@@ -1138,20 +1346,11 @@ pub fn strip_inline_markup(text: &str) -> String {
     out
 }
 
-fn find_matching_backticks(chars: &[char], from: usize, count: usize) -> Option<usize> {
-    let mut i = from;
-    while i < chars.len() {
-        if chars[i] == '`' {
-            let run = chars[i..].iter().take_while(|&&c| c == '`').count();
-            if run == count {
-                return Some(i);
-            }
-            i += run;
-            continue;
-        }
-        i += 1;
-    }
-    None
+enum LinkScan {
+    Found(String, usize),
+    NotLink,
+    NoBracket,
+    NoParen,
 }
 
 fn find_delim_chars(
@@ -1188,7 +1387,7 @@ fn find_delim_chars(
     None
 }
 
-fn parse_md_link(chars: &[char], start: usize) -> Option<(String, usize)> {
+fn parse_md_link(chars: &[char], start: usize) -> LinkScan {
     let mut i = start + 1;
     let mut close_bracket = None;
     while i < chars.len() {
@@ -1202,9 +1401,11 @@ fn parse_md_link(chars: &[char], start: usize) -> Option<(String, usize)> {
         }
         i += 1;
     }
-    let cb = close_bracket?;
+    let Some(cb) = close_bracket else {
+        return LinkScan::NoBracket;
+    };
     if chars.get(cb + 1) != Some(&'(') {
-        return None;
+        return LinkScan::NotLink;
     }
     let mut j = cb + 2;
     let mut depth = 0usize;
@@ -1218,7 +1419,7 @@ fn parse_md_link(chars: &[char], start: usize) -> Option<(String, usize)> {
             ')' => {
                 if depth == 0 {
                     let label: String = chars[start + 1..cb].iter().collect();
-                    return Some((label, j + 1));
+                    return LinkScan::Found(label, j + 1);
                 }
                 depth -= 1;
             }
@@ -1226,7 +1427,7 @@ fn parse_md_link(chars: &[char], start: usize) -> Option<(String, usize)> {
         }
         j += 1;
     }
-    None
+    LinkScan::NoParen
 }
 
 #[cfg(test)]
@@ -1396,5 +1597,115 @@ mod tests {
         assert!(all_plain.contains("surco_core"));
         assert!(all_plain.contains("__init__"));
         assert!(all_plain.contains("Parse -> Emit"));
+    }
+
+    #[test]
+    fn chat_strictly_obeys_markdown_budget_on_wide_tables_and_long_fences() {
+        let doc = Document::new()
+            .with(Block::Table {
+                caption: None,
+                columns: vec![
+                    TableColumn::new("Column One Header"),
+                    TableColumn::new("Column Two Header"),
+                ],
+                rows: vec![
+                    TableRow::new(vec![
+                        RichText::plain("alpha value"),
+                        RichText::plain("beta value"),
+                    ]),
+                    TableRow::new(vec![
+                        RichText::plain("gamma value"),
+                        RichText::plain("delta value"),
+                    ]),
+                ],
+                empty: None,
+            })
+            .with(Block::CodeBlock {
+                title: None,
+                caption: None,
+                language: Some(String::from("typescript")),
+                lines: vec![
+                    CodeLine::new("const alpha = 1234567890;"),
+                    CodeLine::new(""),
+                    CodeLine::new("const beta = 9876543210;"),
+                ],
+            });
+
+        for budget in [8usize, 10, 12, 20, 40, 120] {
+            let msgs = chat(&doc, Limits::new(budget, budget));
+            assert!(!msgs.is_empty());
+            for msg in &msgs {
+                assert!(
+                    msg.markdown.chars().count() <= budget,
+                    "budget {budget} exceeded ({}):\n{}",
+                    msg.markdown.chars().count(),
+                    msg.markdown
+                );
+                assert!(msg.plain.chars().count() <= budget);
+                let fence_lines = msg
+                    .markdown
+                    .lines()
+                    .filter(|l| l.trim().starts_with("```"))
+                    .count();
+                assert_eq!(
+                    fence_lines % 2,
+                    0,
+                    "unbalanced fence at budget {budget}:\n{}",
+                    msg.markdown
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn description_closes_details_and_fences_nested_inside_callouts_and_sanitizes_lang() {
+        let doc = Document::new()
+            .with(Block::Callout {
+                tone: Tone::Info,
+                icon: None,
+                title: Some(RichText::plain("Note")),
+                body: vec![Block::Disclosure {
+                    summary: RichText::plain("More"),
+                    open: false,
+                    body: vec![Block::paragraph("x".repeat(200))],
+                }],
+            })
+            .with(Block::CodeBlock {
+                title: None,
+                caption: None,
+                language: Some(String::from("rust`break\n```\n<img src=x>")),
+                lines: vec![CodeLine::new("let ok = 1;")],
+            });
+
+        let full = page(&doc);
+        assert!(full.contains("```rustbreak\n"));
+        assert!(!full.contains("<img src=x>"));
+
+        for budget in [40usize, 70, 100, 140] {
+            let out = description(&doc, budget);
+            assert!(out.chars().count() <= budget);
+            assert_eq!(
+                out.matches("<details").count(),
+                out.matches("</details>").count(),
+                "unclosed <details> inside callout at budget {budget}:\n{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_inline_markup_runs_in_linear_time_on_adversarial_unclosed_delimiters() {
+        for payload in [
+            "[a".repeat(20_000),
+            "[a](b".repeat(20_000),
+            "*a ".repeat(20_000),
+            "**a ".repeat(20_000),
+            "_a ".repeat(20_000),
+            "__a ".repeat(20_000),
+            "~~a ".repeat(20_000),
+            format!("`{}", "`` ".repeat(20_000)),
+        ] {
+            let stripped = strip_inline_markup(&payload);
+            assert!(!stripped.is_empty());
+        }
     }
 }

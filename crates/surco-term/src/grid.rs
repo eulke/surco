@@ -198,6 +198,15 @@ impl CellGrid {
         self.cells.get(idx)
     }
 
+    /// Sets `bg` on every cell in this grid that does not already carry an explicit background.
+    pub(crate) fn apply_fallback_bg(&mut self, bg: CellBg) {
+        for cell in &mut self.cells {
+            if cell.style.bg.is_none() {
+                cell.style.bg = Some(bg);
+            }
+        }
+    }
+
     /// Returns the slice of cells for row `y`, or `None` if `y >= height`.
     #[must_use]
     pub fn row(&self, y: u16) -> Option<&[Cell]> {
@@ -544,39 +553,13 @@ impl CellGrid {
     /// as pure tokens for the host's active `theme` to style.
     #[must_use]
     pub fn to_preview_node(&self, _theme: &Theme) -> Node {
-        let mut code_lines = Vec::with_capacity(usize::from(self.height));
-        for y in 0..self.height {
-            let mut runs: Vec<TextRun> = Vec::new();
-            if let Some(row) = self.row(y) {
-                let mut cur_key: Option<(CellStyle, Option<Link>)> = None;
-                let mut buf = String::new();
-                for cell in row {
-                    if cell.is_continuation() {
-                        continue;
-                    }
-                    let key = (cell.style, cell.link.clone());
-                    if cur_key.as_ref() != Some(&key) {
-                        if let Some((style, link)) = cur_key.take()
-                            && !buf.is_empty()
-                        {
-                            runs.push(cell_style_to_text_run(
-                                core::mem::take(&mut buf),
-                                style,
-                                link,
-                            ));
-                        }
-                        cur_key = Some(key);
-                    }
-                    buf.push_str(&cell.symbol);
-                }
-                if let Some((style, link)) = cur_key
-                    && !buf.is_empty()
-                {
-                    runs.push(cell_style_to_text_run(buf, style, link));
-                }
-            }
-            code_lines.push(CodeLine::new(RichText { runs }));
-        }
+        let code_lines = (0..self.height)
+            .map(|y| {
+                CodeLine::new(RichText {
+                    runs: self.coalesce_row_runs(y),
+                })
+            })
+            .collect();
 
         Node::CodeBlock {
             id: NodeId::new("terminal-preview"),
@@ -595,45 +578,53 @@ impl CellGrid {
     /// round-tripping.
     #[must_use]
     pub fn to_preview_block(&self) -> Block {
-        let mut lines = Vec::with_capacity(usize::from(self.height));
-        for y in 0..self.height {
-            let mut runs: Vec<TextRun> = Vec::new();
-            if let Some(row) = self.row(y) {
-                let mut cur_key: Option<(CellStyle, Option<Link>)> = None;
-                let mut buf = String::new();
-                for cell in row {
-                    if cell.is_continuation() {
-                        continue;
-                    }
-                    let key = (cell.style, cell.link.clone());
-                    if cur_key.as_ref() != Some(&key) {
-                        if let Some((style, link)) = cur_key.take()
-                            && !buf.is_empty()
-                        {
-                            runs.push(cell_style_to_text_run(
-                                core::mem::take(&mut buf),
-                                style,
-                                link,
-                            ));
-                        }
-                        cur_key = Some(key);
-                    }
-                    buf.push_str(&cell.symbol);
-                }
-                if let Some((style, link)) = cur_key
-                    && !buf.is_empty()
-                {
-                    runs.push(cell_style_to_text_run(buf, style, link));
-                }
-            }
-            lines.push(DocCodeLine::new(RichText { runs }));
-        }
+        let lines = (0..self.height)
+            .map(|y| {
+                DocCodeLine::new(RichText {
+                    runs: self.coalesce_row_runs(y),
+                })
+            })
+            .collect();
         Block::CodeBlock {
             title: None,
             caption: None,
             language: None,
             lines,
         }
+    }
+
+    fn coalesce_row_runs(&self, y: u16) -> Vec<TextRun> {
+        let mut runs = Vec::new();
+        let Some(row) = self.row(y) else {
+            return runs;
+        };
+        let mut cur_key: Option<(CellStyle, Option<Link>)> = None;
+        let mut buf = String::new();
+        for cell in row {
+            if cell.is_continuation() {
+                continue;
+            }
+            let key = (cell.style, cell.link.clone());
+            if cur_key.as_ref() != Some(&key) {
+                if let Some((style, link)) = cur_key.take()
+                    && !buf.is_empty()
+                {
+                    runs.push(cell_style_to_text_run(
+                        core::mem::take(&mut buf),
+                        style,
+                        link,
+                    ));
+                }
+                cur_key = Some(key);
+            }
+            buf.push_str(&cell.symbol);
+        }
+        if let Some((style, link)) = cur_key
+            && !buf.is_empty()
+        {
+            runs.push(cell_style_to_text_run(buf, style, link));
+        }
+        runs
     }
 }
 

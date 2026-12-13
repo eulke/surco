@@ -498,7 +498,8 @@ fn renders_empty_and_custom_theme_pages() {
     custom.surfaces.base = Rgb(250, 248, 240);
     let doc = Document::new().with(Block::paragraph("Custom surface"));
     let html = Page::new(&doc).theme(custom).render();
-    assert!(html.contains(r#"data-theme="custom""#));
+    assert!(html.contains(r#"data-theme="custom" data-contrast="standard""#));
+    assert!(html.contains(":root[data-theme=\"custom\"]"));
     assert!(html.contains("#faf8f0"));
 
     let css = document_css();
@@ -508,6 +509,98 @@ fn renders_empty_and_custom_theme_pages() {
 
     let frag = render_document_fragment(&doc);
     assert!(frag.contains("Custom surface"));
+}
+
+#[test]
+fn within_links_preserve_hash_and_block_scheme_injection() {
+    let doc = Document::new().with(Block::Paragraph {
+        role: TypeRole::Body,
+        wrap: WrapMode::Wrap,
+        content: RichText {
+            runs: vec![
+                TextRun::plain("Jump").link(Link::parse("#section-2").expect("valid anchor")),
+                TextRun::plain(" "),
+                TextRun::plain("Trap")
+                    .link(Link::parse("#javascript:alert(1)").expect("fragment anchor")),
+            ],
+        },
+    });
+    let frag = render_document_fragment(&doc);
+    assert!(frag.contains(r##"href="#section-2""##), "fragment:\n{frag}");
+    assert!(
+        frag.contains(r##"href="#javascript:alert(1)""##),
+        "must preserve leading # on fragment anchor:\n{frag}"
+    );
+    assert!(
+        !frag.contains(r#"href="javascript:"#),
+        "must never emit javascript: scheme:\n{frag}"
+    );
+}
+
+#[test]
+fn inline_script_normalizes_crlf_and_escapes_html_comment_script_breakouts() {
+    let doc = Document::new().title("Hardened Script");
+    let raw = "const a = 1;\r\nconst b = '<!-- <script>alert(1)</script>';";
+    let html = Page::new(&doc).with_inline_script(raw).render();
+
+    let start = html.find("<script>").expect("script tag") + "<script>".len();
+    let end = html[start..].find("</script>").expect("closing tag") + start;
+    let emitted = &html[start..end];
+    assert!(!emitted.contains('\r'));
+    assert!(!emitted.contains("<!--"));
+    assert!(!emitted.contains("<script"));
+    assert!(!emitted.contains("</script"));
+    assert!(html.contains(&script_hash(emitted)));
+}
+
+#[test]
+fn external_stylesheet_rejects_external_web_urls_and_trims_relative() {
+    let doc = Document::new().title("CSP Stylesheet");
+    let ext = Page::new(&doc)
+        .with_external_stylesheet("https://cdn.example.com/surco.css")
+        .render();
+    assert!(!ext.contains(r#"<link rel="stylesheet""#));
+    assert!(ext.contains("<style>"));
+
+    let trimmed = Page::new(&doc)
+        .with_external_stylesheet("  surco.css  ")
+        .render();
+    assert!(trimmed.contains(r#"<link rel="stylesheet" href="surco.css">"#));
+}
+
+#[test]
+fn stacked_area_separates_negative_and_positive_stacks_and_segmented_saturates() {
+    let area = ChartSpec::new(ChartKind::Area {
+        curve: CurveStyle::Linear,
+        stacked: true,
+    })
+    .series(ChartSeries::new(
+        "pos",
+        "Positive",
+        vec![ChartPoint::new("Q1", 10.0), ChartPoint::new("Q2", 20.0)],
+    ))
+    .series(ChartSeries::new(
+        "neg",
+        "Negative",
+        vec![ChartPoint::new("Q1", -5.0), ChartPoint::new("Q2", -8.0)],
+    ));
+    let svg = render_chart_svg(&area, 30);
+    assert!(svg.contains("fill-opacity=\"0.18\""));
+    assert!(!svg.contains("NaN"));
+
+    let doc = Document::new().with(Block::Progress {
+        kind: ProgressKind::Segmented {
+            label: String::from("Overflow"),
+            denominator: 100,
+            segments: vec![
+                BarSegment::new("A", u64::MAX, Tone::Accent),
+                BarSegment::new("B", u64::MAX, Tone::Success),
+            ],
+            show_legend: true,
+        },
+    });
+    let frag = render_document_fragment(&doc);
+    assert!(frag.contains("Overflow"));
 }
 
 fn extract_attr_values<'a>(html: &'a str, needle: &str) -> Vec<&'a str> {
