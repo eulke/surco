@@ -10,27 +10,38 @@ Exporters    CSS Custom Properties, Tailwind
 [Accent] [Info] [Success] [Warning] [Danger]
 
 Contrast Verification Matrix
-Minimum measured WCAG 2.1 contrast ratios
-against surface.base.
+Minimum measured WCAG 2.1 contrast ratios and
+OKLCH selection lightness delta against
+surface.base.
 
 Built-in OKLCH Theme Presets
-Preset  Prima…    Body   Muted   Focus  Data…
+Pres…  Prim…   Body  Muted  Focus  Dat…  Sel…
 ─────────────────────────────────────────────
-Dark    16.30…  12.79…  6.44:1  8.64:1  6.19…
-Light   18.10…  13.63…  6.11:1  4.61:1  4.76…
-High-…  20.03…  16.78…  10.32…  12.80…  9.16…
-High-…  20.77…  19.42…  10.71…  7.21:1  8.27…
+Dark   16.3…  12.7…  6.44…  8.64…  6.1…  0.0…
+Light  18.1…  13.6…  6.11…  4.61…  4.7…  0.0…
+High…  20.0…  16.7…  10.3…  12.8…  9.1…  0.1…
+High…  20.7…  19.4…  10.7…  7.21…  8.2…  0.1…
 
 Theme Presets  4 built-in OKLCH themes
 WCAG Floor     AA / AAA enforced in CI
 
-───────────── Typography Roles ──────────────
+──────── All Seven Typography Roles ─────────
 
-Title role - crisp structural hierarchy
+Title1 - primary document and section display
+heading
 
-Body role - comfortable reading cadence
-across ANSI terminals, Markdown, and static
-HTML.
+Title2 - major subsystem and panel heading
 
-Caption role - secondary metadata and
-timestamps.
+Title3 - compact card or subsection heading
+
+Body - comfortable reading cadence across
+ANSI terminals, Markdown, and static HTML.
+
+Label - crisp UI metadata keys and table
+column headers
+
+Caption - secondary notes, timestamps, and
+chart axes.
+
+Code - monospace identifiers, diffs, and
+tabular figures.

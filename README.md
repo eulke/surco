@@ -1,99 +1,105 @@
 # Surco
 
-Surco is a deterministic, cross-surface Rust design system. Write a piece or interactive application once against pure core types, and render it faithfully across terminal streams, inline interactive prompts, full-screen TUIs, GitHub-Flavored Markdown, chat channels, standalone HTML/SVG pages, interactive WebAssembly browser apps, and native GPUI desktop windows.
+Surco is a deterministic, cross-surface Rust design system focused on three foundations shared across terminal, Markdown, HTML, desktop, and web products:
+
+1. **Perceptual Design Tokens & Multi-Platform Exporters (`surco-tokens`)** — Zero-dependency OKLCH color system, 4 WCAG-verified themes, unitless geometric scales, a 9-invariant WCAG verifier, and deterministic exporters for Rust, CSS Custom Properties (+ Tailwind CSS v4 `@theme inline`), W3C DTCG 2025.10 JSON, and TypeScript.
+2. **Portable Document & Report Engine (`surco-core`, `surco-term`, `surco-cli`, `surco-markdown`, `surco-html`)** — Build a structured document, receipt, table, diff, static chart, or Sugiyama layered DAG once and render it deterministically to ANSI/ASCII terminals, GitHub-Flavored Markdown / chat messages, and static HTML5 + inline SVG pages.
+3. **Unified Cross-Platform Terminal Device (`surco-tty`)** — One panic-safe terminal layer (raw mode, Kitty Keyboard Protocol, SGR Mouse, focus reporting, 1 MiB bounded bracketed paste, `SIGTSTP` suspend/resume, `$EDITOR` handoff with pauseable reader, capability detection, single `BSU`/`ESU` synchronized frames, and ANSI/OSC 8 painting) shared by CLI hosts and native Ratatui TUI consumers.
 
 ## Architecture
 
 ```text
-surco-tokens (0 external deps)
-  └── surco-core (open Piece/LaysRegion/Doc, Screen, App/Turns, prompts, diagrams, canvas; pure)
-        ├── surco-tty (single terminal device, VT/kitty input parser, ANSI/OSC 8 painter)
-        │     ├── surco-cli (stream renderer, inline `hold` prompt host, LiveRegion, optional clap styles)
-        │     └── surco-tui (full-screen Ratatui host over surco-tty, zero idle wakeups on Unix)
-        ├── surco-markdown (forge page, size-budgeted description, split-safe chat messages)
-        ├── surco-web (static HTML5/SVG/CSS token sheet + wasm32 browser application host + `build` bundler)
-        ├── surco-desktop (native GPUI desktop window host with AccessKit semantics; separate sub-workspace)
-        └── surco-catalog (single canonical story catalog and StudioApp shared by tests and all hosts)
+surco-tokens (0 external deps, wasm32-clean)
+  ├── OKLCH perceptual themes (dark, light, high-contrast dark/light), unitless scales, WCAG 9-invariant verifier
+  └── Zero-dep exporters: CSS (+ Tailwind v4 @theme inline), W3C DTCG 2025.10 JSON, TypeScript
+        │
+        ├── surco-core (pure, wasm32-clean)
+        │     └── 15-variant portable Document/Block IR, RichText, Link, IconKind, static ChartSpec,
+        │         static GraphSpec + Sugiyama layout, linear-time CommonMark/GFM markdown::parse
+        │           │
+        │           ├── surco-term (pure, wasm32-clean, zero ANSI escapes)
+        │           │     └── Document & Graph -> UAX #29 CellGrid, GlyphSet, OKLCH -> ANSI 16/256 TermPalette
+        │           ├── surco-markdown (pure, wasm32-clean)
+        │           │     └── GFM page(), budgeted description(max_chars), split-safe chat(Limits)
+        │           └── surco-html (pure, wasm32-clean)
+        │                 └── Static HTML5 + scoped inline SVG + token CSS + hardened CSP3 meta (zero WASM)
+        │
+        ├── surco-tty (native OS; sole owner of raw mode, escape sequences, rustix/signal-hook/crossterm)
+        │     └── RawTerminal, leave/reenter, pauseable Reader, Kitty/SGR/focus/paste, InlineRegion, ANSI/OSC 8 painter
+        │
+        └── surco-cli (native OS; optional `clap` feature)
+              └── Unclamped stream Terminal, TerminalEnv/EnvNames, ColorWhen, LiveRegion, clap_styles
 
-Tools & Verification:
-  surco-test       (5-env golden matrix, 8 quality guards, property tests, headless/PTY & WebDriver drivers)
-  surco-studio     (`surco` TUI, `surco web` loopback server, `surco desktop`, `surco export <dir>`)
-  surco-studio-web (`cdylib` WebAssembly entry mounting StudioApp with zero unsafe and zero wasm-bindgen dep)
-  xtask            (`cargo xtask ci`, `quick`, `web`, `release`, `deps`, `pure-core`, `one-device`, `words`, `catalog`, `palette`, `bench`)
+Catalog, Verification & CLI:
+  surco-catalog (pure, wasm32-clean; specimens covering all 15 Block variants)
+  surco-test    (golden matrix, WCAG/ASCII/width/HTML guards, loopback `/` + `/surco/` CSP verifier, PTY driver)
+  surco-studio  (`surco` CLI: `tokens export`, `tokens check`, `list`, `show`, `export`)
+  xtask         (`cargo xtask ci`, `quick`, `deps`, `pure-core`, `one-device`, `words`, `catalog`, `palette`, `bench`, `release`)
 ```
 
-## Quick start: a piece and a document
+## Quick Start: Design Tokens
 
 ```rust
-use surco_cli::{Paint, Terminal};
-use surco_core::components::{Headline, Prose};
-use surco_core::{Cells, Doc, Mark};
+use surco_tokens::{Theme, assert_wcag_aa_floors};
+use surco_tokens::export::{CssExportOptions, export_default_css_bundle, export_default_dtcg_json};
 
-let doc = Doc::new()
-    .with(Headline::new(Mark::Done, "release", "all checks passed").edge("12s"))
-    .with(Prose::new("Every piece renders cleanly across cells, Markdown, and boxes."));
+let dark = Theme::dark();
+assert!(assert_wcag_aa_floors(&dark).is_ok());
 
-let terminal = Terminal::new(Cells::unicode(80), Paint::Plain);
+let css = export_default_css_bundle(&CssExportOptions {
+    include_tailwind_theme: true,
+    ..CssExportOptions::default()
+});
+let dtcg_json = export_default_dtcg_json();
+```
+
+## Quick Start: Portable Documents
+
+```rust
+use surco_cli::{ColorDepth, GlyphSet, Terminal};
+use surco_core::{Block, Document, RichText};
+use surco_tokens::Theme;
+
+let doc = Document::new()
+    .title("Release Verification")
+    .with(Block::paragraph(RichText::plain(
+        "Every portable document renders cleanly across terminal streams, Markdown, and HTML5 + SVG.",
+    )));
+
+let terminal = Terminal::new(80, Theme::dark(), ColorDepth::Truecolor, GlyphSet::Unicode, true);
 print!("{}", terminal.draw(&doc));
-let md = surco_markdown::page(&doc);
-let html = surco_web::Page::new("Release").draw(&doc);
+
+let markdown = surco_markdown::page(&doc);
+let html = surco_html::Page::new(&doc).render();
 ```
 
-## Quick start: an interactive application
+## Surfaces and Proven Platforms
 
-```rust
-use surco_core::components::{Legend, Prose, Region};
-use surco_core::{App, Doc, Input, Leaving, NoopPerformer, Screen, Step, Stroke, View};
-use surco_tui::{Config, run};
-
-struct Counter(usize);
-
-impl App for Counter {
-    type News = ();
-    type Effect = ();
-
-    fn update(&mut self, input: Input<()>) -> Step<()> {
-        match input {
-            Input::Key(Stroke::Up) => { self.0 += 1; Step::handled() }
-            Input::Key(Stroke::Char('q')) => Step::leave(Leaving::Done),
-            Input::Posture(_) | Input::Pulse(_) | Input::Laid(_) | Input::Fits(_) => Step::handled(),
-            _ => Step::ignored(),
-        }
-    }
-
-    fn view(&self, _on: &View) -> Screen {
-        let doc = Doc::new().with(Prose::new(format!("Count: {}", self.0)));
-        Screen::new(Region::new(doc).titled(["Counter"]))
-            .legend(Legend::new().key(Stroke::Up, "increment").key(Stroke::Char('q'), "quit"))
-    }
-}
-```
-
-## Hosts and proven platforms
-
-| Host | Crate | Target | Proven on | Notes & limits |
+| Surface | Crate | Target | Proven on | Notes |
 |---|---|---|---|---|
-| Terminal stream & inline prompt | `surco-cli` + `surco-tty` | Streams & TTYs | macOS, Linux, Windows | Pure ANSI/OSC 8 painting; inline `hold` prompt host; `LiveRegion`. |
-| Full-screen TUI | `surco-tui` + `surco-tty` | Interactive TTYs | macOS, Linux, Windows | Ratatui buffer diff + OSC 8 link diffing; 0 idle wakeups on Unix (50 ms poll slices on Windows); Ctrl-Z suspend on Unix. |
-| Markdown & chat | `surco-markdown` | Files, PRs, chat | All + `wasm32` | `page`, budget-aware `description`, and fence/table-safe `chat` chunking. |
-| Static HTML / SVG | `surco-web` | Standalone pages | All + `wasm32` | `rem` scale, `:focus-visible`, `forced-colors`, `prefers-reduced-motion`, SHA-256 CSP script hash. |
-| Browser application | `surco-web` | `wasm32-unknown-unknown` | Chrome & Firefox (Linux), Safari (macOS) | Keyed DOM patcher with `O(1)` `Memo` skipping, windowed virtualization, Undo/IME preservation, zero Node build (`wasm-bindgen-cli-support`), `< 400 KiB` gzipped Studio module. |
-| Native desktop window | `surco-desktop` | macOS, Linux, Windows | macOS, Linux, Windows | GPUI window + AccessKit roles/labels, async `Mailbox` wake, zero-idle `App::pulse()`, dynamic title, display-clamped geometry, live appearance switching, graceful close, GPUI menu bar actions (native macOS menu bar), and live cross-platform `TrayHandle` (macOS/Windows native + pure-Rust Linux StatusNotifierItem); isolated sub-workspace so GPUI never leaks into terminal/web lockfiles. No trackpad pinch gesture (zoom uses Cmd/Ctrl+wheel); release builds on macOS/Windows compile shaders ahead (Xcode / `fxc.exe`), while dev builds default to `runtime-shaders`. |
+| Design tokens & exporters | `surco-tokens` | Native & `wasm32` | Linux, macOS, Windows, `wasm32` | Zero external dependencies; CSS (+ Tailwind v4), W3C DTCG 2025.10 JSON, TypeScript, WCAG 9-invariant verifier. |
+| Terminal layout & color quantization | `surco-term` | Native & `wasm32` | Linux, macOS, Windows, `wasm32` | Pure UAX #29 `CellGrid`, box-drawn Sugiyama graphs, perceptual OKLCH to ANSI 16/256/Truecolor; zero escape sequences. |
+| Terminal device & input | `surco-tty` | Native OS | Linux (glibc + musl), macOS, Windows | Raw mode, Kitty keyboard, SGR mouse, focus events, 1 MiB paste cap, `SIGTSTP`, `$EDITOR` handoff, `BSU`/`ESU` painting. |
+| CLI streams & live progress | `surco-cli` | Native OS | Linux (glibc + musl), macOS, Windows | Unclamped terminal widths, `NO_COLOR`/`CLICOLOR_FORCE`, `LiveRegion` with cursor restore, optional `clap_styles`. |
+| Markdown & chat | `surco-markdown` | Native & `wasm32` | Linux, macOS, Windows, `wasm32` | GFM `page`, hard-budget `description`, split-safe `chat` with screen-reader fallback, Mermaid graphs. |
+| Static HTML5 & inline SVG | `surco-html` | Native & `wasm32` | Linux, macOS, Windows, `wasm32` | Scoped per-SVG `<defs>`, zero WebAssembly, zero `data:` URIs, hardened CSP3 `<meta>` with SHA-256 script hashes. |
 
-## Studio & export
+## `surco` CLI
 
 ```sh
-cargo run --bin surco                  # interactive terminal catalog
-cargo run --bin surco -- list          # list every story
-cargo xtask web --check                # build & audit Studio WASM bundle (<= 400 KiB gzip)
-cargo run --bin surco -- web           # serve Studio browser app on 127.0.0.1:4173
-cargo run --bin surco -- desktop       # launch native GPUI desktop Studio window
-cargo run --bin surco -- export ./site # export standalone static HTML catalog (+ browser app if built)
+cargo run --bin surco -- --help
+cargo run --bin surco -- tokens check
+cargo run --bin surco -- tokens export --format all --tailwind --out ./tokens
+cargo run --bin surco -- tokens export --format all --tailwind --out ./tokens --check
+cargo run --bin surco -- list
+cargo run --bin surco -- show documents/receipt --format ansi --width 90
+cargo run --bin surco -- export ./site
 ```
 
-## Guides & releases
+## Guides & Releases
 
-- [docs/pieces.md](docs/pieces.md) — writing custom `Piece` and `LaysRegion` types and checking them with the guards.
-- [docs/applications.md](docs/applications.md) — `App`, `Turns`, effects, `Mailbox`, prompts, and headless/PTY testing.
-- [docs/hosts.md](docs/hosts.md) — how each host maps inputs, focus, overlays, scroll, links, and styling.
-- [CHANGELOG.md](CHANGELOG.md) — release history (breaking changes listed first per tag). Each release publishes the standalone Studio catalog (including the live WebAssembly browser Studio) to [GitHub Pages](https://eulke.github.io/surco/) and attaches `surco-studio-v<version>.tar.gz` to [GitHub Releases](https://github.com/eulke/surco/releases).
+- [docs/tokens.md](docs/tokens.md) — perceptual OKLCH tokens, 9 WCAG invariants, unitless scales, and CSS/DTCG/TypeScript exporters.
+- [docs/documents.md](docs/documents.md) — 15-variant portable `Document` IR, static charts, Sugiyama graphs, Markdown ingestion, and cross-surface renderers.
+- [docs/terminal.md](docs/terminal.md) — `surco-tty` device lifecycle, `surco-cli` streams & `LiveRegion`, native Ratatui integration, and PTY testing.
+- [CONTRIBUTING.md](CONTRIBUTING.md) — workspace boundaries, local CI verification, and commit conventions.
+- [CHANGELOG.md](CHANGELOG.md) — release history. Each release publishes the standalone static Design System & Document Showcase to [GitHub Pages](https://eulke.github.io/surco/) and attaches `surco-studio-v<version>.tar.gz` to [GitHub Releases](https://github.com/eulke/surco/releases).
