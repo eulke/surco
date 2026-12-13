@@ -14,8 +14,8 @@ A fact has one home. Update it in the commit that changes behavior; write nothin
 ## Dependency rules
 
 - `surco-tokens` has zero external dependencies.
-- Pure crates (`surco-tokens`, `surco-core`, `surco-catalog`) allow only `unicode-width`, `unicode-segmentation`, and `strsim`; zero IO, env, process, thread, `Instant`, `serde`, or `clap`.
-- Sibling hosts (`surco-cli`, `surco-tui`, `surco-markdown`, `surco-web`) never depend on one another.
+- Pure crates (`surco-tokens`, `surco-core`, `surco-term`, `surco-markdown`, `surco-catalog`) allow only `unicode-width`, `unicode-segmentation`, and `strsim`; zero IO, env, process, thread, `Instant`, `serde`, or `clap`.
+- Sibling hosts (`surco-cli`, `surco-tui`, `surco-web`, `surco-desktop`) never depend on one another.
 - Single-owner dependencies: `rustix`/`signal-hook`/`crossterm` live only in `surco-tty`; `ratatui` (`default-features = false`) lives only in `surco-tui`.
 - Only `surco-tty` emits raw ANSI control sequences or enters raw mode.
 - Workspace lints deny `unsafe_code`, `clippy::unwrap_used`, `clippy::expect_used`, `clippy::panic`, and `clippy::unreachable` in non-test code.

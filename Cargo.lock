@@ -1160,6 +1160,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "surco-term"
+version = "0.4.1"
+dependencies = [
+ "surco-core",
+ "surco-tokens",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
 name = "surco-test"
 version = "0.4.1"
 dependencies = [

@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/surco-tokens",
     "crates/surco-core",
+    "crates/surco-term",
     "crates/surco-tty",
     "crates/surco-cli",
     "crates/surco-tui",
@@ -17,6 +18,7 @@ members = [
 default-members = [
     "crates/surco-tokens",
     "crates/surco-core",
+    "crates/surco-term",
     "crates/surco-tty",
     "crates/surco-cli",
     "crates/surco-tui",

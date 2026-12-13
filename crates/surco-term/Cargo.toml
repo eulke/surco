@@ -1,0 +1,21 @@
+[package]
+name = "surco-term"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+documentation = "https://docs.rs/surco-term"
+keywords.workspace = true
+categories.workspace = true
+description = "Pure wasm32-clean terminal cell grid, 2-pass flex layout solver, and OKLCH-to-ANSI quantizer for Surco."
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+surco-tokens.workspace = true
+surco-core.workspace = true
+unicode-width.workspace = true
+unicode-segmentation.workspace = true
