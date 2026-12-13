@@ -210,17 +210,18 @@ fn all_four_builtin_presets_pass_exhaustive_wcag_and_surface_hierarchy() {
             "preset `{name}` must have 8 distinct syntax colors"
         );
 
-        // All 8 DataVizPalette series colors pairwise distinct and >= 3:1 against base.
+        // All 8 DataVizPalette series colors pairwise distinct and passing WCAG floors.
         let viz_set: HashSet<Rgb> = theme.dataviz.series.into_iter().collect();
         assert_eq!(
             viz_set.len(),
             8,
             "preset `{name}` must have 8 distinct dataviz series colors"
         );
+        let viz_floor = if theme.high_contrast { 4.5 } else { 3.0 };
         for (i, c) in theme.dataviz.series.into_iter().enumerate() {
             assert!(
-                contrast(c, theme.surfaces.base) >= 3.0,
-                "preset `{name}` dataviz[{i}] contrast against base too low"
+                contrast(c, theme.surfaces.base) >= viz_floor,
+                "preset `{name}` dataviz[{i}] contrast against base below {viz_floor}:1"
             );
         }
     }
@@ -372,6 +373,26 @@ fn wcag_validator_catches_every_planted_violation_class() {
             "missing violation for {role} on {against}"
         );
     }
+
+    // 9. DataVizPalette series contrast against `surfaces.base` (3.0:1 standard, 4.5:1 high-contrast).
+    let mut bad_viz = Theme::dark();
+    bad_viz.dataviz.series[3] = bad_viz.surfaces.base;
+    let err = assert_wcag_aa_floors(&bad_viz).expect_err("must reject low dataviz contrast");
+    assert!(err.violations.iter().any(|v| {
+        v.role == "dataviz.series[3]"
+            && v.against == "surfaces.base"
+            && (v.floor - 3.0).abs() < f64::EPSILON
+    }));
+
+    let mut bad_hc_viz = Theme::high_contrast_light();
+    bad_hc_viz.dataviz.series[0] = Rgb(140, 140, 140); // ~3.3:1 on white (< 4.5:1 HC floor)
+    let err =
+        assert_wcag_aa_floors(&bad_hc_viz).expect_err("HC preset must enforce 4.5:1 dataviz floor");
+    assert!(err.violations.iter().any(|v| {
+        v.role == "dataviz.series[0]"
+            && v.against == "surfaces.base"
+            && (v.floor - 4.5).abs() < f64::EPSILON
+    }));
 }
 
 #[test]
