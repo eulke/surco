@@ -168,25 +168,28 @@ fn tokens_export_all_and_check_detect_missing_dirs_missing_files_and_byte_drift(
     assert!(drift_stderr.contains("surco.ts"));
     assert!(!drift_stderr.contains("surco.css"));
 
-    // Passing a regular file as `--out` triggers a ReadError cleanly without panicking.
-    let file_as_dir = parent.path().join("regular-file");
-    fs::write(&file_as_dir, b"not a directory").expect("write regular file");
-    let read_err_drifts = check_token_files(&file_as_dir, TokenFormat::Css, false);
+    // Passing a directory at the expected artifact path (`surco.css/`) triggers
+    // `DriftKind::ReadError` deterministically on both Unix and Windows.
+    let dir_as_file = parent.path().join("dir-as-file");
+    fs::create_dir_all(dir_as_file.join("surco.css")).expect("create surco.css directory");
+    let read_err_drifts = check_token_files(&dir_as_file, TokenFormat::Css, false);
     assert_eq!(read_err_drifts.len(), 1);
     assert!(
-        matches!(
-            read_err_drifts[0].kind,
-            DriftKind::ReadError(_) | DriftKind::Missing
-        ),
-        "unexpected drift kind for file-as-dir: {:?}",
+        matches!(read_err_drifts[0].kind, DriftKind::ReadError(_)),
+        "expected ReadError for directory at artifact path, got: {:?}",
         read_err_drifts[0].kind
     );
     let file_check = surco_bin()
         .args(["tokens", "export", "--format", "css", "--check", "--out"])
-        .arg(&file_as_dir)
+        .arg(&dir_as_file)
         .output()
-        .expect("run --check against regular file");
+        .expect("run --check against directory at artifact path");
     assert!(!file_check.status.success());
+    let file_err = String::from_utf8_lossy(&file_check.stderr);
+    assert!(
+        file_err.contains("error reading") && file_err.contains("surco.css"),
+        "expected ReadError diagnostic on stderr, got: {file_err}"
+    );
 }
 
 #[test]

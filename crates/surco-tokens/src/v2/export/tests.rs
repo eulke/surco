@@ -334,10 +334,13 @@ fn write_fixed_handles_non_finite_negative_zero_and_tiny_negatives_deterministic
         (f64::NAN, 4, "0"),
         (f64::INFINITY, 4, "0"),
         (f64::NEG_INFINITY, 4, "0"),
+        (1e308, 4, "0"),
         (-0.0, 4, "0"),
         (-1e-6, 4, "0"),
         (-0.025, 3, "-0.025"),
         (1.5000, 4, "1.5"),
+        (42.6, 0, "43"),
+        (0.123_456_789_4, 15, "0.123456789"),
     ] {
         let mut s = String::new();
         write_fixed(&mut s, val, decimals);
@@ -475,7 +478,7 @@ fn css_bundle_enforces_exact_cascade_order_options_and_tailwind_v4_bindings() {
 
     // `include_tailwind_theme: true` emits Tailwind v4 `@theme inline` referencing only declared vars
     // and never produces circular self-references even for colliding prefixes (`""`, `"---"`, `"color"`).
-    for prefix in ["s", "app", "", "---", "color"] {
+    for prefix in ["s", "app", "", "---", "color", "--color--"] {
         let tw_css = export_default_css_bundle(&CssExportOptions {
             prefix,
             include_tailwind_theme: true,
@@ -581,7 +584,9 @@ fn dtcg_json_parses_strict_rfc8259_and_roundtrips_all_themes_shadows_and_scales(
         let expected_oklch = Oklch::from_srgb(preset.surfaces.base);
         assert!((ext.get("l").as_f64() - f64::from(expected_oklch.l)).abs() < 1e-3);
         assert!((ext.get("c").as_f64() - f64::from(expected_oklch.c)).abs() < 1e-3);
-        assert!((ext.get("h").as_f64() - f64::from(expected_oklch.h)).abs() < 0.05);
+        let hue_diff = (ext.get("h").as_f64() - f64::from(expected_oklch.h)).rem_euclid(360.0);
+        let circular_hue_diff = hue_diff.min(360.0 - hue_diff);
+        assert!(circular_hue_diff < 0.05);
 
         // Verify translucent scrim preserves alpha and 6-digit hex.
         let scrim_val = theme_obj.get("surfaces").get("scrim").get("$value");
@@ -639,8 +644,10 @@ fn dtcg_json_parses_strict_rfc8259_and_roundtrips_all_themes_shadows_and_scales(
     );
 
     // Hue near 360° wraps strictly to 0 (< 360.0) in DTCG surco.oklch extension.
+    let near_360_rgb = Rgb(200, 9, 106); // Oklch hue ~359.9965°
+    assert!(Oklch::from_srgb(near_360_rgb).h > 359.995);
     let mut near_360 = Theme::dark();
-    near_360.surfaces.base = Rgb(200, 9, 106); // Oklch hue ~359.9965°
+    near_360.surfaces.base = near_360_rgb;
     let custom_json = export_dtcg_json(&near_360, &near_360, &near_360, &near_360);
     let custom_root = JsonParser::parse(&custom_json).expect("valid custom DTCG JSON");
     let wrapped_hue = custom_root
@@ -652,9 +659,9 @@ fn dtcg_json_parses_strict_rfc8259_and_roundtrips_all_themes_shadows_and_scales(
         .get("surco.oklch")
         .get("h")
         .as_f64();
-    assert!(
-        (0.0..360.0).contains(&wrapped_hue),
-        "DTCG surco.oklch hue must remain strictly in [0, 360): {wrapped_hue}"
+    assert_eq!(
+        wrapped_hue, 0.0,
+        "DTCG surco.oklch hue >= 359.995° must wrap cleanly to 0"
     );
     let body_typo = scales.get("typography").get("body");
     assert_eq!(body_typo.get("$type").as_str(), "typography");
@@ -776,28 +783,31 @@ fn ts_tokens_match_strict_ts7_contract_and_align_with_css_vars() {
     assert!(light_sec.contains("rgb(15 17 23 / "));
     assert!(dark_sec.contains("rgb(0 0 0 / "));
 
-    // Every CSS custom property listed in SURCO_CSS_VARS must be declared in the default CSS bundle.
+    // Exact bidirectional bijection between SURCO_CSS_VARS string literals and default CSS vars.
     let css = export_default_css_bundle(&CssExportOptions::default());
+    let mut declared_css_vars = BTreeSet::new();
+    for line in css.lines() {
+        let trimmed = line.trim();
+        if let Some((lhs, _)) = trimmed.split_once(':')
+            && lhs.starts_with("--")
+        {
+            declared_css_vars.insert(lhs.to_string());
+        }
+    }
     let vars_start = ts
         .find("export const SURCO_CSS_VARS = {")
         .expect("SURCO_CSS_VARS");
     let vars_section = &ts[vars_start..];
-    let mut checked_vars = BTreeSet::new();
+    let mut ts_css_vars = BTreeSet::new();
     let mut rest = vars_section;
-    while let Some(start) = rest.find("\"--s-") {
+    while let Some(start) = rest.find('"') {
         let after = &rest[start + 1..];
         let end = after.find('"').expect("closing quote");
-        let css_var = &after[..end];
-        assert!(
-            css.contains(&format!("{css_var}:")),
-            "SURCO_CSS_VARS references `{css_var}` missing from default CSS bundle"
-        );
-        checked_vars.insert(css_var.to_string());
+        ts_css_vars.insert(after[..end].to_string());
         rest = &after[end + 1..];
     }
-    assert!(
-        checked_vars.len() >= 115,
-        "expected full CSS var coverage in SURCO_CSS_VARS, got {}",
-        checked_vars.len()
+    assert_eq!(
+        ts_css_vars, declared_css_vars,
+        "SURCO_CSS_VARS and default CSS bundle declarations must be an exact bijection"
     );
 }
