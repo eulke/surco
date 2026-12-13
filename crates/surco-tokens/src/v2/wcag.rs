@@ -154,6 +154,17 @@ fn check_distinct(
     }
 }
 
+const DATAVIZ_NAMES: [&str; 8] = [
+    "dataviz.series[0]",
+    "dataviz.series[1]",
+    "dataviz.series[2]",
+    "dataviz.series[3]",
+    "dataviz.series[4]",
+    "dataviz.series[5]",
+    "dataviz.series[6]",
+    "dataviz.series[7]",
+];
+
 fn syntax_name(role: Syntax) -> &'static str {
     match role {
         Syntax::Keyword => "Syntax::Keyword",
@@ -168,8 +179,8 @@ fn syntax_name(role: Syntax) -> &'static str {
 }
 
 /// Verifies all multi-surface WCAG AA (and AAA body for `high_contrast`) floors,
-/// OKLCH selection separation, focus-ring distinctness, and 8-way syntax
-/// distinctness for `theme`.
+/// OKLCH selection separation, focus-ring distinctness, 8-way syntax
+/// distinctness, and data-visualization series contrast for `theme`.
 #[must_use = "WCAG validation result must be checked"]
 pub fn assert_wcag_aa_floors(theme: &Theme) -> Result<(), WcagError> {
     let mut violations = Vec::new();
@@ -480,6 +491,21 @@ pub fn assert_wcag_aa_floors(theme: &Theme) -> Result<(), WcagError> {
         theme.diff.removed_emphasis,
         4.5,
     );
+
+    // 9. DataVizPalette series graphical contrast against `surfaces.base`
+    //    (>= 3.0:1 standard, >= 4.5:1 high-contrast).
+    let dataviz_floor = if theme.high_contrast { 4.5 } else { 3.0 };
+    for (&series_name, &series_color) in DATAVIZ_NAMES.iter().zip(theme.dataviz.series.iter()) {
+        check_contrast(
+            &mut violations,
+            g,
+            series_name,
+            "surfaces.base",
+            series_color,
+            theme.surfaces.base,
+            dataviz_floor,
+        );
+    }
 
     if violations.is_empty() {
         Ok(())

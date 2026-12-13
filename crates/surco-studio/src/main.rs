@@ -1,5 +1,6 @@
-//! `surco` CLI binary: interactive terminal studio, browser loopback server,
-//! native desktop launcher, and static catalog exporter.
+//! `surco` CLI binary: design token exporter and WCAG auditor, interactive
+//! terminal studio, browser loopback server, native desktop launcher, and
+//! static catalog exporter.
 
 #![deny(unsafe_code)]
 #![deny(
@@ -22,7 +23,10 @@ use surco_catalog::catalog;
 use surco_cli::{ColorWhen, Terminal, TerminalEnv, clap_styles};
 use surco_core::components::{Cell, Column, Headline, Holds, Problem, Prose, Row, Table};
 use surco_core::{Doc, Leaving, Mark, NoopPerformer};
-use surco_studio::{StudioApp, export_static, export_summary_doc};
+use surco_studio::{
+    DriftKind, StudioApp, TokenFormat, audit_builtin_themes, check_token_files, export_static,
+    export_summary_doc, write_token_files,
+};
 use surco_tui::{Config, run};
 use surco_web::csp::WEB_APP_CSP_HEADER;
 
@@ -30,7 +34,7 @@ use surco_web::csp::WEB_APP_CSP_HEADER;
 #[command(
     name = "surco",
     version,
-    about = "Interactive Surco design-system catalog and static site exporter"
+    about = "Surco design-system token exporter, WCAG auditor, catalog, and static site exporter"
 )]
 struct Cli {
     /// When to emit ANSI color (`auto`, `always`, `never`).
@@ -61,6 +65,32 @@ enum Command {
     Desktop,
     /// Print every catalog story as a terminal table.
     List,
+    /// Export design tokens or verify WCAG contrast invariants.
+    Tokens {
+        #[command(subcommand)]
+        command: TokensCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum TokensCommand {
+    /// Export perceptual design tokens as CSS, W3C DTCG JSON, and/or TypeScript.
+    Export {
+        /// Output format (`css`, `json`, `ts`, or `all`).
+        #[arg(long, value_enum)]
+        format: TokenFormat,
+        /// Destination directory.
+        #[arg(long, value_name = "DIR")]
+        out: PathBuf,
+        /// Include a Tailwind CSS v4 `@theme inline` block in `surco.css`.
+        #[arg(long, default_value_t = false)]
+        tailwind: bool,
+        /// Check existing files byte-for-byte without writing to disk.
+        #[arg(long, default_value_t = false)]
+        check: bool,
+    },
+    /// Verify all WCAG contrast, lightness-separation, and distinctness invariants.
+    Check,
 }
 
 fn main() -> ExitCode {
@@ -126,6 +156,117 @@ fn main() -> ExitCode {
                 .with(table);
             print!("{}", term.draw(&doc));
             ExitCode::SUCCESS
+        }
+        Some(Command::Tokens { command }) => run_tokens_command(command, &term),
+    }
+}
+
+fn run_tokens_command(command: TokensCommand, term: &Terminal) -> ExitCode {
+    match command {
+        TokensCommand::Export {
+            format,
+            out,
+            tailwind,
+            check,
+        } => {
+            if check {
+                let drifts = check_token_files(&out, format, tailwind);
+                if drifts.is_empty() {
+                    let doc = Doc::new()
+                        .with(Headline::done("tokens export").edge("up to date"))
+                        .with(Prose::new(format!(
+                            "Token exports in {} match generated output byte-for-byte.",
+                            out.display()
+                        )));
+                    print!("{}", term.draw(&doc));
+                    return ExitCode::SUCCESS;
+                }
+                for drift in &drifts {
+                    match &drift.kind {
+                        DriftKind::Missing => {
+                            eprintln!("missing: {}", drift.path.display());
+                        }
+                        DriftKind::Mismatch => {
+                            eprintln!("drift: {}", drift.path.display());
+                        }
+                        DriftKind::ReadError(reason) => {
+                            eprintln!("error reading {}: {reason}", drift.path.display());
+                        }
+                    }
+                }
+                return ExitCode::FAILURE;
+            }
+
+            match write_token_files(&out, format, tailwind) {
+                Ok(outcome) => {
+                    let count = outcome.files_written.len();
+                    let unit = if count == 1 { "file" } else { "files" };
+                    let doc = Doc::new()
+                        .with(Headline::done("tokens export").edge(format!("{count} {unit}")))
+                        .with(Prose::new(format!(
+                            "Wrote token exports to {}",
+                            out.display()
+                        )));
+                    print!("{}", term.draw(&doc));
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    let doc = Doc::new().with(Problem::error(err.to_string(), None));
+                    eprint!("{}", term.draw(&doc));
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        TokensCommand::Check => {
+            let rows = audit_builtin_themes();
+            let mut table = Table::new(vec![
+                Column::new("Preset", Holds::Words),
+                Column::new("Primary", Holds::Figure),
+                Column::new("Body", Holds::Figure),
+                Column::new("Muted", Holds::Figure),
+                Column::new("Viz", Holds::Figure),
+                Column::new("Focus", Holds::Figure),
+                Column::new("Sel dL", Holds::Figure),
+                Column::new("OK", Holds::Words),
+            ]);
+            let mut failed = Vec::new();
+            for row in &rows {
+                let status = if row.violations.is_empty() {
+                    "pass"
+                } else {
+                    failed.push(row);
+                    "fail"
+                };
+                table.rows.push(Row::new(vec![
+                    Cell::plain(row.name),
+                    Cell::plain(format!("{:.2}:1", row.primary_min)),
+                    Cell::plain(format!("{:.2}:1", row.body_min)),
+                    Cell::plain(format!("{:.2}:1", row.muted_min)),
+                    Cell::plain(format!("{:.2}:1", row.dataviz_min)),
+                    Cell::plain(format!("{:.2}:1", row.focus_min)),
+                    Cell::plain(format!("{:.4}", row.selection_dl_min)),
+                    Cell::plain(status),
+                ]));
+            }
+            let mark = if failed.is_empty() {
+                Mark::Done
+            } else {
+                Mark::Failed
+            };
+            let doc = Doc::new()
+                .with(Headline::new(mark, "surco tokens", "WCAG audit"))
+                .with(table);
+            print!("{}", term.draw(&doc));
+            if failed.is_empty() {
+                ExitCode::SUCCESS
+            } else {
+                for row in failed {
+                    for violation in &row.violations {
+                        eprintln!("{}: {violation}", row.name);
+                    }
+                }
+                ExitCode::FAILURE
+            }
         }
     }
 }

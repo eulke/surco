@@ -1,12 +1,14 @@
 //! Surface-agnostic perceptual token model with OKLCH color math, layered
 //! surface/ink/border/control/semantic palettes, unitless typography/spacing/
-//! radius/shadow/motion scales, high-contrast presets, and exhaustive
-//! multi-surface WCAG verification.
+//! radius/shadow/motion scales, high-contrast presets, exhaustive
+//! multi-surface WCAG verification, and zero-dependency multi-platform
+//! exporters ([`export`]).
 //!
-//! Zero external dependencies, zero CSS/ANSI strings, and full
-//! `Copy + PartialEq + Eq + Hash` value semantics on [`Theme`].
+//! Zero external dependencies and full `Copy + PartialEq + Eq + Hash` value
+//! semantics on [`Theme`].
 
 pub mod color;
+pub mod export;
 pub mod roles;
 pub mod scale;
 pub mod theme;
