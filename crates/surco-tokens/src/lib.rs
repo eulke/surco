@@ -18,6 +18,7 @@ pub mod color;
 pub mod roles;
 pub mod scale;
 pub mod theme;
+pub mod v2;
 pub mod wcag;
 
 pub use color::{Ansi, Color, Ground, Layer, Rgb, Style};
