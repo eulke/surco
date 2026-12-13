@@ -1,1 +1,0 @@
-Text(role=Body, wrap=true, "workspace ready / 9 crates verified.")

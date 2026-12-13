@@ -1,10 +1,6 @@
-//! Pure, host-independent design model for Surco.
-//!
-//! `surco-core` defines the open [`Piece`] trait, [`Doc`], the three closed
-//! media contexts ([`Cells`], [`Markup`], [`Boxes`]), the unitless [`Element`]
-//! box tree, the host-independent [`App`] contract, stock pieces across all
-//! seven families, flowcharts and interactive [`Canvas`], and prompt state
-//! machines. It has zero IO, platform, ANSI escape, HTML, or TUI dependencies.
+//! Pure, `wasm32`-clean portable document IR, static charts, Sugiyama layered
+//! graph layout, semantic iconography, strict link validation, and linear-time
+//! CommonMark/GFM Markdown parser.
 
 #![deny(unsafe_code)]
 #![deny(
@@ -15,73 +11,33 @@
 )]
 #![cfg_attr(test, allow(clippy::unreachable))]
 
-pub mod app;
-pub mod bars;
-pub mod boxes;
-pub mod canvas;
-pub mod cells;
-pub mod code;
-pub mod components;
-pub mod diagram;
+pub mod chart;
 pub mod doc;
-pub mod figures;
-pub mod glyphs;
-pub mod line;
+pub mod graph;
+pub mod icon;
 pub mod link;
-pub mod markup;
-pub mod motion;
-pub mod paths;
-pub mod piece;
-pub mod prompt;
-pub mod prose;
+pub mod markdown;
 pub mod text;
-pub mod v1;
-pub mod width;
-pub mod words;
 
-pub use app::{
-    App, Ask, Closing, Dropped, Input, Leaving, Mailbox, NoopPerformer, NotifyAction, Performs,
-    Posture, Route, Step, Tick, Timestamp, TurnOutcome, Turns, View,
+pub use chart::{
+    AxisSpec, BarMode, ChartHeight, ChartKind, ChartPoint, ChartSeries, ChartSpec, CurveStyle,
+    SeriesTone, format_chart_number, nice_ticks, sanitize_value,
 };
-pub use boxes::{
-    Align, Axis, BarSegment, BoxCodeLine, BoxSight, Boxes, ChartDatum, ChartKind, CodeLineRole,
-    ColumnAlign, Element, GroupRole, MemoCache, PanelFrame, PartId, PlacedBox, PlacedDrawing,
-    PlacedEdge, SelectOption, SelectStyle, TableColumn, TreeBranch,
+pub use doc::{
+    Axis, BLOCK_VARIANT_COUNT, Badge, BadgeVariant, BarSegment, Block, CodeLine, ColumnAlign,
+    ColumnWidth, Document, KeyValueRow, ListItem, ProgressKind, TableColumn, TableRow,
 };
-pub use canvas::{Canvas, CanvasAsk, CanvasInput};
-pub use cells::{Cells, Letters, Width};
-pub use components::{
-    Answer, Attention, Badge, Bar, Binding, Card, CardBadge, CardBody, Cell, Chart, ChartEntry,
-    Check, Checklist, ChecklistFold, ChoiceList, ChoiceRow, Choices, Code, CodeAnnotation, Cohort,
-    Column, Columns, Concern, Count, Diffstat, Divider, Excerpt, Feed, FeedRow, Field, Fields,
-    FileRow, Fix, Fold, Form, FormFoot, FormRow, FormStep, FormValue, Found, Furrow, FurrowStep,
-    Gist, Grid, Heading, Headline, Holds, Horizon, KeyList, Labelled, LabelledRow, Laid, Lead,
-    Legend, Lines, Markdown, Marked, Measure, Meter, MoreFiles, Next, Note, Noted, Overlay,
-    OverlayBoxes, OverlayKind, Panel, PathNote, Paths, Pill, Place, Problem, Prose, Reads, Refusal,
-    Region, RoundRow, RoundState, Row, Rows, Said, SameAtAShell, Screen, ScreenBoxes, ScreenCells,
-    ScreenLaid, Section, Segment, SegmentBar, Select, Severity, Side, SideEdge, SideWidth, Sight,
-    Sparkline, Split, StatusMark, SummaryStrip, Survey, SurveyList, SurveyRow, SurveyValue, Table,
-    Tally, TextArea, Time, Title, Toggle, Tree, TreeNode, TypedAnswer, TypedInPlace, TypedRow,
-    Whole, WordChoice, Wordmark,
+pub use graph::{
+    DefaultProportionalMetrics, EdgeKind, EdgeRole, EdgeRouting, GraphDirection, GraphEdge,
+    GraphGroup, GraphLane, GraphLayout, GraphNode, GraphShape, GraphSpec, LayoutRect, PlacedEdge,
+    PlacedGroup, PlacedNode, TextMetrics, layout_graph,
 };
-pub use diagram::{
-    ChartFault, Chosen, Diagram, Direction, Edge, EdgeKind, EdgeRole, FaultKind, Flowchart, Group,
-    Lane, Node, Shape,
-};
-pub use doc::{Depth, Doc, ParseDepthError};
-pub use glyphs::{Glyphs, Mark, ParseGlyphsError, Plow, in_ascii};
-pub use line::{Hidden, Line, Span};
+pub use icon::IconKind;
 pub use link::{Link, Target};
-pub use markup::{Diagrams, Folds, Leaves, Markup};
-pub use motion::{Motion, ParseMotionError};
-pub use piece::{LaysRegion, Paned, Piece, Stands, Within, find_caret, window_rows};
-pub use prompt::{
-    Asked, Asks, CardAnswer, CardPrompt, ChoiceListPrompt, Edit, Key, Keys, Mods, Press,
-    SelectPrompt, Selection, Stroke, TextAreaPrompt, TextAreaState, TextField, TogglePrompt, Typed,
-    TypedAnswerPrompt, WordChoicePrompt,
+pub use text::{
+    CodeLineRole, Depth, DiffMark, HeadingLevel, ParseDepthError, RichText, TextFill, TextRun,
+    WrapMode,
 };
-pub use surco_tokens::{
-    Ansi, ColoredFill, ColoredTone, Face, Fill, Ground, Layer, MotionToken, Page, Radius,
-    RadiusStep, Rgb, Space, Spacing, Syntax, Theme, Tone, TypeRole, TypeScale, TypeStyle,
-    TypeWeight,
-};
+
+#[cfg(test)]
+mod doc_tests;

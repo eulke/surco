@@ -1,17 +1,18 @@
-//! Live pseudo-terminal tests using `portable-pty` (zero external scripting
-//! runtimes).
+//! Live pseudo-terminal and pipe tests using `portable-pty` (zero external
+//! scripting runtimes).
 
 use std::io::Write;
 use std::time::Duration;
 
 #[cfg(unix)]
 #[test]
-fn unix_reader_has_zero_idle_wakeups_and_decodes_keys_paste_esc_and_eof() {
+fn unix_reader_has_zero_idle_wakeups_and_decodes_keys_mouse_focus_paste_esc_and_eof() {
     use std::sync::mpsc;
 
     use rustix::pipe::pipe;
-    use surco_core::Stroke;
-    use surco_tty::{Event, Reader};
+    use surco_tty::{
+        KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseKind, Reader, TtyEvent,
+    };
 
     let (read_fd, write_fd) = pipe().expect("pipe");
     let mut writer = std::fs::File::from(write_fd);
@@ -25,26 +26,41 @@ fn unix_reader_has_zero_idle_wakeups_and_decodes_keys_paste_esc_and_eof() {
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(reader.wakeup_count(), 0, "idle Unix reader must not wake");
 
-    // Send UTF-8, arrows, bracketed paste, and a lone ESC.
+    // Send UTF-8, arrows, SGR mouse, focus events, bracketed paste, and a lone ESC.
     writer
-        .write_all(b"x\x1b[A\x1b[200~hello\nworld\x1b[201~\x1b")
+        .write_all(b"x\x1b[A\x1b[I\x1b[<0;10;4M\x1b[O\x1b[200~hello\nworld\x1b[201~\x1b")
         .expect("write input");
     writer.flush().expect("flush");
 
     let e1 = rx.recv_timeout(Duration::from_secs(1)).expect("x");
     let e2 = rx.recv_timeout(Duration::from_secs(1)).expect("up");
-    let e3 = rx.recv_timeout(Duration::from_secs(1)).expect("paste");
-    let e4 = rx.recv_timeout(Duration::from_secs(1)).expect("esc");
+    let e3 = rx.recv_timeout(Duration::from_secs(1)).expect("focus in");
+    let e4 = rx.recv_timeout(Duration::from_secs(1)).expect("mouse");
+    let e5 = rx.recv_timeout(Duration::from_secs(1)).expect("focus out");
+    let e6 = rx.recv_timeout(Duration::from_secs(1)).expect("paste");
+    let e7 = rx.recv_timeout(Duration::from_secs(1)).expect("esc");
 
-    assert_eq!(e1, Event::Stroke(Stroke::Char('x')));
-    assert_eq!(e2, Event::Stroke(Stroke::Up));
-    assert_eq!(e3, Event::Paste("hello\nworld".to_string()));
-    assert_eq!(e4, Event::Stroke(Stroke::Decline));
+    assert_eq!(e1, TtyEvent::Key(KeyEvent::plain(KeyCode::Char('x'))));
+    assert_eq!(e2, TtyEvent::Key(KeyEvent::plain(KeyCode::Up)));
+    assert_eq!(e3, TtyEvent::FocusGained);
+    assert_eq!(
+        e4,
+        TtyEvent::Mouse(MouseEvent {
+            kind: MouseKind::Down,
+            button: Some(MouseButton::Left),
+            col: 9,
+            row: 3,
+            modifiers: KeyModifiers::NONE,
+        })
+    );
+    assert_eq!(e5, TtyEvent::FocusLost);
+    assert_eq!(e6, TtyEvent::Paste("hello\nworld".to_string()));
+    assert_eq!(e7, TtyEvent::Key(KeyEvent::plain(KeyCode::Esc)));
 
-    // Closing the write end delivers Event::Closed and terminates cleanly.
+    // Closing the write end delivers TtyEvent::Closed and terminates cleanly.
     drop(writer);
     let closed = rx.recv_timeout(Duration::from_secs(1)).expect("closed");
-    assert_eq!(closed, Event::Closed);
+    assert_eq!(closed, TtyEvent::Closed);
     reader.shutdown();
 }
 

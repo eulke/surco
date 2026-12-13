@@ -1,3 +1,0 @@
-  ␛[38;2;104;98;94mbranch      ␛[0m main
-  ␛[38;2;104;98;94mtarget      ␛[0m x86_64-unknown-linux-musl
-  ␛[38;2;104;98;94mcheck       ␛[0m ␛[1mcargo test --workspace␛[0m

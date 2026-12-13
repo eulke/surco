@@ -8,26 +8,21 @@ repository.workspace = true
 documentation = "https://docs.rs/surco-test"
 keywords.workspace = true
 categories.workspace = true
-description = "Cross-surface golden matrix, guards, and host drivers for Surco."
+description = "Cross-surface golden matrix, WCAG contrast guards, static-site verifier, and PTY driver for Surco."
 publish = false
 
 [lints]
 workspace = true
 
-[features]
-default = []
-browser = []
-
 [dependencies]
 surco-tokens.workspace = true
 surco-core.workspace = true
+surco-term.workspace = true
 surco-catalog.workspace = true
 surco-tty.workspace = true
 surco-cli.workspace = true
-surco-tui.workspace = true
 surco-markdown.workspace = true
-surco-web.workspace = true
-vt100.workspace = true
-
-[dev-dependencies]
+surco-html.workspace = true
+portable-pty.workspace = true
 tempfile.workspace = true
+vt100.workspace = true

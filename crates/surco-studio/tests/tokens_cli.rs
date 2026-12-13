@@ -4,7 +4,7 @@ use std::fs;
 use std::process::Command;
 
 use surco_studio::{DriftKind, TokenFormat, audit_themes, check_token_files};
-use surco_tokens::v2::Theme;
+use surco_tokens::Theme;
 
 fn surco_bin() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_surco"));

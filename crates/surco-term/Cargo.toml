@@ -8,7 +8,7 @@ repository.workspace = true
 documentation = "https://docs.rs/surco-term"
 keywords.workspace = true
 categories.workspace = true
-description = "Pure wasm32-clean terminal cell grid, 2-pass flex layout solver, and OKLCH-to-ANSI quantizer for Surco."
+description = "Pure wasm32-clean terminal document/graph renderer, UAX #29 cell grid, and OKLCH-to-ANSI quantizer for Surco."
 publish = false
 
 [lints]

@@ -8,7 +8,7 @@ repository.workspace = true
 documentation = "https://docs.rs/surco-cli"
 keywords.workspace = true
 categories.workspace = true
-description = "Terminal stream host, inline prompt holder, and live region for Surco."
+description = "Terminal stream renderer, clap styling, and live region host for Surco."
 publish = false
 
 [lints]
@@ -21,5 +21,6 @@ clap = ["dep:clap"]
 [dependencies]
 surco-tokens.workspace = true
 surco-core.workspace = true
+surco-term.workspace = true
 surco-tty.workspace = true
 clap = { workspace = true, optional = true }

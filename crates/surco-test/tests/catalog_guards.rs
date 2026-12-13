@@ -1,23 +1,22 @@
-//! Runs all eight Surco quality guards over every story in `surco-catalog`
-//! and verifies each guard catches its target violation.
+//! Runs all cross-surface Surco quality guards over every specimen in
+//! `surco-catalog` and verifies planted violations are caught cleanly.
+
+use std::path::PathBuf;
 
 use surco_catalog::catalog;
-use surco_core::boxes::{Element, PartId};
-use surco_core::components::overlay::{Overlay, OverlayKind};
-use surco_core::components::{Feed, FeedRow, Horizon, Prose, Region};
-use surco_core::{Doc, Line, Posture, Screen};
-use surco_test::{
-    check_boxes, check_contrast, check_region, check_screen_boxes, check_story_guards,
-};
+use surco_core::doc::{Block, Document};
+use surco_core::link::Link;
+use surco_core::text::{RichText, TextRun};
+use surco_test::{check_contrast, check_html_safety, check_specimen_guards};
 use surco_tokens::Theme;
 
 #[test]
-fn every_catalog_story_passes_all_applicable_guards() {
-    let stories = catalog();
-    assert!(!stories.is_empty());
+fn every_catalog_specimen_passes_all_guards() {
+    let specimens = catalog();
+    assert!(!specimens.is_empty());
     let mut failures = Vec::new();
-    for story in &stories {
-        if let Err(err) = check_story_guards(story) {
+    for specimen in &specimens {
+        if let Err(err) = check_specimen_guards(specimen) {
             failures.push(err);
         }
     }
@@ -29,45 +28,40 @@ fn every_catalog_story_passes_all_applicable_guards() {
 }
 
 #[test]
-fn builtin_themes_pass_contrast_guard() {
-    check_contrast(&Theme::dark()).expect("dark theme contrast");
-    check_contrast(&Theme::light()).expect("light theme contrast");
+fn builtin_themes_pass_all_nine_wcag_invariants() {
+    for (name, theme) in [
+        ("dark", Theme::dark()),
+        ("light", Theme::light()),
+        ("high-contrast-dark", Theme::high_contrast_dark()),
+        ("high-contrast-light", Theme::high_contrast_light()),
+    ] {
+        check_contrast(&theme).unwrap_or_else(|e| panic!("{name} contrast failed: {e}"));
+    }
+
+    let mut broken = Theme::dark();
+    broken.dataviz.series[0] = broken.surfaces.base;
+    assert!(
+        check_contrast(&broken).is_err(),
+        "contrast guard must reject low-contrast dataviz series"
+    );
 }
 
 #[test]
-fn boxes_and_region_guards_catch_planted_faults() {
-    // 1. Two LaysRegion pieces in one region document must fail Region guard.
-    let double_region = Doc::new()
-        .with(Feed::new().row(FeedRow::of(Line::new().plain("a"))))
-        .with(Horizon::faint());
-    let err = check_region(&double_region, &[6]).unwrap_err();
-    assert!(err.contains("LaysRegion"), "{err}");
-
-    // 2. List containing non-Pick child must fail Boxes guard.
-    let bad_list = Element::List {
-        part: PartId::new("list"),
-        label: "bad".into(),
-        sight: surco_core::boxes::BoxSight::Start,
-        items: vec![Element::Rule {
-            axis: surco_core::boxes::Axis::Horizontal,
-            label: None,
-        }],
-    };
-    let err = check_boxes(&bad_list).unwrap_err();
-    assert!(err.contains("Element::Pick"), "{err}");
-
-    // 3. Screen.chrome on Posture::Terminal must fail Boxes guard.
-    let bad_screen = Screen::new(Region::new(Doc::new().with(Prose::new("body"))))
-        .chrome(Doc::new().with(Prose::new("toolbar")));
-    let err = check_screen_boxes(&bad_screen, Posture::Terminal).unwrap_err();
-    assert!(err.contains("Screen.chrome"), "{err}");
-
-    // 4. Popover pointing to missing anchor must fail Boxes guard.
-    let bad_popover = Screen::new(Region::new(Doc::new().with(Prose::new("body")))).overlay(
-        Overlay::new("Menu", Doc::new().with(Prose::new("item"))).kind(OverlayKind::Popover {
-            anchor: PartId::new("missing"),
-        }),
+fn file_links_degrade_safely_in_html_and_markdown() {
+    let mut rt = RichText::new();
+    rt.runs.push(
+        TextRun::plain("local.rs")
+            .link(Link::file(PathBuf::from("/etc/hosts")))
+            .code(),
     );
-    let err = check_screen_boxes(&bad_popover, Posture::Web).unwrap_err();
-    assert!(err.contains("Popover anchor"), "{err}");
+    let doc = Document::new()
+        .title("File link test")
+        .with(Block::paragraph(rt));
+    check_html_safety(&doc, "File link test").expect("HTML degrades file links safely");
+
+    let md = surco_markdown::page(&doc);
+    assert!(
+        !md.contains("file://"),
+        "Markdown must never leak file:// URLs: {md}"
+    );
 }

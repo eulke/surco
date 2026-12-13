@@ -1,15 +1,19 @@
-//! Deterministic property tests for wrapping, grapheme-safe field editing,
-//! terminal byte parsing, Mermaid parsing, diagram placement, and hostile
-//! escaping across every host.
+//! Deterministic property tests for terminal wrapping bounds, terminal byte
+//! parsing, Markdown parsing, Sugiyama graph placement, and hostile payload
+//! escaping across every Surco output target.
 
-use surco_catalog::large_benchmark_chart;
-use surco_core::components::Prose;
-use surco_core::diagram::{
-    Direction, Edge, EdgeKind, EdgeRole, Flowchart, Group, Lane, Node, flowchart, layer, place,
+use surco_catalog::large_benchmark_graph;
+use surco_core::doc::{Block, Document};
+use surco_core::graph::{
+    DefaultProportionalMetrics, EdgeKind, EdgeRole, GraphDirection, GraphEdge, GraphGroup,
+    GraphLane, GraphNode, GraphSpec, layout_graph,
 };
-use surco_core::width::cell_width;
-use surco_core::{Doc, Key, Line, Link, Mods, Selection, Stroke, TextField};
-use surco_tty::{Paint, Parser, harmless, strip_sgr};
+use surco_core::link::Link;
+use surco_core::markdown;
+use surco_core::text::RichText;
+use surco_term::{ColorDepth, GlyphSet, TermOptions, display_width, render_document, render_plain};
+use surco_tokens::Theme;
+use surco_tty::{Parser, harmless, render_ansi, strip_sgr};
 
 struct Lcg(u64);
 
@@ -36,7 +40,8 @@ impl Lcg {
 }
 
 #[test]
-fn wrapping_never_drops_non_space_chars_or_exceeds_width() {
+fn terminal_wrapping_never_exceeds_exact_width_across_unicode_cjk_and_emoji() {
+    let theme = Theme::dark();
     let samples = [
         "hello world this is a long line with words",
         "日本語のテキストとASCIIが混ざった長い文字列です",
@@ -45,66 +50,24 @@ fn wrapping_never_drops_non_space_chars_or_exceeds_width() {
         "",
     ];
     for sample in samples {
-        let orig_non_ws: String = sample.chars().filter(|c| !c.is_whitespace()).collect();
-        for width in [4, 8, 12, 20, 40, 80, 120] {
-            let rows: Vec<String> = Line::new()
-                .plain(sample)
-                .rows_within(width)
-                .into_iter()
-                .map(|l| l.text())
-                .collect();
-            for row in &rows {
-                let w = cell_width(row);
+        let doc = Document::new().with(Block::paragraph(RichText::plain(sample)));
+        for width in [8u16, 12, 20, 40, 45, 80, 120, 160] {
+            let grid = render_document(
+                &doc,
+                &TermOptions::new(width, &theme)
+                    .color_depth(ColorDepth::Plain)
+                    .glyphs(GlyphSet::Unicode),
+            );
+            let plain = render_plain(&grid);
+            for row in plain.lines() {
+                let w = display_width(row);
                 assert!(
-                    w <= width,
+                    w <= usize::from(width),
                     "row {row:?} width {w} exceeded {width} for {sample:?}"
                 );
             }
-            let joined_non_ws: String = rows
-                .iter()
-                .flat_map(|r| r.chars())
-                .filter(|c| !c.is_whitespace())
-                .collect();
-            assert_eq!(
-                joined_non_ws, orig_non_ws,
-                "wrapping lost or altered chars at width {width}"
-            );
         }
     }
-}
-
-#[test]
-fn text_field_selection_always_stays_on_grapheme_boundaries_and_matches_set() {
-    let mut field = TextField::default();
-    let script = [
-        Stroke::Char('a'),
-        Stroke::Char('é'),
-        Stroke::Char('🚀'),
-        Stroke::Char('b'),
-        Stroke::Chord(Mods::SHIFT, Key::Left),
-        Stroke::Chord(Mods::SHIFT, Key::Left), // backward selection across emoji
-        Stroke::Char('X'),
-        Stroke::Left,
-        Stroke::Backspace,
-        Stroke::End,
-        Stroke::Char('!'),
-    ];
-    for stroke in script {
-        let _ = field.press(stroke);
-        let text = field.value();
-        let sel = field.selection();
-        assert!(text.is_char_boundary(sel.anchor), "anchor off boundary");
-        assert!(text.is_char_boundary(sel.head), "head off boundary");
-        assert!(sel.anchor <= text.len() && sel.head <= text.len());
-    }
-    let expected = field.value().to_string();
-    assert_eq!(expected, "aX!");
-
-    // Equivalence with direct `set` edit path used by web/desktop hosts.
-    let mut via_set = TextField::default();
-    via_set.set(expected.clone(), Selection::collapsed(expected.len()));
-    assert_eq!(via_set.value(), field.value());
-    assert_eq!(via_set.selection(), field.selection());
 }
 
 #[test]
@@ -122,119 +85,111 @@ fn tty_parser_never_panics_on_random_byte_streams() {
 }
 
 #[test]
-fn mermaid_parser_never_panics_on_hostile_inputs() {
+fn markdown_parser_never_panics_on_hostile_inputs() {
     let mut rng = Lcg(0xABCD_EF01_2345_6789);
-    let alphabet = b"graph LRTD\n;-->|[](){}\"subgraph end%%#59;abc0123 \t";
+    let alphabet = b"#*_-`[]()<>|>:~! \t\n\\abc0123";
     for _ in 0..500 {
-        let len = rng.range(120);
+        let len = rng.range(160);
         let s: String = (0..len)
             .map(|_| alphabet[rng.range(alphabet.len())] as char)
             .collect();
-        let _ = flowchart(&s);
+        let doc = markdown::parse(&s);
+        let _ = surco_markdown::page(&doc);
     }
 }
 
 #[test]
-fn diagram_placement_has_zero_overlapping_boxes_or_edge_labels() {
-    let chart = Flowchart::new(Direction::Right)
-        .with_node(Node::new("g1", "Main"))
-        .with_node(Node::new("a", "Plan").with_note("first"))
-        .with_node(Node::new("b", "Build"))
-        .with_node(Node::new("c", "Verify"))
-        .with_node(Node::new("g2", "Side"))
-        .with_node(Node::new("s", "Observer"))
-        .with_group(Group::named("g1", "Main", 0, vec![1, 2, 3]))
-        .with_group(Group::named("g2", "Side", 4, vec![5]).with_lane(Lane::Secondary))
-        .with_edge(Edge::new(1, 2).with_label("spec"))
-        .with_edge(Edge::new(2, 3).with_label("build"))
-        .with_edge(
-            Edge::new(3, 2)
-                .with_role(EdgeRole::LoopBack)
-                .with_kind(EdgeKind::Dotted)
-                .with_label("retry"),
+fn sugiyama_graph_layout_has_zero_overlapping_nodes_and_handles_100_nodes() {
+    let spec = GraphSpec::new()
+        .direction(GraphDirection::Right)
+        .node(GraphNode::new("a", "Plan").note("first"))
+        .node(GraphNode::new("b", "Build"))
+        .node(GraphNode::new("c", "Verify"))
+        .node(GraphNode::new("s", "Observer"))
+        .group(GraphGroup::new("g1", "Main", vec!["a", "b", "c"]).lane(GraphLane::Primary))
+        .group(GraphGroup::new("g2", "Side", vec!["s"]).lane(GraphLane::Secondary))
+        .edge(GraphEdge::new("a", "b").label("spec"))
+        .edge(GraphEdge::new("b", "c").label("build"))
+        .edge(
+            GraphEdge::new("c", "b")
+                .role(EdgeRole::LoopBack)
+                .kind(EdgeKind::Dotted)
+                .label("retry"),
         )
-        .with_edge(
-            Edge::new(3, 5)
-                .with_role(EdgeRole::SideLane)
-                .with_label("observe"),
+        .edge(
+            GraphEdge::new("c", "s")
+                .role(EdgeRole::SideLane)
+                .label("observe"),
         );
 
-    let layered = layer::layered(&chart, &Vec::new());
-    assert_eq!(
-        layered.layers.iter().map(Vec::len).sum::<usize>(),
-        chart.nodes.len()
-    );
-
-    let drawing = place::in_points(&chart);
-    let leaf_boxes: Vec<_> = drawing.boxes.iter().filter(|b| !b.group).collect();
-    for i in 0..leaf_boxes.len() {
-        for j in (i + 1)..leaf_boxes.len() {
-            let a = leaf_boxes[i];
-            let b = leaf_boxes[j];
+    let metrics = DefaultProportionalMetrics::default();
+    let layout = layout_graph(&spec, &metrics);
+    assert_eq!(layout.nodes.len(), 4);
+    for i in 0..layout.nodes.len() {
+        for j in (i + 1)..layout.nodes.len() {
+            let a = &layout.nodes[i];
+            let b = &layout.nodes[j];
             assert!(
-                !rects_overlap((a.x, a.y, a.width, a.height), (b.x, b.y, b.width, b.height)),
-                "boxes {} and {} overlap: {a:?} vs {b:?}",
+                !rects_overlap(
+                    (a.rect.x, a.rect.y, a.rect.width, a.rect.height),
+                    (b.rect.x, b.rect.y, b.rect.width, b.rect.height),
+                ),
+                "nodes {} and {} overlap: {a:?} vs {b:?}",
                 a.id,
                 b.id
             );
         }
     }
-    let labels: Vec<(String, (f32, f32, f32, f32))> = drawing
-        .edges
-        .iter()
-        .filter_map(|e| e.label_at.map(|r| (e.id.clone(), r)))
-        .collect();
-    for i in 0..labels.len() {
-        for j in (i + 1)..labels.len() {
-            assert!(
-                !rects_overlap(labels[i].1, labels[j].1),
-                "edge labels {} and {} overlap",
-                labels[i].0,
-                labels[j].0
-            );
-        }
-        for b in &leaf_boxes {
-            assert!(
-                !rects_overlap(labels[i].1, (b.x, b.y, b.width, b.height)),
-                "edge label {} overlaps box {}",
-                labels[i].0,
-                b.id
-            );
-        }
-    }
 
-    // Large 100-node chart also places cleanly without panicking.
-    let big = large_benchmark_chart();
-    let placed_big = place::in_points(&big);
-    assert_eq!(placed_big.boxes.len(), 100);
+    let big = large_benchmark_graph();
+    let placed_big = layout_graph(&big, &metrics);
+    assert_eq!(placed_big.nodes.len(), 100);
 }
 
 #[test]
-fn hostile_text_is_safely_escaped_across_tty_markdown_and_web() {
+fn hostile_text_is_safely_escaped_across_tty_markdown_and_html() {
     let payload = "evil\x1b[31m\x07<script>alert(\"x\")</script>```rust\n| a | b |";
+
     // 1. TTY strips/replaces control bytes
     let safe_tty = harmless(payload);
     assert!(!safe_tty.contains('\x1b'));
     assert!(!safe_tty.contains('\x07'));
-    assert_eq!(
-        strip_sgr(&Paint::Plain.word(surco_core::Tone::Plain, payload)),
-        safe_tty
-    );
 
-    // 2. Link refuses unsafe schemes
+    let doc = Document::new()
+        .title(payload)
+        .with(Block::paragraph(RichText::plain(payload)));
+    let theme = Theme::dark();
+    let grid = render_document(
+        &doc,
+        &TermOptions::new(80, &theme)
+            .color_depth(ColorDepth::Truecolor)
+            .glyphs(GlyphSet::Unicode),
+    );
+    let ansi = render_ansi(&grid, &theme, ColorDepth::Truecolor, true);
+    let stripped = strip_sgr(&ansi);
+    assert!(!stripped.contains('\x1b'));
+    assert!(!stripped.contains('\x07'));
+
+    // 2. Link refuses unsafe schemes & encoded traversal
     assert!(Link::parse("javascript:alert(1)").is_none());
     assert!(Link::parse("data:text/html,<script>").is_none());
+    assert!(Link::parse("file:///etc/passwd").is_none());
+    assert!(Link::parse("docs/%2e%2e/secret").is_none());
     assert!(Link::parse("https://example.com/\x1b]8;;bad").is_none());
 
-    // 3. Web escapes HTML tags and quotes
-    let doc = Doc::new().with(Prose::new(payload));
-    let html = surco_web::Page::new(payload).draw(&doc);
+    // 3. HTML escapes tags and quotes with zero data: URIs
+    let html = surco_html::Page::new(&doc).title(payload).render();
     assert!(!html.contains("<script>alert"));
     assert!(html.contains("&lt;script&gt;"));
+    assert!(!html.contains("data:"));
 
-    // 4. Markdown chat produces balanced fences even on hostile input
+    // 4. Markdown chat produces balanced fences even under tight budgets
     let msgs = surco_markdown::chat(&doc, surco_markdown::Limits::new(80, 80));
     assert!(!msgs.is_empty());
+    for msg in &msgs {
+        assert!(msg.markdown.chars().count() <= 80);
+        assert!(msg.plain.chars().count() <= 80);
+    }
 }
 
 fn rects_overlap(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {

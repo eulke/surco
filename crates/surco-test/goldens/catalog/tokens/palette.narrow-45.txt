@@ -1,0 +1,36 @@
+Perceptual OKLCH Tokens & WCAG Matrix
+─────────────────────────────────────────────
+Zero-dependency design tokens verified
+against nine automated WCAG invariants.
+
+Color Space  OKLCH -> sRGB
+Exporters    CSS Custom Properties, Tailwind
+             v4, W3C DTCG 2025.10, TypeScript
+
+[Accent] [Info] [Success] [Warning] [Danger]
+
+Contrast Verification Matrix
+Minimum measured WCAG 2.1 contrast ratios
+against surface.base.
+
+Built-in OKLCH Theme Presets
+Preset  Prima…    Body   Muted   Focus  Data…
+─────────────────────────────────────────────
+Dark    16.30…  12.79…  6.44:1  8.64:1  6.19…
+Light   18.10…  13.63…  6.11:1  4.61:1  4.76…
+High-…  20.03…  16.78…  10.32…  12.80…  9.16…
+High-…  20.77…  19.42…  10.71…  7.21:1  8.27…
+
+Theme Presets  4 built-in OKLCH themes
+WCAG Floor     AA / AAA enforced in CI
+
+───────────── Typography Roles ──────────────
+
+Title role — crisp structural hierarchy
+
+Body role — comfortable reading cadence
+across ANSI terminals, Markdown, and static
+HTML.
+
+Caption role — secondary metadata and
+timestamps.

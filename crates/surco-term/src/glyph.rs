@@ -2,8 +2,8 @@
 //! UAX #29 extended grapheme cluster measurement, sanitization, truncation,
 //! and word wrapping.
 
-use surco_core::v1::IconKind;
-use surco_core::v1::graph::{EdgeKind, GraphShape};
+use surco_core::IconKind;
+use surco_core::graph::{EdgeKind, GraphShape};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 

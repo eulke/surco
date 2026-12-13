@@ -97,17 +97,17 @@ jobs:
 
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
-          target: wasm32-unknown-unknown
           build-warnings: ""
           rustflags: ""
 
-      - name: Build Studio browser app and static catalog export
+      - name: Build static catalog export
         run: |
-          cargo xtask web --check
           cargo build --release --locked --bin surco
           ./target/release/surco export ./site
           test -f ./site/index.html
-          test -f ./site/app/index.html
+          test -f ./site/surco.css
+          test -f ./site/surco.tokens.json
+          test -f ./site/surco.ts
           tar -czf "/tmp/surco-studio-${{ needs.tag.outputs.tag }}.tar.gz" -C ./site .
 
       - name: Attach Studio export archive to GitHub Release

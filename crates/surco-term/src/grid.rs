@@ -1,10 +1,10 @@
 //! Bounded 2D terminal cell grid ([`CellGrid`]) with UAX #29 wide-grapheme
 //! orphan hygiene, corner-safe box drawing, overlay compositing, and live
-//! [`Node`] preview projection.
+//! [`Block`] preview projection.
 
-use surco_core::v1::doc::{Block, CodeLine as DocCodeLine};
-use surco_core::v1::{CodeLine, Link, Node, NodeId, RichText, TextFill, TextRun};
-use surco_tokens::v2::{Theme, Tone};
+use surco_core::doc::{Block, CodeLine};
+use surco_core::{Link, RichText, TextFill, TextRun};
+use surco_tokens::Tone;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::color::{CellBg, CellStyle};
@@ -544,34 +544,6 @@ impl CellGrid {
         lines.join("\n")
     }
 
-    /// Projects this styled [`CellGrid`] into a pure semantic [`Node`]
-    /// (`Node::CodeBlock` with coalesced semantic [`TextRun`] rows) so leaf Studio
-    /// binaries can display live styled terminal previews without round-tripping
-    /// raw escape codes or exposing `CellGrid` to `surco-catalog`.
-    ///
-    /// Semantic tones, syntax roles, and background fills are preserved directly
-    /// as pure tokens for the host's active `theme` to style.
-    #[must_use]
-    pub fn to_preview_node(&self, _theme: &Theme) -> Node {
-        let code_lines = (0..self.height)
-            .map(|y| {
-                CodeLine::new(RichText {
-                    runs: self.coalesce_row_runs(y),
-                })
-            })
-            .collect();
-
-        Node::CodeBlock {
-            id: NodeId::new("terminal-preview"),
-            title: None,
-            caption: None,
-            language: None,
-            copy_text: Some(self.to_plain_string()),
-            lines: code_lines,
-            virtual_window: None,
-        }
-    }
-
     /// Projects this styled [`CellGrid`] into a portable [`Block::CodeBlock`]
     /// with coalesced semantic [`TextRun`] rows so static HTML and Markdown
     /// showcases render live colored terminal previews without escape-sequence
@@ -580,7 +552,7 @@ impl CellGrid {
     pub fn to_preview_block(&self) -> Block {
         let lines = (0..self.height)
             .map(|y| {
-                DocCodeLine::new(RichText {
+                CodeLine::new(RichText {
                     runs: self.coalesce_row_runs(y),
                 })
             })

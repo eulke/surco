@@ -15,41 +15,19 @@ const PURE_CRATES: &[&str] = &[
     "surco-html",
     "surco-catalog",
 ];
-const HOST_CRATES: &[&str] = &[
-    "surco-cli",
-    "surco-tui",
-    "surco-html",
-    "surco-web",
-    "surco-desktop",
-];
-const MULTI_HOST_ALLOWED: &[&str] = &[
-    "surco-test",
-    "surco-studio",
-    "surco-studio-web",
-    "surco-desktop-studio",
-];
+const RENDERER_CRATES: &[&str] = &["surco-cli", "surco-markdown", "surco-html"];
+const MULTI_RENDERER_ALLOWED: &[&str] = &["surco-test", "surco-studio"];
 const PURE_ALLOWED_DEPS: &[&str] = &[
     "surco-tokens",
     "surco-core",
     "unicode-width",
     "unicode-segmentation",
-    "strsim",
 ];
 
 const SINGLE_OWNER_DEPS: &[(&str, &str)] = &[
     ("rustix", "surco-tty"),
     ("signal-hook", "surco-tty"),
     ("crossterm", "surco-tty"),
-    ("ratatui", "surco-tui"),
-    ("ratatui-core", "surco-tui"),
-    ("wasm-bindgen", "surco-web"),
-    ("wasm-bindgen-futures", "surco-web"),
-    ("wasm-bindgen-cli-support", "surco-web"),
-    ("web-sys", "surco-web"),
-    ("js-sys", "surco-web"),
-    ("gpui", "surco-desktop"),
-    ("gpui_platform", "surco-desktop"),
-    ("tray-icon", "surco-desktop"),
 ];
 
 const FORBIDDEN_PURE_IMPORTS: &[&str] = &[
@@ -62,7 +40,15 @@ const FORBIDDEN_PURE_IMPORTS: &[&str] = &[
     "std::time::Instant",
 ];
 
-const CONSUMER_WORDS: &[&str] = &["yunta", "kndo", "fragua"];
+const BANNED_WORDS: &[&str] = &[
+    "yunta",
+    "kndo",
+    "fragua",
+    "furrow",
+    "horizon",
+    "plow",
+    "needs you",
+];
 
 /// Parses direct `[dependencies]` and `[target.*.dependencies]` crate names from a `Cargo.toml`.
 pub fn parse_direct_deps(manifest: &str) -> BTreeSet<String> {
@@ -117,7 +103,7 @@ pub fn check_deps(root: &Path) -> Result<(), String> {
             ));
         }
 
-        // Rule 2 & 6: pure crates only depend on PURE_ALLOWED_DEPS (and never serde or clap).
+        // Rule 2: pure crates only depend on PURE_ALLOWED_DEPS (and never serde or clap).
         if PURE_CRATES.contains(&crate_name.as_str()) {
             for dep in deps {
                 if dep == "serde" || dep == "clap" {
@@ -132,18 +118,18 @@ pub fn check_deps(root: &Path) -> Result<(), String> {
             }
         }
 
-        // Rule 3: no host crate depends on another host crate.
-        if HOST_CRATES.contains(&crate_name.as_str()) {
+        // Rule 3: no renderer crate depends on another renderer crate.
+        if RENDERER_CRATES.contains(&crate_name.as_str()) {
             for dep in deps {
-                if HOST_CRATES.contains(&dep.as_str()) {
+                if RENDERER_CRATES.contains(&dep.as_str()) {
                     errors.push(format!(
-                        "host crate `{crate_name}` must not depend on sibling host `{dep}`"
+                        "renderer crate `{crate_name}` must not depend on sibling renderer `{dep}`"
                     ));
                 }
             }
         }
 
-        // Rule 4: single-owner platform/framework dependencies.
+        // Rule 4: single-owner platform dependencies.
         for &(dep_name, owner) in SINGLE_OWNER_DEPS {
             if deps.contains(dep_name) && crate_name != owner {
                 errors.push(format!(
@@ -152,18 +138,18 @@ pub fn check_deps(root: &Path) -> Result<(), String> {
             }
         }
 
-        // Rule 5: only leaf crates in MULTI_HOST_ALLOWED depend on more than one host,
+        // Rule 5: only leaf crates in MULTI_RENDERER_ALLOWED depend on more than one renderer,
         // and no crate depends on a leaf crate.
-        let host_count = deps
+        let renderer_count = deps
             .iter()
-            .filter(|d| HOST_CRATES.contains(&d.as_str()))
+            .filter(|d| RENDERER_CRATES.contains(&d.as_str()))
             .count();
-        if host_count > 1 && !MULTI_HOST_ALLOWED.contains(&crate_name.as_str()) {
+        if renderer_count > 1 && !MULTI_RENDERER_ALLOWED.contains(&crate_name.as_str()) {
             errors.push(format!(
-                "`{crate_name}` depends on {host_count} host crates; only leaf crates in MULTI_HOST_ALLOWED may"
+                "`{crate_name}` depends on {renderer_count} renderer crates; only leaf crates in MULTI_RENDERER_ALLOWED may"
             ));
         }
-        for &leaf in MULTI_HOST_ALLOWED {
+        for &leaf in MULTI_RENDERER_ALLOWED {
             if deps.contains(leaf) {
                 errors.push(format!(
                     "`{crate_name}` must not depend on leaf crate `{leaf}`"
@@ -236,8 +222,9 @@ pub fn check_pure_core(root: &Path) -> Result<(), String> {
     }
 }
 
-/// Checks that only `surco-tty` emits raw ANSI control sequences or enters raw mode,
-/// and only `surco-web`'s WASM entry module may allow `unsafe_code`.
+/// Checks that only `surco-tty` emits raw ANSI control sequences or enters raw
+/// mode, and zero `unsafe` blocks or `allow(unsafe_code)` overrides exist
+/// anywhere under `crates/`.
 pub fn check_one_device(root: &Path) -> Result<(), String> {
     let crates_dir = root.join("crates");
     let mut errors = Vec::new();
@@ -259,7 +246,6 @@ pub fn check_one_device(root: &Path) -> Result<(), String> {
                 .to_string_lossy()
                 .replace('\\', "/");
             let is_tty = crate_name == "surco-tty";
-            let is_web_entry = rel == "crates/surco-web/src/wasm_entry.rs";
 
             for (lineno, line) in prod.lines().enumerate() {
                 let code = line.split("//").next().unwrap_or("");
@@ -274,11 +260,9 @@ pub fn check_one_device(root: &Path) -> Result<(), String> {
                         lineno + 1
                     ));
                 }
-                if !is_web_entry
-                    && (code.contains("allow(unsafe_code)") || code.contains("unsafe {"))
-                {
+                if code.contains("allow(unsafe_code)") || code.contains("unsafe {") {
                     errors.push(format!(
-                        "{}:{}: `unsafe` is allowed only in `crates/surco-web/src/wasm_entry.rs`",
+                        "{}:{}: `unsafe` is forbidden across all workspace crates",
                         rel,
                         lineno + 1
                     ));
@@ -293,33 +277,80 @@ pub fn check_one_device(root: &Path) -> Result<(), String> {
     }
 }
 
-/// Checks that no consumer product name leaks into Surco source or docs.
+fn contains_banned_word(lower_text: &str, banned: &str) -> bool {
+    let bytes = lower_text.as_bytes();
+    let needle = banned.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = lower_text[start..].find(banned) {
+        let pos = start + rel;
+        let end = pos + needle.len();
+        let left_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric();
+        let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = pos + 1;
+    }
+    false
+}
+
+/// Checks that no consumer product names or retired domain jargon leak into
+/// `crates/*/src`, `docs/`, or `README.md`.
 pub fn check_words(root: &Path) -> Result<(), String> {
     let mut errors = Vec::new();
+    let mut targets: Vec<(String, PathBuf, bool)> = Vec::new();
+
     let crates_dir = root.join("crates");
-    let entries = fs::read_dir(&crates_dir).map_err(|e| e.to_string())?;
-    for entry in entries.flatten() {
-        let crate_name = entry.file_name().to_string_lossy().into_owned();
-        let src_dir = entry.path().join("src");
-        if !src_dir.is_dir() {
-            continue;
-        }
-        let mut files = Vec::new();
-        collect_rs_files(&src_dir, &mut files);
-        for file in files {
-            let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
-            let prod = non_test_prefix(&content);
-            let lower = prod.to_ascii_lowercase();
-            for &banned in CONSUMER_WORDS {
-                if lower.contains(banned) {
-                    errors.push(format!(
-                        "{}: crate `{crate_name}` mentions consumer word `{banned}`",
-                        file.display()
-                    ));
-                }
+    if crates_dir.is_dir() {
+        let entries = fs::read_dir(&crates_dir).map_err(|e| e.to_string())?;
+        for entry in entries.flatten() {
+            let crate_name = entry.file_name().to_string_lossy().into_owned();
+            let src_dir = entry.path().join("src");
+            if !src_dir.is_dir() {
+                continue;
+            }
+            let mut files = Vec::new();
+            collect_rs_files(&src_dir, &mut files);
+            for file in files {
+                targets.push((format!("crate `{crate_name}`"), file, true));
             }
         }
     }
+
+    let docs_dir = root.join("docs");
+    if docs_dir.is_dir() {
+        let mut doc_files = Vec::new();
+        collect_all_files(&docs_dir, &mut doc_files);
+        for file in doc_files {
+            if file.extension().is_some_and(|e| e == "md") {
+                targets.push(("docs".to_string(), file, false));
+            }
+        }
+    }
+
+    let readme = root.join("README.md");
+    if readme.is_file() {
+        targets.push(("README.md".to_string(), readme, false));
+    }
+
+    for (label, file, strip_tests) in targets {
+        let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
+        let text = if strip_tests {
+            non_test_prefix(&content)
+        } else {
+            content.as_str()
+        };
+        let lower = text.to_ascii_lowercase();
+        for &banned in BANNED_WORDS {
+            if contains_banned_word(&lower, banned) {
+                errors.push(format!(
+                    "{}: {label} mentions banned word `{banned}`",
+                    file.display()
+                ));
+            }
+        }
+    }
+
     if errors.is_empty() {
         Ok(())
     } else {
@@ -327,114 +358,137 @@ pub fn check_words(root: &Path) -> Result<(), String> {
     }
 }
 
-/// Checks catalog completeness: every stock `Piece` in `surco-core` is covered
-/// by at least one story in `surco-catalog`, every story owns goldens under
-/// `crates/surco-test/goldens/catalog/`, and no orphan catalog golden exists.
+/// Checks catalog completeness: every `Block` variant in `surco-core/src/doc.rs`
+/// is covered by at least one specimen in `surco-catalog`, every specimen owns
+/// goldens under `crates/surco-test/goldens/catalog/`, and no orphan catalog
+/// golden exists.
 pub fn check_catalog(root: &Path) -> Result<(), String> {
     let catalog_src = root.join("crates/surco-catalog/src");
     if !catalog_src.is_dir() {
         return Err("missing crates/surco-catalog/src".to_string());
     }
 
-    // 1. Collect every public `impl Piece for <Type>` in `surco-core/src/`.
-    let mut stock_pieces = BTreeSet::new();
-    let core_src = root.join("crates/surco-core/src");
-    if core_src.is_dir() {
-        let mut core_files = Vec::new();
-        collect_rs_files(&core_src, &mut core_files);
-        for file in core_files {
-            let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
-            let prod = non_test_prefix(&content);
-            for line in prod.lines() {
-                let trimmed = line.trim();
-                if let Some(rest) = trimmed.strip_prefix("impl Piece for ") {
-                    let name = rest
-                        .split(|c: char| !c.is_alphanumeric() && c != '_')
-                        .next()
-                        .unwrap_or("");
-                    if !name.is_empty() && name != "MemoPiece" && name != "NamedPiece" {
-                        stock_pieces.insert(name.to_string());
+    // 1. Collect every variant declared inside `pub enum Block { ... }` in `surco-core/src/doc.rs`.
+    let mut block_variants = BTreeSet::new();
+    let doc_rs = root.join("crates/surco-core/src/doc.rs");
+    if doc_rs.is_file() {
+        let content = fs::read_to_string(&doc_rs).map_err(|e| e.to_string())?;
+        let prod = non_test_prefix(&content);
+        let mut in_block_enum = false;
+        let mut brace_depth = 0usize;
+        for line in prod.lines() {
+            let trimmed = line.trim();
+            if !in_block_enum {
+                if trimmed.starts_with("pub enum Block") && trimmed.contains('{') {
+                    in_block_enum = true;
+                    brace_depth = 1;
+                }
+                continue;
+            }
+            if brace_depth == 1
+                && !trimmed.is_empty()
+                && !trimmed.starts_with("//")
+                && !trimmed.starts_with('#')
+                && !trimmed.starts_with('}')
+            {
+                let ident = trimmed
+                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .next()
+                    .unwrap_or("");
+                if !ident.is_empty() && ident.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                {
+                    block_variants.insert(ident.to_string());
+                }
+            }
+            for ch in trimmed.chars() {
+                match ch {
+                    '{' => brace_depth += 1,
+                    '}' => {
+                        brace_depth = brace_depth.saturating_sub(1);
+                        if brace_depth == 0 {
+                            in_block_enum = false;
+                        }
                     }
+                    _ => {}
                 }
             }
         }
     }
 
-    // 2. Collect every story `id` and `pieces` declared in `surco-catalog/src/`.
+    // 2. Collect every specimen `id` and `blocks` declared in `surco-catalog/src/`.
     let mut cat_files = Vec::new();
     collect_rs_files(&catalog_src, &mut cat_files);
-    let mut covered_pieces = BTreeSet::new();
-    let mut story_ids = BTreeSet::new();
+    let mut covered_blocks = BTreeSet::new();
+    let mut specimen_ids = BTreeSet::new();
     for file in cat_files {
         let content = fs::read_to_string(&file).map_err(|e| e.to_string())?;
         let prod = non_test_prefix(&content);
-        let mut in_pieces = false;
+        let mut in_blocks = false;
         for line in prod.lines() {
             let trimmed = line.trim();
             if let Some(pos) = trimmed.find("id:")
                 && let Some(id) = extract_first_quoted(&trimmed[pos + 3..])
                 && id.contains('/')
             {
-                story_ids.insert(id);
+                specimen_ids.insert(id);
             }
-            if let Some(pos) = trimmed.find("pieces:") {
-                in_pieces = true;
+            if let Some(pos) = trimmed.find("blocks:") {
+                in_blocks = true;
                 let rest = &trimmed[pos + 7..];
                 for quoted in extract_all_quoted(rest) {
-                    covered_pieces.insert(quoted);
+                    covered_blocks.insert(quoted);
                 }
                 if rest.contains(']') {
-                    in_pieces = false;
+                    in_blocks = false;
                 }
-            } else if in_pieces {
+            } else if in_blocks {
                 for quoted in extract_all_quoted(trimmed) {
-                    covered_pieces.insert(quoted);
+                    covered_blocks.insert(quoted);
                 }
                 if trimmed.contains(']') {
-                    in_pieces = false;
+                    in_blocks = false;
                 }
             }
         }
     }
 
     let mut errors = Vec::new();
-    for piece in &stock_pieces {
-        if !covered_pieces.contains(piece) {
+    for variant in &block_variants {
+        if !covered_blocks.contains(variant) {
             errors.push(format!(
-                "stock piece `{piece}` has no story in `surco-catalog`"
+                "Block variant `{variant}` has no covering specimen in `surco-catalog`"
             ));
         }
     }
 
-    // 3. Verify every story owns goldens and no orphan catalog golden exists.
+    // 3. Verify every specimen owns goldens and no orphan catalog golden exists.
     let goldens_dir = root.join("crates/surco-test/goldens/catalog");
-    if goldens_dir.is_dir() && !story_ids.is_empty() {
+    if goldens_dir.is_dir() && !specimen_ids.is_empty() {
         let mut golden_files = Vec::new();
         collect_all_files(&goldens_dir, &mut golden_files);
-        let mut seen_stories = BTreeSet::new();
+        let mut seen_specimens = BTreeSet::new();
         for gf in golden_files {
             let rel = gf
                 .strip_prefix(&goldens_dir)
                 .unwrap_or(&gf)
                 .to_string_lossy()
                 .replace('\\', "/");
-            // Strip suffix after the first `.` in the filename (e.g. `facts/headline.ascii-80.txt` -> `facts/headline`).
             let stem = match rel.find('.') {
                 Some(dot) => &rel[..dot],
                 None => rel.as_str(),
             };
-            if story_ids.contains(stem) {
-                seen_stories.insert(stem.to_string());
+            if specimen_ids.contains(stem) {
+                seen_specimens.insert(stem.to_string());
             } else {
                 errors.push(format!(
-                    "orphan catalog golden `{rel}` has no owning story `{stem}`"
+                    "orphan catalog golden `{rel}` has no owning specimen `{stem}`"
                 ));
             }
         }
-        for id in &story_ids {
-            if !seen_stories.contains(id) {
+        for id in &specimen_ids {
+            if !seen_specimens.contains(id) {
                 errors.push(format!(
-                    "catalog story `{id}` has no golden files under crates/surco-test/goldens/catalog/"
+                    "catalog specimen `{id}` has no golden files under crates/surco-test/goldens/catalog/"
                 ));
             }
         }
@@ -510,22 +564,22 @@ mod tests {
             "[package]\nname = \"surco-tokens\"\n",
         )
         .unwrap();
-        fs::create_dir_all(root.join("crates/surco-tui")).unwrap();
+        fs::create_dir_all(root.join("crates/surco-html")).unwrap();
         fs::write(
-            root.join("crates/surco-tui/Cargo.toml"),
-            "[package]\nname = \"surco-tui\"\n[dependencies]\nsurco-cli = \"0.1\"\ncrossterm = \"0.29\"\n",
+            root.join("crates/surco-html/Cargo.toml"),
+            "[package]\nname = \"surco-html\"\n[dependencies]\nsurco-markdown = \"0.1\"\ncrossterm = \"0.29\"\n",
         )
         .unwrap();
-        fs::create_dir_all(root.join("crates/surco-catalog")).unwrap();
+        fs::create_dir_all(root.join("crates/surco-core")).unwrap();
         fs::write(
-            root.join("crates/surco-catalog/Cargo.toml"),
-            "[package]\nname = \"surco-catalog\"\n[dependencies]\nsurco-term = \"0.1\"\n",
+            root.join("crates/surco-core/Cargo.toml"),
+            "[package]\nname = \"surco-core\"\n[dependencies]\nstrsim = \"0.11\"\n",
         )
         .unwrap();
         let err = check_deps(&root).unwrap_err();
-        assert!(err.contains("sibling host `surco-cli`"));
+        assert!(err.contains("sibling renderer `surco-markdown`"));
         assert!(err.contains("owned exclusively by `surco-tty`"));
-        assert!(err.contains("pure crate `surco-catalog` has disallowed dependency `surco-term`"));
+        assert!(err.contains("pure crate `surco-core` has disallowed dependency `strsim`"));
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -538,9 +592,9 @@ mod tests {
             "pub fn bad() { let _ = std::env::var(\"X\"); }\n",
         )
         .unwrap();
-        fs::create_dir_all(root.join("crates/surco-term/src")).unwrap();
+        fs::create_dir_all(root.join("crates/surco-html/src")).unwrap();
         fs::write(
-            root.join("crates/surco-term/src/lib.rs"),
+            root.join("crates/surco-html/src/lib.rs"),
             "pub fn bad_io() { let _ = std::io::stdout(); }\n",
         )
         .unwrap();
@@ -551,7 +605,7 @@ mod tests {
     }
 
     #[test]
-    fn one_device_rejects_planted_escape_and_unsafe() {
+    fn one_device_rejects_planted_escape_and_unsafe_without_exceptions() {
         let root = temp_workspace("device");
         fs::create_dir_all(root.join("crates/surco-cli/src")).unwrap();
         fs::write(
@@ -561,49 +615,64 @@ mod tests {
         .unwrap();
         let err = check_one_device(&root).unwrap_err();
         assert!(err.contains("surco-tty"));
-        assert!(err.contains("wasm_entry.rs"));
+        assert!(err.contains("forbidden across all workspace crates"));
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn words_rejects_planted_consumer_name() {
+    fn words_rejects_planted_jargon_in_crates_and_docs_while_allowing_horizontal() {
         let root = temp_workspace("words");
         fs::create_dir_all(root.join("crates/surco-core/src")).unwrap();
         fs::write(
             root.join("crates/surco-core/src/lib.rs"),
-            "pub const BAD: &str = \"yunta\";\n",
+            "pub const OK: &str = \"Horizontal\";\npub const BAD: &str = \"yunta\";\n",
         )
         .unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/guide.md"), "Do not use Horizon here.\n").unwrap();
         let err = check_words(&root).unwrap_err();
-        assert!(err.contains("yunta"));
+        assert!(err.contains("yunta"), "{err}");
+        assert!(err.contains("horizon"), "{err}");
+
+        fs::write(
+            root.join("crates/surco-core/src/lib.rs"),
+            "pub const OK: &str = \"Horizontal\";\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("docs/guide.md"),
+            "Horizontal bars render cleanly.\n",
+        )
+        .unwrap();
+        assert_eq!(check_words(&root), Ok(()));
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn catalog_rejects_uncovered_piece_and_orphan_golden() {
+    fn catalog_rejects_uncovered_block_variant_and_orphan_golden() {
         let root = temp_workspace("catalog");
         fs::create_dir_all(root.join("crates/surco-core/src")).unwrap();
         fs::write(
-            root.join("crates/surco-core/src/lib.rs"),
-            "impl Piece for MissingPiece {}\n",
+            root.join("crates/surco-core/src/doc.rs"),
+            "pub enum Block {\n    Empty,\n    MissingVariant,\n}\n",
         )
         .unwrap();
         fs::create_dir_all(root.join("crates/surco-catalog/src")).unwrap();
         fs::write(
             root.join("crates/surco-catalog/src/lib.rs"),
-            "Story { id: \"facts/one\", pieces: &[\"Other\"] }\n",
+            "Specimen { id: \"documents/one\", blocks: &[\"Empty\"] }\n",
         )
         .unwrap();
-        fs::create_dir_all(root.join("crates/surco-test/goldens/catalog/facts")).unwrap();
+        fs::create_dir_all(root.join("crates/surco-test/goldens/catalog/documents")).unwrap();
         fs::write(
-            root.join("crates/surco-test/goldens/catalog/facts/orphan.md"),
+            root.join("crates/surco-test/goldens/catalog/documents/orphan.md"),
             "orphan",
         )
         .unwrap();
         let err = check_catalog(&root).unwrap_err();
-        assert!(err.contains("MissingPiece"), "{err}");
+        assert!(err.contains("MissingVariant"), "{err}");
         assert!(err.contains("orphan"), "{err}");
-        assert!(err.contains("facts/one"), "{err}");
+        assert!(err.contains("documents/one"), "{err}");
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -6,7 +6,7 @@
 
 use std::sync::LazyLock;
 
-use surco_tokens::v2::{Oklch, Rgb, Rgba, Syntax, Theme, Tone};
+use surco_tokens::{Oklch, Rgb, Rgba, Syntax, Theme, Tone};
 
 /// Terminal color capability level (replaces legacy `surco_tokens::Layer`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -407,7 +407,7 @@ pub fn quantize(rgb: Rgb, depth: ColorDepth) -> TermColor {
     }
 }
 
-/// Quantized terminal surface palette mapped from [`surco_tokens::v2::SurfacePalette`].
+/// Quantized terminal surface palette mapped from [`surco_tokens::SurfacePalette`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermSurfacePalette {
     pub canvas: TermColor,
@@ -417,7 +417,7 @@ pub struct TermSurfacePalette {
     pub overlay: TermColor,
 }
 
-/// Quantized terminal ink palette mapped from [`surco_tokens::v2::InkPalette`].
+/// Quantized terminal ink palette mapped from [`surco_tokens::InkPalette`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermInkPalette {
     pub primary: TermColor,
@@ -427,7 +427,7 @@ pub struct TermInkPalette {
     pub inverse: TermColor,
 }
 
-/// Quantized terminal border palette mapped from [`surco_tokens::v2::BorderPalette`].
+/// Quantized terminal border palette mapped from [`surco_tokens::BorderPalette`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermBorderPalette {
     pub subtle: TermColor,
@@ -436,7 +436,7 @@ pub struct TermBorderPalette {
     pub focus: TermColor,
 }
 
-/// Quantized terminal interactive control palette mapped from [`surco_tokens::v2::ControlPalette`].
+/// Quantized terminal interactive control palette mapped from [`surco_tokens::ControlPalette`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermControlPalette {
     pub highlight: TermColor,
@@ -456,7 +456,7 @@ pub struct TermToneTriplet {
     pub border: TermColor,
 }
 
-/// Quantized chromatic tone triplets mapped from [`surco_tokens::v2::SemanticTones`].
+/// Quantized chromatic tone triplets mapped from [`surco_tokens::SemanticTones`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermSemanticTones {
     pub accent: TermToneTriplet,
@@ -466,7 +466,7 @@ pub struct TermSemanticTones {
     pub danger: TermToneTriplet,
 }
 
-/// Quantized code diff palette mapped from [`surco_tokens::v2::DiffPalette`].
+/// Quantized code diff palette mapped from [`surco_tokens::DiffPalette`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermDiffPalette {
     pub added_fg: TermColor,
@@ -477,7 +477,7 @@ pub struct TermDiffPalette {
     pub removed_emphasis: TermColor,
 }
 
-/// Quantized syntax highlighting palette mapped from [`surco_tokens::v2::SyntaxPalette`].
+/// Quantized syntax highlighting palette mapped from [`surco_tokens::SyntaxPalette`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TermSyntaxPalette {
     pub keyword: TermColor,
@@ -512,7 +512,7 @@ impl TermPalette {
     #[must_use]
     pub fn from_theme(theme: &Theme, depth: ColorDepth) -> Self {
         let q = |rgb: Rgb| quantize(rgb, depth);
-        let qt = |t: surco_tokens::v2::ToneTriplet| TermToneTriplet {
+        let qt = |t: surco_tokens::ToneTriplet| TermToneTriplet {
             solid: q(t.solid),
             fg: q(t.fg),
             bg: q(t.bg),

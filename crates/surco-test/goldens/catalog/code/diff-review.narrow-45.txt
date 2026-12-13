@@ -1,0 +1,20 @@
+Dual-Gutter Diff & Syntax Highlighting
+─────────────────────────────────────────────
+
+[+1] [-1] [Rust]
+
+Unclamped Terminal Width Patch
+
+crates/surco-term/src/render.rs (rust)
+38 38   // Render portable document at exact…
+39    - pub fn render_clamped(doc: &Document…
+   39 + pub fn render_document(doc: &Documen…
+        Exact u16 width preserves narrow 45-…
+40 40       render_blocks(&doc.blocks, width)
+41 41   }
+Respect exact caller terminal width without …
+
+┃ ▲ Escaping guarantee
+┃ Code lines remain pure semantic text in
+┃ CellGrid; ANSI SGR codes are emitted
+┃ exclusively by surco-tty.

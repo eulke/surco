@@ -1,5 +1,5 @@
 //! Pure, zero-WASM, `wasm32`-clean static HTML5 + scoped inline SVG renderer
-//! for portable [`surco_core::v1::doc::Document`]s.
+//! for portable [`surco_core::doc::Document`]s.
 //!
 //! Emits semantic HTML5 markup, per-SVG scoped `<defs>` vector charts and
 //! Sugiyama DAGs (zero `data:` URIs), token-driven CSS custom properties, and
@@ -21,6 +21,7 @@ pub mod page;
 pub mod svg;
 
 pub use csp::{script_hash, static_page_csp_meta};
+pub use escape::escape_html;
 pub use page::{Page, document_css, render_document_fragment};
 pub use svg::{render_chart_svg, render_graph_svg};
 

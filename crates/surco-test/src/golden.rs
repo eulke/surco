@@ -1,132 +1,83 @@
-//! Golden snapshot assertions across Surco's 5 terminal environments,
-//! Markdown (forge and chat), boxes outline, static HTML, regions, prompts, and
-//! full-screen application frames.
+//! Golden snapshot assertions across Surco's terminal environments (at exact
+//! unclamped `u16` widths), GitHub-Flavored Markdown, chat splits, and static
+//! HTML5 + inline SVG.
 
 use std::path::{Path, PathBuf};
 
-use surco_catalog::{RunningStoryApp, RunningStoryPerformer, Story, StoryKind};
+use surco_catalog::Specimen;
 use surco_cli::Terminal;
-use surco_core::components::screen::BESIDE_FROM;
-use surco_core::glyphs::ESCAPE;
-use surco_core::{
-    Boxes, Cells, Doc, Glyphs, Letters, Mailbox, Motion, Posture, Press, Sight, Tick, Timestamp,
-    Turns, View, Width, Within,
-};
-use surco_tokens::{Ground, Layer, Theme};
-use surco_tty::{Paint, strip_sgr};
+use surco_core::Document;
+use surco_term::{ColorDepth, GlyphSet};
+use surco_tokens::{Ground, Theme};
 
 /// Default environment variable enabling golden blessing when set to `"1"`.
 pub const DEFAULT_BLESS_ENV: &str = "SURCO_BLESS";
 
-/// Terminal profile for rendering a golden snapshot.
+const VISIBLE_ESCAPE: char = '\u{241B}';
+
+/// Terminal profile for rendering a golden snapshot at an exact unclamped width.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Environment {
     pub name: &'static str,
-    pub unicode: bool,
-    pub paint: Paint,
-    pub width: usize,
+    pub width: u16,
+    pub ground: Ground,
+    pub color_depth: ColorDepth,
+    pub glyphs: GlyphSet,
+    pub hyperlinks: bool,
 }
 
-/// Core 3-environment terminal matrix.
-pub const ENVIRONMENTS: [Environment; 3] = [
+/// Canonical unclamped terminal environments rendered for every catalog specimen.
+pub const ALL_ENVIRONMENTS: [Environment; 3] = [
     Environment {
-        name: "unicode-color-100",
-        unicode: true,
-        paint: Paint::Color {
-            layer: Layer::Ansi16,
-            links: false,
-        },
+        name: "ansi-100",
         width: 100,
+        ground: Ground::Dark,
+        color_depth: ColorDepth::Truecolor,
+        glyphs: GlyphSet::Unicode,
+        hyperlinks: true,
     },
     Environment {
         name: "ascii-80",
-        unicode: false,
-        paint: Paint::Plain,
         width: 80,
+        ground: Ground::Dark,
+        color_depth: ColorDepth::Plain,
+        glyphs: GlyphSet::Ascii,
+        hyperlinks: false,
     },
     Environment {
-        name: "unicode-60",
-        unicode: true,
-        paint: Paint::Plain,
-        width: 60,
+        name: "narrow-45",
+        width: 45,
+        ground: Ground::Dark,
+        color_depth: ColorDepth::Plain,
+        glyphs: GlyphSet::Unicode,
+        hyperlinks: false,
     },
 ];
-
-/// 24-bit truecolor terminal environments on dark and light grounds.
-pub const RICH: [Environment; 2] = [
-    Environment {
-        name: "truecolor-dark-100",
-        unicode: true,
-        paint: Paint::Color {
-            layer: Layer::Truecolor(Ground::Dark),
-            links: false,
-        },
-        width: 100,
-    },
-    Environment {
-        name: "truecolor-light-100",
-        unicode: true,
-        paint: Paint::Color {
-            layer: Layer::Truecolor(Ground::Light),
-            links: false,
-        },
-        width: 100,
-    },
-];
-
-/// Full 5-environment terminal matrix.
-pub const ALL_ENVIRONMENTS: [Environment; 5] = [
-    ENVIRONMENTS[0],
-    ENVIRONMENTS[1],
-    ENVIRONMENTS[2],
-    RICH[0],
-    RICH[1],
-];
-
-impl Environment {
-    #[must_use]
-    pub const fn glyphs(&self) -> Glyphs {
-        if self.unicode {
-            Glyphs::Unicode
-        } else {
-            Glyphs::Ascii
-        }
-    }
-
-    #[must_use]
-    pub fn cells(&self) -> Cells {
-        Cells {
-            glyphs: self.glyphs(),
-            width: Width::of(Some(self.width), None),
-            motion: Motion::Still,
-            letters: if self.unicode {
-                Letters::AsWritten
-            } else {
-                Letters::Ascii
-            },
-        }
-    }
-}
 
 /// Renders `doc` in `env` with every ASCII ESC byte converted to `␛` so ANSI
-/// color sequences read cleanly in git diffs.
+/// color and OSC 8 sequences read cleanly in git diffs.
 #[must_use]
-pub fn render_cells_env(doc: &Doc, env: Environment) -> String {
-    let term = Terminal::new(env.cells(), env.paint);
+pub fn render_terminal_env(doc: &Document, env: Environment) -> String {
+    render_terminal_env_with_theme(doc, env, Theme::for_ground(env.ground))
+}
+
+/// Renders `doc` in `env` using an explicit `theme`.
+#[must_use]
+pub fn render_terminal_env_with_theme(doc: &Document, env: Environment, theme: Theme) -> String {
+    let term = Terminal::new(
+        env.width,
+        theme,
+        env.color_depth,
+        env.glyphs,
+        env.hyperlinks,
+    );
     escape_visible(&term.draw(doc))
 }
 
-/// Renders `doc` in `env` using a custom `theme`.
-#[must_use]
-pub fn render_cells_env_with_theme(doc: &Doc, env: Environment, theme: Theme) -> String {
-    let term = Terminal::new(env.cells(), env.paint).with_theme(theme);
-    escape_visible(&term.draw(doc))
-}
-
-/// Converts raw ASCII ESC bytes (`\x1b`) to visible `␛` markers.
+/// Converts raw ASCII ESC bytes (`0x1B`) to visible `␛` markers.
 #[must_use]
 pub fn escape_visible(raw: &str) -> String {
-    raw.replace('\x1b', &ESCAPE.to_string())
+    raw.replace(char::from(0x1b), &VISIBLE_ESCAPE.to_string())
 }
 
 /// Configured golden directory + bless environment variable (consumers bind
@@ -166,136 +117,38 @@ impl GoldenSuite {
         assert_golden_with_env(&self.root.join(rel_path), actual, &self.bless_env)
     }
 
-    /// Verifies every golden output for a single [`Story`].
-    pub fn check_story(&self, story: &Story) -> Result<Vec<PathBuf>, String> {
+    /// Verifies every cross-surface golden output for a single [`Specimen`].
+    pub fn check_specimen(&self, specimen: &Specimen) -> Result<Vec<PathBuf>, String> {
         let mut written = Vec::new();
-        let base = story.id;
-        match story.kind {
-            StoryKind::Document(build) => {
-                let doc = build();
-                for env in ALL_ENVIRONMENTS {
-                    let rel = PathBuf::from(format!("{base}.{}.txt", env.name));
-                    let actual = render_cells_env(&doc, env);
-                    self.assert(&rel, &actual)?;
-                    written.push(rel);
-                }
-                let md_rel = PathBuf::from(format!("{base}.md"));
-                self.assert(&md_rel, &surco_markdown::page(&doc))?;
-                written.push(md_rel);
+        let base = specimen.id;
+        let doc = (specimen.build)();
 
-                let chat_rel = PathBuf::from(format!("{base}.chat.md"));
-                let chat_msgs = surco_markdown::chat(&doc, surco_markdown::Limits::SLACK);
-                let chat_text = chat_msgs
-                    .iter()
-                    .map(|m| m.markdown.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n---\n\n");
-                self.assert(&chat_rel, &chat_text)?;
-                written.push(chat_rel);
-
-                let boxes_rel = PathBuf::from(format!("{base}.boxes.txt"));
-                let outline = doc.boxes(&Boxes::default()).outline();
-                self.assert(&boxes_rel, &outline)?;
-                written.push(boxes_rel);
-
-                let html_rel = PathBuf::from(format!("{base}.html"));
-                let html = surco_web::Page::new(story.title).draw(&doc);
-                self.assert(&html_rel, &html)?;
-                written.push(html_rel);
-            }
-            StoryKind::Region { build, heights } => {
-                let doc = build();
-                let to = Cells::unicode(80);
-                for &h in heights {
-                    let rel = PathBuf::from(format!("{base}.h{h}.txt"));
-                    let actual = if let Some((idx, layer)) = doc.region_layer() {
-                        let (above, under) = doc.split_around(idx);
-                        let within = Within {
-                            above: &above,
-                            under: &under,
-                            shorter: &[],
-                            rows: h,
-                            sight: Sight::FollowingPointer,
-                            close: false,
-                        };
-                        let paned = layer.lay(&to, &within);
-                        paned
-                            .lines
-                            .iter()
-                            .map(|l| l.text())
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    } else {
-                        doc.cells(&to)
-                            .into_iter()
-                            .take(h)
-                            .map(|l| l.text())
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    };
-                    self.assert(&rel, &actual)?;
-                    written.push(rel);
-                }
-            }
-            StoryKind::Prompt { build, script } => {
-                let mut prompt = build();
-                let mut answer = None;
-                for input in script() {
-                    if let Press::Answer(ans) = prompt.take(input) {
-                        answer = Some(ans);
-                        break;
-                    }
-                }
-                let final_doc = prompt.doc();
-                for env in ALL_ENVIRONMENTS {
-                    let rel = PathBuf::from(format!("{base}.{}.txt", env.name));
-                    let mut rendered = render_cells_env(&final_doc, env);
-                    if let Some(ans) = &answer {
-                        rendered.push_str(&format!("--- answer: {ans}\n"));
-                    }
-                    self.assert(&rel, &rendered)?;
-                    written.push(rel);
-                }
-            }
-            StoryKind::Application { build, script } => {
-                for &(cols, rows) in &[(100usize, 30usize), (60usize, 20usize)] {
-                    let (app, performer) = build();
-                    let mut turns = Turns::new(
-                        RunningStoryApp(app),
-                        RunningStoryPerformer(performer),
-                        Mailbox::default(),
-                    );
-                    let _ = turns.start(
-                        Posture::Terminal,
-                        Tick {
-                            elapsed: std::time::Duration::ZERO,
-                            now: Timestamp::from_millis(0),
-                        },
-                    );
-                    for input in script() {
-                        let _ = turns.turn(input);
-                        let _ = turns.drain_news();
-                    }
-                    let view = View {
-                        glyphs: Glyphs::Unicode,
-                        motion: Motion::Still,
-                        posture: Posture::Terminal,
-                        beside: cols >= BESIDE_FROM,
-                    };
-                    let screen = turns.view(&view);
-                    let sc = screen.cells(&Cells::unicode(cols), rows);
-                    let frame = sc
-                        .lines
-                        .iter()
-                        .map(|l| strip_sgr(&l.text()))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    let rel = PathBuf::from(format!("{base}.{cols}x{rows}.txt"));
-                    self.assert(&rel, &frame)?;
-                    written.push(rel);
-                }
-            }
+        for env in ALL_ENVIRONMENTS {
+            let rel = PathBuf::from(format!("{base}.{}.txt", env.name));
+            let actual = render_terminal_env(&doc, env);
+            self.assert(&rel, &actual)?;
+            written.push(rel);
         }
+
+        let md_rel = PathBuf::from(format!("{base}.md"));
+        self.assert(&md_rel, &surco_markdown::page(&doc))?;
+        written.push(md_rel);
+
+        let chat_rel = PathBuf::from(format!("{base}.chat.md"));
+        let chat_msgs = surco_markdown::chat(&doc, surco_markdown::Limits::SLACK);
+        let chat_text = chat_msgs
+            .iter()
+            .map(|m| m.markdown.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n---\n\n");
+        self.assert(&chat_rel, &chat_text)?;
+        written.push(chat_rel);
+
+        let html_rel = PathBuf::from(format!("{base}.html"));
+        let html = surco_html::Page::new(&doc).title(specimen.title).render();
+        self.assert(&html_rel, &html)?;
+        written.push(html_rel);
+
         Ok(written)
     }
 }

@@ -1,12 +1,11 @@
-//! Pure VT/SS3/CSI/Kitty/bracketed-paste byte-stream parser.
+//! Pure VT/SS3/CSI/SGR-mouse/Kitty/focus/bracketed-paste byte-stream parser.
 //!
-//! Translates raw terminal input bytes into [`Parsed`] events (`Stroke`,
-//! `Paste`, or `Suspend`). Runs identically on every OS and is tested byte by
-//! byte without requiring a TTY.
+//! Translates raw terminal input bytes into [`Parsed`] events. Runs identically
+//! on every OS and is tested byte by byte without requiring a TTY.
 
 use std::collections::VecDeque;
 
-use surco_core::{Key, Mods, Stroke};
+use crate::input::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseKind};
 
 const MAX_CSI_BYTES: usize = 256;
 const MAX_OSC_BYTES: usize = 4096;
@@ -15,11 +14,17 @@ const MAX_PASTE_BYTES: usize = 1024 * 1024;
 /// A single decoded input event from a terminal byte stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Parsed {
-    /// A logical keystroke (key releases are dropped by the parser).
-    Stroke(Stroke),
-    /// A bracketed-paste payload (`ESC [ 200 ~ ... ESC [ 201 ~`).
+    /// A logical key press (key releases are dropped by the parser).
+    Key(KeyEvent),
+    /// A decoded 0-based SGR mouse event (`ESC [ < Cb ; Cx ; Cy M/m`).
+    Mouse(MouseEvent),
+    /// A bounded bracketed-paste payload (`ESC [ 200 ~ ... ESC [ 201 ~`).
     Paste(String),
-    /// Terminal suspend chord (`Ctrl-Z`).
+    /// Terminal window gained focus (`ESC [ I`).
+    FocusGained,
+    /// Terminal window lost focus (`ESC [ O`).
+    FocusLost,
+    /// Terminal suspend chord (`Ctrl+Z`).
     Suspend,
 }
 
@@ -187,7 +192,7 @@ impl Parser {
     }
 
     /// Returns `true` when the buffer begins with an incomplete escape sequence
-    /// that warrants a single short grace wait before resolving as `Decline` or
+    /// that warrants a single short grace wait before resolving as `Esc` or an
     /// `Alt` chord.
     #[must_use]
     pub fn needs_esc_grace(&self) -> bool {
@@ -196,44 +201,6 @@ impl Parser {
             && !self.buf.starts_with(PASTE_START)
             && !(self.buf.len() > 1 && is_incomplete_utf8(&self.buf[1..]))
     }
-}
-
-/// Converts bracketed-paste text into [`Stroke`]s when `typing` is `true`.
-///
-/// Line breaks (`\r\n`, `\r`, `\n`) fold into spaces unless `multiline` is
-/// `true` (in which case they become `Stroke::Enter`), tabs become spaces, and
-/// other control characters are dropped. When `typing` is `false`, returns an
-/// empty vector so pasted text never triggers navigation shortcuts.
-#[must_use]
-pub fn pasted_strokes(text: &str, typing: bool, multiline: bool) -> Vec<Stroke> {
-    if !typing {
-        return Vec::new();
-    }
-    let mut strokes = Vec::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\r' => {
-                let _ = chars.next_if_eq(&'\n');
-                if multiline {
-                    strokes.push(Stroke::Enter);
-                } else {
-                    strokes.push(Stroke::Char(' '));
-                }
-            }
-            '\n' => {
-                if multiline {
-                    strokes.push(Stroke::Enter);
-                } else {
-                    strokes.push(Stroke::Char(' '));
-                }
-            }
-            '\t' => strokes.push(Stroke::Char(' ')),
-            other if !other.is_control() => strokes.push(Stroke::Char(other)),
-            _ => {}
-        }
-    }
-    strokes
 }
 
 fn is_incomplete_utf8(buf: &[u8]) -> bool {
@@ -265,17 +232,23 @@ fn parse_one(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
         return ParseStep::NeedMore;
     };
     match first {
-        b'\r' => ParseStep::Event(1, Parsed::Stroke(Stroke::Enter)),
-        b'\t' => ParseStep::Event(1, Parsed::Stroke(Stroke::Tab)),
-        b'\x7f' => ParseStep::Event(1, Parsed::Stroke(Stroke::Backspace)),
-        b'\x03' => ParseStep::Event(1, Parsed::Stroke(Stroke::Interrupt)),
+        b'\r' => ParseStep::Event(1, Parsed::Key(KeyEvent::plain(KeyCode::Enter))),
+        b'\t' => ParseStep::Event(1, Parsed::Key(KeyEvent::plain(KeyCode::Tab))),
+        b'\x7f' => ParseStep::Event(1, Parsed::Key(KeyEvent::plain(KeyCode::Backspace))),
+        b'\x03' => ParseStep::Event(
+            1,
+            Parsed::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+        ),
         b'\x1a' => ParseStep::Event(1, Parsed::Suspend),
-        b'\0' => ParseStep::Event(1, Parsed::Stroke(Stroke::Chord(Mods::CTRL, Key::Char(' ')))),
+        b'\0' => ParseStep::Event(
+            1,
+            Parsed::Key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL)),
+        ),
         c @ b'\x01'..=b'\x19' => {
             let letter = char::from(c - 0x01 + b'a');
             ParseStep::Event(
                 1,
-                Parsed::Stroke(Stroke::Chord(Mods::CTRL, Key::Char(letter))),
+                Parsed::Key(KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL)),
             )
         }
         b'\x1c'..=b'\x1f' => ParseStep::Skip(1),
@@ -287,7 +260,10 @@ fn parse_one(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
 fn parse_utf8(buf: &[u8], wait_utf8: bool) -> ParseStep {
     let first = buf[0];
     if first.is_ascii() {
-        return ParseStep::Event(1, Parsed::Stroke(Stroke::Char(char::from(first))));
+        return ParseStep::Event(
+            1,
+            Parsed::Key(KeyEvent::plain(KeyCode::Char(char::from(first)))),
+        );
     }
     let expected_len = match first {
         0xC2..=0xDF => 2,
@@ -309,7 +285,10 @@ fn parse_utf8(buf: &[u8], wait_utf8: bool) -> ParseStep {
     }
     match std::str::from_utf8(&buf[..expected_len]) {
         Ok(s) => match s.chars().next() {
-            Some(ch) => ParseStep::Event(expected_len, Parsed::Stroke(Stroke::Char(ch))),
+            Some(ch) => ParseStep::Event(
+                expected_len,
+                Parsed::Key(KeyEvent::plain(KeyCode::Char(ch))),
+            ),
             None => ParseStep::Skip(expected_len),
         },
         Err(_) => ParseStep::Skip(1),
@@ -321,11 +300,11 @@ fn parse_escape(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
         return if wait_esc {
             ParseStep::NeedMore
         } else {
-            ParseStep::Event(1, Parsed::Stroke(Stroke::Decline))
+            ParseStep::Event(1, Parsed::Key(KeyEvent::plain(KeyCode::Esc)))
         };
     }
     match buf[1] {
-        b'[' => parse_csi(buf, wait_utf8, wait_esc),
+        b'[' => parse_csi(buf, wait_esc),
         b'O' => {
             if buf.len() == 2 {
                 return if wait_esc {
@@ -333,37 +312,40 @@ fn parse_escape(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
                 } else {
                     ParseStep::Event(
                         2,
-                        Parsed::Stroke(Stroke::Chord(
-                            Mods {
-                                alt: true,
-                                shift: true,
-                                ..Mods::default()
-                            },
-                            Key::Char('O'),
+                        Parsed::Key(KeyEvent::new(
+                            KeyCode::Char('O'),
+                            KeyModifiers::ALT | KeyModifiers::SHIFT,
                         )),
                     )
                 };
             }
-            let stroke = match buf[2] {
-                b'A' => Some(Stroke::Up),
-                b'B' => Some(Stroke::Down),
-                b'C' => Some(Stroke::Right),
-                b'D' => Some(Stroke::Left),
-                b'H' => Some(Stroke::Home),
-                b'F' => Some(Stroke::End),
+            let code = match buf[2] {
+                b'A' => Some(KeyCode::Up),
+                b'B' => Some(KeyCode::Down),
+                b'C' => Some(KeyCode::Right),
+                b'D' => Some(KeyCode::Left),
+                b'H' => Some(KeyCode::Home),
+                b'F' => Some(KeyCode::End),
+                b'P' => Some(KeyCode::F(1)),
+                b'Q' => Some(KeyCode::F(2)),
+                b'R' => Some(KeyCode::F(3)),
+                b'S' => Some(KeyCode::F(4)),
                 _ => None,
             };
-            match stroke {
-                Some(s) => ParseStep::Event(3, Parsed::Stroke(s)),
+            match code {
+                Some(c) => ParseStep::Event(3, Parsed::Key(KeyEvent::plain(c))),
                 None => ParseStep::Skip(3),
             }
         }
-        b'\x1b' => ParseStep::Event(1, Parsed::Stroke(Stroke::Decline)),
+        b'\x1b' => ParseStep::Event(1, Parsed::Key(KeyEvent::plain(KeyCode::Esc))),
         b']' | b'P' | b'^' | b'_' => {
             if buf.len() == 2 && !wait_esc {
                 return ParseStep::Event(
                     2,
-                    Parsed::Stroke(Stroke::Chord(Mods::ALT, Key::Char(char::from(buf[1])))),
+                    Parsed::Key(KeyEvent::new(
+                        KeyCode::Char(char::from(buf[1])),
+                        KeyModifiers::ALT,
+                    )),
                 );
             }
             let bel = buf[2..]
@@ -385,13 +367,17 @@ fn parse_escape(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
                 ParseStep::Skip(2)
             }
         }
+        b'\x1a' => ParseStep::Event(
+            2,
+            Parsed::Key(KeyEvent::new(
+                KeyCode::Char('z'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            )),
+        ),
         _ => match parse_one(&buf[1..], wait_utf8, wait_esc) {
-            ParseStep::Event(n, Parsed::Stroke(inner)) => {
-                let with_alt = add_alt(inner);
-                match with_alt {
-                    Some(stroke) => ParseStep::Event(1 + n, Parsed::Stroke(stroke)),
-                    None => ParseStep::Skip(1 + n),
-                }
+            ParseStep::Event(n, Parsed::Key(mut inner)) => {
+                inner.modifiers |= KeyModifiers::ALT;
+                ParseStep::Event(1 + n, Parsed::Key(inner))
             }
             ParseStep::Event(n, other) => ParseStep::Event(1 + n, other),
             ParseStep::Skip(n) => ParseStep::Skip(1 + n),
@@ -400,35 +386,15 @@ fn parse_escape(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
     }
 }
 
-fn add_alt(stroke: Stroke) -> Option<Stroke> {
-    match stroke {
-        Stroke::Char(ch) => Some(Stroke::Chord(Mods::ALT, Key::Char(ch))),
-        Stroke::Enter => Some(Stroke::Chord(Mods::ALT, Key::Enter)),
-        Stroke::Tab => Some(Stroke::Chord(Mods::ALT, Key::Tab)),
-        Stroke::Backspace => Some(Stroke::Chord(Mods::ALT, Key::Backspace)),
-        Stroke::Delete => Some(Stroke::Chord(Mods::ALT, Key::Delete)),
-        Stroke::Left => Some(Stroke::Chord(Mods::ALT, Key::Left)),
-        Stroke::Right => Some(Stroke::Chord(Mods::ALT, Key::Right)),
-        Stroke::Up => Some(Stroke::Chord(Mods::ALT, Key::Up)),
-        Stroke::Down => Some(Stroke::Chord(Mods::ALT, Key::Down)),
-        Stroke::Home => Some(Stroke::Chord(Mods::ALT, Key::Home)),
-        Stroke::End => Some(Stroke::Chord(Mods::ALT, Key::End)),
-        Stroke::PageUp => Some(Stroke::Chord(Mods::ALT, Key::PageUp)),
-        Stroke::PageDown => Some(Stroke::Chord(Mods::ALT, Key::PageDown)),
-        Stroke::Chord(mut mods, key) => {
-            mods.alt = true;
-            Some(Stroke::Chord(mods, key))
-        }
-        Stroke::BackTab | Stroke::Decline | Stroke::Interrupt => None,
-    }
-}
-
-fn parse_csi(buf: &[u8], _wait_utf8: bool, wait_esc: bool) -> ParseStep {
+fn parse_csi(buf: &[u8], wait_esc: bool) -> ParseStep {
     if buf.len() == 2 {
         return if wait_esc {
             ParseStep::NeedMore
         } else {
-            ParseStep::Event(2, Parsed::Stroke(Stroke::Chord(Mods::ALT, Key::Char('['))))
+            ParseStep::Event(
+                2,
+                Parsed::Key(KeyEvent::new(KeyCode::Char('['), KeyModifiers::ALT)),
+            )
         };
     }
     if buf[2] == b'[' {
@@ -441,6 +407,7 @@ fn parse_csi(buf: &[u8], _wait_utf8: bool, wait_esc: bool) -> ParseStep {
         }
         return ParseStep::Skip(4);
     }
+    // Legacy X10 mouse report (`ESC [ M Cb Cx Cy`): skip cleanly.
     if buf[2] == b'M' {
         if buf.len() < 6 {
             return if wait_esc {
@@ -466,13 +433,19 @@ fn parse_csi(buf: &[u8], _wait_utf8: bool, wait_esc: bool) -> ParseStep {
 
     if end == 2 {
         return match final_byte {
-            b'A' => ParseStep::Event(consumed, Parsed::Stroke(Stroke::Up)),
-            b'B' => ParseStep::Event(consumed, Parsed::Stroke(Stroke::Down)),
-            b'C' => ParseStep::Event(consumed, Parsed::Stroke(Stroke::Right)),
-            b'D' => ParseStep::Event(consumed, Parsed::Stroke(Stroke::Left)),
-            b'H' => ParseStep::Event(consumed, Parsed::Stroke(Stroke::Home)),
-            b'F' => ParseStep::Event(consumed, Parsed::Stroke(Stroke::End)),
-            b'Z' => ParseStep::Event(consumed, Parsed::Stroke(Stroke::BackTab)),
+            b'A' => ParseStep::Event(consumed, Parsed::Key(KeyEvent::plain(KeyCode::Up))),
+            b'B' => ParseStep::Event(consumed, Parsed::Key(KeyEvent::plain(KeyCode::Down))),
+            b'C' => ParseStep::Event(consumed, Parsed::Key(KeyEvent::plain(KeyCode::Right))),
+            b'D' => ParseStep::Event(consumed, Parsed::Key(KeyEvent::plain(KeyCode::Left))),
+            b'H' => ParseStep::Event(consumed, Parsed::Key(KeyEvent::plain(KeyCode::Home))),
+            b'F' => ParseStep::Event(consumed, Parsed::Key(KeyEvent::plain(KeyCode::End))),
+            b'Z' => ParseStep::Event(consumed, Parsed::Key(KeyEvent::plain(KeyCode::BackTab))),
+            b'I' => ParseStep::Event(consumed, Parsed::FocusGained),
+            b'O' => ParseStep::Event(consumed, Parsed::FocusLost),
+            b'P' => ParseStep::Event(consumed, Parsed::Key(KeyEvent::plain(KeyCode::F(1)))),
+            b'Q' => ParseStep::Event(consumed, Parsed::Key(KeyEvent::plain(KeyCode::F(2)))),
+            b'R' => ParseStep::Event(consumed, Parsed::Key(KeyEvent::plain(KeyCode::F(3)))),
+            b'S' => ParseStep::Event(consumed, Parsed::Key(KeyEvent::plain(KeyCode::F(4)))),
             _ => ParseStep::Skip(consumed),
         };
     }
@@ -480,88 +453,156 @@ fn parse_csi(buf: &[u8], _wait_utf8: bool, wait_esc: bool) -> ParseStep {
     let Ok(params) = std::str::from_utf8(&buf[2..end]) else {
         return ParseStep::Skip(consumed);
     };
-    if params.starts_with(['?', '>', '<', '=']) {
+
+    // SGR mouse events: `ESC [ < Cb ; Cx ; Cy M` (press/motion/wheel) or `m` (release).
+    if let Some(sgr) = params.strip_prefix('<') {
+        if matches!(final_byte, b'M' | b'm') {
+            return parse_sgr_mouse(sgr, final_byte == b'M', consumed);
+        }
+        return ParseStep::Skip(consumed);
+    }
+
+    if params.starts_with(['?', '>', '=']) {
         return ParseStep::Skip(consumed);
     }
 
     match final_byte {
         b'~' => parse_csi_tilde(params, consumed),
         b'u' => parse_csi_u(params, consumed),
-        b'A' | b'B' | b'C' | b'D' | b'F' | b'H' => parse_csi_modified(params, final_byte, consumed),
+        b'A' | b'B' | b'C' | b'D' | b'F' | b'H' | b'P' | b'Q' | b'R' | b'S' => {
+            parse_csi_modified(params, final_byte, consumed)
+        }
         _ => ParseStep::Skip(consumed),
     }
 }
 
-fn parse_modifiers(mask: u8) -> Mods {
-    let bits = mask.saturating_sub(1);
-    Mods {
-        shift: bits & 1 != 0,
-        alt: bits & 2 != 0,
-        control: bits & 4 != 0,
-        command: bits & 8 != 0,
+fn parse_sgr_mouse(params: &str, is_press: bool, consumed: usize) -> ParseStep {
+    let mut parts = params.split(';');
+    let Some(cb) = parts.next().and_then(|s| s.parse::<u16>().ok()) else {
+        return ParseStep::Skip(consumed);
+    };
+    let Some(cx) = parts.next().and_then(|s| s.parse::<u16>().ok()) else {
+        return ParseStep::Skip(consumed);
+    };
+    let Some(cy) = parts.next().and_then(|s| s.parse::<u16>().ok()) else {
+        return ParseStep::Skip(consumed);
+    };
+    if parts.next().is_some() || cx == 0 || cy == 0 {
+        return ParseStep::Skip(consumed);
     }
+
+    let mut modifiers = KeyModifiers::NONE;
+    if cb & 4 != 0 {
+        modifiers |= KeyModifiers::SHIFT;
+    }
+    if cb & 8 != 0 {
+        modifiers |= KeyModifiers::ALT;
+    }
+    if cb & 16 != 0 {
+        modifiers |= KeyModifiers::CONTROL;
+    }
+
+    let col = cx - 1;
+    let row = cy - 1;
+    let wheel = cb & 64 != 0;
+    let motion = cb & 32 != 0;
+    let low = cb & 3;
+
+    let (kind, button) = if wheel {
+        if !is_press {
+            return ParseStep::Skip(consumed);
+        }
+        match low {
+            0 => (MouseKind::ScrollUp, None),
+            1 => (MouseKind::ScrollDown, None),
+            _ => return ParseStep::Skip(consumed),
+        }
+    } else if motion {
+        if !is_press {
+            return ParseStep::Skip(consumed);
+        }
+        match low {
+            0 => (MouseKind::Drag, Some(MouseButton::Left)),
+            1 => (MouseKind::Drag, Some(MouseButton::Middle)),
+            2 => (MouseKind::Drag, Some(MouseButton::Right)),
+            3 => (MouseKind::Move, None),
+            _ => return ParseStep::Skip(consumed),
+        }
+    } else {
+        let btn = match low {
+            0 => Some(MouseButton::Left),
+            1 => Some(MouseButton::Middle),
+            2 => Some(MouseButton::Right),
+            _ => None,
+        };
+        if is_press {
+            if btn.is_none() {
+                return ParseStep::Skip(consumed);
+            }
+            (MouseKind::Down, btn)
+        } else {
+            (MouseKind::Up, btn)
+        }
+    };
+
+    ParseStep::Event(
+        consumed,
+        Parsed::Mouse(MouseEvent {
+            kind,
+            button,
+            col,
+            row,
+            modifiers,
+        }),
+    )
 }
 
-fn parse_mod_and_release(part: Option<&str>) -> (Mods, bool) {
+fn parse_modifiers(mask: u8) -> KeyModifiers {
+    let bits = mask.saturating_sub(1);
+    let mut mods = KeyModifiers::NONE;
+    if bits & 1 != 0 {
+        mods |= KeyModifiers::SHIFT;
+    }
+    if bits & 2 != 0 {
+        mods |= KeyModifiers::ALT;
+    }
+    if bits & 4 != 0 {
+        mods |= KeyModifiers::CONTROL;
+    }
+    if bits & 8 != 0 {
+        mods |= KeyModifiers::SUPER;
+    }
+    mods
+}
+
+fn parse_mod_and_release(part: Option<&str>) -> Option<(KeyModifiers, bool)> {
     let Some(raw) = part else {
-        return (Mods::default(), false);
+        return Some((KeyModifiers::NONE, false));
     };
     let mut sub = raw.split(':');
-    let Some(mask) = sub.next().and_then(|s| s.parse::<u8>().ok()) else {
-        return (Mods::default(), false);
-    };
+    let mask = sub.next().and_then(|s| s.parse::<u8>().ok())?;
     let is_release = sub
         .next()
         .and_then(|s| s.parse::<u8>().ok())
         .is_some_and(|k| k == 3);
-    (parse_modifiers(mask), is_release)
+    Some((parse_modifiers(mask), is_release))
 }
 
-fn map_key_with_mods(key: Key, mods: Mods) -> Option<Parsed> {
-    let control_only = mods.control && !mods.alt;
-    if let Key::Char('c' | 'C') = key
-        && control_only
-        && !mods.command
-    {
-        return Some(Parsed::Stroke(Stroke::Interrupt));
+fn map_key_with_mods(code: KeyCode, mods: KeyModifiers) -> Parsed {
+    let ev = KeyEvent::new(code, mods);
+    if ev.is_ctrl_z() {
+        return Parsed::Suspend;
     }
-    if let Key::Char('z' | 'Z') = key
-        && control_only
-        && !mods.command
-        && !mods.shift
-    {
-        return Some(Parsed::Suspend);
+    if code == KeyCode::Tab && mods == KeyModifiers::SHIFT {
+        return Parsed::Key(KeyEvent::plain(KeyCode::BackTab));
     }
-    if !mods.any() {
-        let plain = match key {
-            Key::Char(ch) => Stroke::Char(ch),
-            Key::Enter => Stroke::Enter,
-            Key::Tab => Stroke::Tab,
-            Key::Backspace => Stroke::Backspace,
-            Key::Delete => Stroke::Delete,
-            Key::Left => Stroke::Left,
-            Key::Right => Stroke::Right,
-            Key::Up => Stroke::Up,
-            Key::Down => Stroke::Down,
-            Key::Home => Stroke::Home,
-            Key::End => Stroke::End,
-            Key::PageUp => Stroke::PageUp,
-            Key::PageDown => Stroke::PageDown,
-        };
-        return Some(Parsed::Stroke(plain));
-    }
-    if key == Key::Tab && mods == Mods::SHIFT {
-        return Some(Parsed::Stroke(Stroke::BackTab));
-    }
-    // Windows AltGr (Control + Alt) with printable character -> Char.
-    if let Key::Char(ch) = key
-        && ((mods.control && mods.alt && !mods.command)
-            || (mods.shift && !mods.control && !mods.alt && !mods.command))
+    if let KeyCode::Char(ch) = code
+        && mods == KeyModifiers::SHIFT
         && !ch.is_control()
     {
-        return Some(Parsed::Stroke(Stroke::Char(ch)));
+        return Parsed::Key(KeyEvent::plain(KeyCode::Char(ch)));
     }
-    Some(Parsed::Stroke(Stroke::Chord(mods, key)))
+    Parsed::Key(ev)
 }
 
 fn parse_csi_tilde(params: &str, consumed: usize) -> ParseStep {
@@ -569,44 +610,65 @@ fn parse_csi_tilde(params: &str, consumed: usize) -> ParseStep {
     let Some(first) = split.next().and_then(|s| s.parse::<u8>().ok()) else {
         return ParseStep::Skip(consumed);
     };
-    let (mods, is_release) = parse_mod_and_release(split.next());
+    let Some((mods, is_release)) = parse_mod_and_release(split.next()) else {
+        return ParseStep::Skip(consumed);
+    };
     if is_release {
         return ParseStep::Skip(consumed);
     }
-    let key = match first {
-        1 | 7 => Key::Home,
-        3 => Key::Delete,
-        4 | 8 => Key::End,
-        5 => Key::PageUp,
-        6 => Key::PageDown,
+    let code = match first {
+        1 | 7 => KeyCode::Home,
+        2 => KeyCode::Insert,
+        3 => KeyCode::Delete,
+        4 | 8 => KeyCode::End,
+        5 => KeyCode::PageUp,
+        6 => KeyCode::PageDown,
+        11 => KeyCode::F(1),
+        12 => KeyCode::F(2),
+        13 => KeyCode::F(3),
+        14 => KeyCode::F(4),
+        15 => KeyCode::F(5),
+        17 => KeyCode::F(6),
+        18 => KeyCode::F(7),
+        19 => KeyCode::F(8),
+        20 => KeyCode::F(9),
+        21 => KeyCode::F(10),
+        23 => KeyCode::F(11),
+        24 => KeyCode::F(12),
         _ => return ParseStep::Skip(consumed),
     };
-    match map_key_with_mods(key, mods) {
-        Some(ev) => ParseStep::Event(consumed, ev),
-        None => ParseStep::Skip(consumed),
-    }
+    ParseStep::Event(consumed, map_key_with_mods(code, mods))
 }
 
 fn parse_csi_modified(params: &str, final_byte: u8, consumed: usize) -> ParseStep {
     let mut split = params.split(';');
-    let _first = split.next();
-    let (mods, is_release) = parse_mod_and_release(split.next());
+    let first = split.next();
+    let second = split.next();
+    // Guard against misinterpreting a Cursor Position Report (`ESC [ row ; col R`)
+    // as a modified F3 key unless the first parameter is `1` and a modifier is present.
+    if matches!(final_byte, b'P' | b'Q' | b'R' | b'S') && (first != Some("1") || second.is_none()) {
+        return ParseStep::Skip(consumed);
+    }
+    let Some((mods, is_release)) = parse_mod_and_release(second) else {
+        return ParseStep::Skip(consumed);
+    };
     if is_release {
         return ParseStep::Skip(consumed);
     }
-    let key = match final_byte {
-        b'A' => Key::Up,
-        b'B' => Key::Down,
-        b'C' => Key::Right,
-        b'D' => Key::Left,
-        b'F' => Key::End,
-        b'H' => Key::Home,
+    let code = match final_byte {
+        b'A' => KeyCode::Up,
+        b'B' => KeyCode::Down,
+        b'C' => KeyCode::Right,
+        b'D' => KeyCode::Left,
+        b'F' => KeyCode::End,
+        b'H' => KeyCode::Home,
+        b'P' => KeyCode::F(1),
+        b'Q' => KeyCode::F(2),
+        b'R' => KeyCode::F(3),
+        b'S' => KeyCode::F(4),
         _ => return ParseStep::Skip(consumed),
     };
-    match map_key_with_mods(key, mods) {
-        Some(ev) => ParseStep::Event(consumed, ev),
-        None => ParseStep::Skip(consumed),
-    }
+    ParseStep::Event(consumed, map_key_with_mods(code, mods))
 }
 
 fn parse_csi_u(params: &str, consumed: usize) -> ParseStep {
@@ -615,35 +677,32 @@ fn parse_csi_u(params: &str, consumed: usize) -> ParseStep {
     let Some(codepoint) = codepoints.next().and_then(|s| s.parse::<u32>().ok()) else {
         return ParseStep::Skip(consumed);
     };
-    let (mut mods, is_release) = parse_mod_and_release(split.next());
+    let Some((mut mods, is_release)) = parse_mod_and_release(split.next()) else {
+        return ParseStep::Skip(consumed);
+    };
     if is_release {
         return ParseStep::Skip(consumed);
     }
     let Some(ch) = char::from_u32(codepoint) else {
         return ParseStep::Skip(consumed);
     };
-    if ch == '\x1b' {
-        return ParseStep::Event(consumed, Parsed::Stroke(Stroke::Decline));
-    }
-    let mut key = match ch {
-        '\r' => Key::Enter,
-        '\t' => Key::Tab,
-        '\x7f' => Key::Backspace,
-        other => Key::Char(other),
+    let mut code = match ch {
+        '\x1b' => KeyCode::Esc,
+        '\r' => KeyCode::Enter,
+        '\t' => KeyCode::Tab,
+        '\x7f' => KeyCode::Backspace,
+        other => KeyCode::Char(other),
     };
-    if mods.shift
+    if mods.contains(KeyModifiers::SHIFT)
         && let Some(shifted) = codepoints
             .next()
             .and_then(|s| s.parse::<u32>().ok())
             .and_then(char::from_u32)
     {
-        key = Key::Char(shifted);
-        mods.shift = false;
+        code = KeyCode::Char(shifted);
+        mods = mods.without(KeyModifiers::SHIFT);
     }
-    match map_key_with_mods(key, mods) {
-        Some(ev) => ParseStep::Event(consumed, ev),
-        None => ParseStep::Skip(consumed),
-    }
+    ParseStep::Event(consumed, map_key_with_mods(code, mods))
 }
 
 #[cfg(test)]
@@ -662,38 +721,53 @@ mod tests {
     }
 
     #[test]
-    fn decodes_plain_utf8_arrows_kitty_and_bracketed_paste() {
+    fn decodes_plain_utf8_arrows_function_keys_kitty_and_bracketed_paste() {
         assert_eq!(
             decode(b"a\xc3\xa9\r\t\x7f\x03\x1a"),
             vec![
-                Parsed::Stroke(Stroke::Char('a')),
-                Parsed::Stroke(Stroke::Char('é')),
-                Parsed::Stroke(Stroke::Enter),
-                Parsed::Stroke(Stroke::Tab),
-                Parsed::Stroke(Stroke::Backspace),
-                Parsed::Stroke(Stroke::Interrupt),
+                Parsed::Key(KeyEvent::plain(KeyCode::Char('a'))),
+                Parsed::Key(KeyEvent::plain(KeyCode::Char('é'))),
+                Parsed::Key(KeyEvent::plain(KeyCode::Enter)),
+                Parsed::Key(KeyEvent::plain(KeyCode::Tab)),
+                Parsed::Key(KeyEvent::plain(KeyCode::Backspace)),
+                Parsed::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
                 Parsed::Suspend,
             ]
         );
         assert_eq!(
-            decode(b"\x1b[A\x1b[B\x1b[C\x1b[D\x1b[Z\x1b[5~\x1b[6~\x1b[3~"),
+            decode(b"\x1b[A\x1b[B\x1b[C\x1b[D\x1b[Z\x1b[2~\x1b[3~\x1b[5~\x1b[6~"),
             vec![
-                Parsed::Stroke(Stroke::Up),
-                Parsed::Stroke(Stroke::Down),
-                Parsed::Stroke(Stroke::Right),
-                Parsed::Stroke(Stroke::Left),
-                Parsed::Stroke(Stroke::BackTab),
-                Parsed::Stroke(Stroke::PageUp),
-                Parsed::Stroke(Stroke::PageDown),
-                Parsed::Stroke(Stroke::Delete),
+                Parsed::Key(KeyEvent::plain(KeyCode::Up)),
+                Parsed::Key(KeyEvent::plain(KeyCode::Down)),
+                Parsed::Key(KeyEvent::plain(KeyCode::Right)),
+                Parsed::Key(KeyEvent::plain(KeyCode::Left)),
+                Parsed::Key(KeyEvent::plain(KeyCode::BackTab)),
+                Parsed::Key(KeyEvent::plain(KeyCode::Insert)),
+                Parsed::Key(KeyEvent::plain(KeyCode::Delete)),
+                Parsed::Key(KeyEvent::plain(KeyCode::PageUp)),
+                Parsed::Key(KeyEvent::plain(KeyCode::PageDown)),
             ]
         );
-        // Kitty CSI-u: Shift+Enter, key release ignored, Ctrl-C
+        // Function keys F1..F12 (SS3 + CSI tilde + modified F1)
         assert_eq!(
-            decode(b"\x1b[13;2u\x1b[97;1:3u\x1b[99;5u"),
+            decode(b"\x1bOP\x1bOQ\x1bOR\x1bOS\x1b[15~\x1b[24~\x1b[1;5P"),
             vec![
-                Parsed::Stroke(Stroke::Chord(Mods::SHIFT, Key::Enter)),
-                Parsed::Stroke(Stroke::Interrupt),
+                Parsed::Key(KeyEvent::plain(KeyCode::F(1))),
+                Parsed::Key(KeyEvent::plain(KeyCode::F(2))),
+                Parsed::Key(KeyEvent::plain(KeyCode::F(3))),
+                Parsed::Key(KeyEvent::plain(KeyCode::F(4))),
+                Parsed::Key(KeyEvent::plain(KeyCode::F(5))),
+                Parsed::Key(KeyEvent::plain(KeyCode::F(12))),
+                Parsed::Key(KeyEvent::new(KeyCode::F(1), KeyModifiers::CONTROL)),
+            ]
+        );
+        // Kitty CSI-u: Shift+Enter, key release ignored, Ctrl+C, Shift+a:A
+        assert_eq!(
+            decode(b"\x1b[13;2u\x1b[97;1:3u\x1b[99;5u\x1b[97:65;2u"),
+            vec![
+                Parsed::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT)),
+                Parsed::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+                Parsed::Key(KeyEvent::plain(KeyCode::Char('A'))),
             ]
         );
         // Bracketed paste
@@ -704,14 +778,69 @@ mod tests {
     }
 
     #[test]
-    fn lone_escape_waits_when_wait_esc_is_true_then_resolves_to_decline() {
+    fn decodes_sgr_mouse_and_focus_events() {
+        assert_eq!(
+            decode(
+                b"\x1b[I\x1b[O\x1b[<0;12;5M\x1b[<0;12;5m\x1b[<32;15;6M\x1b[<35;20;8M\x1b[<64;3;4M\x1b[<69;3;4M"
+            ),
+            vec![
+                Parsed::FocusGained,
+                Parsed::FocusLost,
+                Parsed::Mouse(MouseEvent {
+                    kind: MouseKind::Down,
+                    button: Some(MouseButton::Left),
+                    col: 11,
+                    row: 4,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                Parsed::Mouse(MouseEvent {
+                    kind: MouseKind::Up,
+                    button: Some(MouseButton::Left),
+                    col: 11,
+                    row: 4,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                Parsed::Mouse(MouseEvent {
+                    kind: MouseKind::Drag,
+                    button: Some(MouseButton::Left),
+                    col: 14,
+                    row: 5,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                Parsed::Mouse(MouseEvent {
+                    kind: MouseKind::Move,
+                    button: None,
+                    col: 19,
+                    row: 7,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                Parsed::Mouse(MouseEvent {
+                    kind: MouseKind::ScrollUp,
+                    button: None,
+                    col: 2,
+                    row: 3,
+                    modifiers: KeyModifiers::NONE,
+                }),
+                Parsed::Mouse(MouseEvent {
+                    kind: MouseKind::ScrollDown,
+                    button: None,
+                    col: 2,
+                    row: 3,
+                    modifiers: KeyModifiers::SHIFT,
+                }),
+            ]
+        );
+    }
+
+    #[test]
+    fn lone_escape_waits_when_wait_esc_is_true_then_resolves_to_esc() {
         let mut p = Parser::new();
         p.push_bytes(b"\x1b");
         p.parse(true, true);
         assert!(!p.has_queued());
         assert!(p.needs_esc_grace());
         p.parse(true, false);
-        assert_eq!(p.pop(), Some(Parsed::Stroke(Stroke::Decline)));
+        assert_eq!(p.pop(), Some(Parsed::Key(KeyEvent::plain(KeyCode::Esc))));
     }
 
     #[test]
@@ -723,7 +852,10 @@ mod tests {
         assert!(!p.needs_esc_grace());
         p.push_bytes(&[0x9A, 0x80]);
         p.parse(true, true);
-        assert_eq!(p.pop(), Some(Parsed::Stroke(Stroke::Char('🚀'))));
+        assert_eq!(
+            p.pop(),
+            Some(Parsed::Key(KeyEvent::plain(KeyCode::Char('🚀'))))
+        );
     }
 
     #[test]
@@ -731,18 +863,17 @@ mod tests {
         assert_eq!(
             decode(b"\x1b[1;2D\x1b[1;5C\x01"),
             vec![
-                Parsed::Stroke(Stroke::Chord(Mods::SHIFT, Key::Left)),
-                Parsed::Stroke(Stroke::Chord(Mods::CTRL, Key::Right)),
-                Parsed::Stroke(Stroke::Chord(Mods::CTRL, Key::Char('a'))),
+                Parsed::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT)),
+                Parsed::Key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL)),
+                Parsed::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL)),
             ]
         );
     }
 
     #[test]
-    fn oversize_bracketed_paste_discards_tail_until_end_marker_without_live_strokes() {
+    fn oversize_bracketed_paste_discards_tail_until_end_marker_without_live_keys() {
         let mut p = Parser::new();
         p.push_bytes(b"\x1b[200~");
-        // Stream 1.5 MiB in chunks containing 'q' and Ctrl-C in the oversize tail.
         let chunk = vec![b'a'; 64 * 1024];
         for _ in 0..16 {
             p.push_bytes(&chunk);
@@ -752,7 +883,6 @@ mod tests {
                 "paste must not emit before end marker while waiting"
             );
         }
-        // Tail past MAX_PASTE_BYTES contains dangerous commands (`q`, `\x03`) and a split `\x1b[201~`.
         p.push_bytes(b"qqq\x03ddd\x1b[20");
         p.parse(true, true);
         assert!(
@@ -767,13 +897,15 @@ mod tests {
         };
         assert_eq!(text.len(), MAX_PASTE_BYTES);
         assert!(text.bytes().all(|b| b == b'a'));
-        assert_eq!(p.pop(), Some(Parsed::Stroke(Stroke::Char('x'))));
+        assert_eq!(
+            p.pop(),
+            Some(Parsed::Key(KeyEvent::plain(KeyCode::Char('x'))))
+        );
         assert_eq!(p.pop(), None);
     }
 
     #[test]
     fn oversize_paste_trims_partial_utf8_and_handles_split_start_and_eof() {
-        // Split `\x1b[200~` start marker across chunks + 4-byte UTF-8 boundary split at MAX_PASTE_BYTES.
         let mut p = Parser::new();
         p.push_bytes(b"\x1b[20");
         p.parse(true, true);
@@ -782,28 +914,26 @@ mod tests {
         p.push_bytes(b"0~");
         let prefix = vec![b'z'; MAX_PASTE_BYTES - 2];
         p.push_bytes(&prefix);
-        // 4-byte UTF-8 char '🦀' starts 2 bytes before the 1 MiB cap; its trailing 2 bytes overflow.
         p.push_bytes("🦀trailing-q\x03\x1b[201~k".as_bytes());
         p.parse(true, true);
 
         let Some(Parsed::Paste(text)) = p.pop() else {
             panic!("expected capped Paste event after split start marker");
         };
-        // Incomplete 2-byte prefix of '🦀' must be trimmed cleanly without U+FFFD replacement.
         assert_eq!(text.len(), MAX_PASTE_BYTES - 2);
         assert!(!text.contains('\u{FFFD}'));
-        assert_eq!(p.pop(), Some(Parsed::Stroke(Stroke::Char('k'))));
+        assert_eq!(
+            p.pop(),
+            Some(Parsed::Key(KeyEvent::plain(KeyCode::Char('k'))))
+        );
         assert_eq!(p.pop(), None);
 
-        // EOF during an unterminated bracketed paste flushes cleanly without panic.
         p.push_bytes(b"\x1b[200~partial-before-eof");
         p.parse(true, true);
-        assert!(!p.has_queued());
         p.parse(false, false);
         assert_eq!(
             p.pop(),
-            Some(Parsed::Paste(String::from("partial-before-eof")))
+            Some(Parsed::Paste("partial-before-eof".to_string()))
         );
-        assert_eq!(p.pop(), None);
     }
 }

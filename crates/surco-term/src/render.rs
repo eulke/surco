@@ -3,20 +3,20 @@
 //! Emits zero ANSI escape sequences; all output is a pure [`CellGrid`] painted
 //! to ANSI/OSC 8 by `surco-tty::paint` or exported to plain text via [`render_plain`].
 
-use surco_core::v1::doc::{
+use surco_core::doc::{
     Axis, Badge, BadgeVariant, Block, ChartKind, ChartSpec, CodeLine, ColumnAlign, ColumnWidth,
     Document, KeyValueRow, ListItem, ProgressKind, SeriesTone, TableColumn, TableRow,
     format_chart_number, sanitize_value,
 };
-use surco_core::v1::text::{CodeLineRole, HeadingLevel, RichText, WrapMode};
-use surco_tokens::v2::{Theme, Tone, TypeRole};
+use surco_core::text::{CodeLineRole, HeadingLevel, RichText, WrapMode};
+use surco_tokens::{Theme, Tone, TypeRole};
 
 use crate::color::{CellBg, CellStyle, ColorDepth};
 use crate::glyph::{
     GlyphSet, display_width, icon_glyph, sanitize_inline_text, truncate_graphemes, wrap_graphemes,
 };
 use crate::grid::{CellGrid, Rect};
-use crate::widgets::{paint_rich_line, paint_text_node};
+use crate::text::{paint_rich_line, paint_text_node};
 
 pub use crate::graph::render_graph;
 
@@ -802,7 +802,7 @@ fn render_code_block_grid(
 
 fn render_callout_grid(
     tone: Tone,
-    icon: Option<surco_core::v1::IconKind>,
+    icon: Option<surco_core::IconKind>,
     title: Option<&RichText>,
     body: &[Block],
     width: u16,

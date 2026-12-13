@@ -1,9 +1,10 @@
-//! Design tokens for Surco: dark and light palettes, semantic roles, typography,
-//! unitless spacing and radius steps, motion durations, and contrast validation.
+//! Zero-dependency perceptual design tokens, WCAG-verified themes, and
+//! deterministic multi-platform exporters.
 //!
-//! `surco-tokens` has zero external dependencies, emits no ANSI escape sequences
-//! or HTML strings, holds no pixel or terminal cell units, and never panics in
-//! non-test library code.
+//! `surco-tokens` is the single visual source of truth shared across terminal,
+//! CLI, Markdown, static HTML5+SVG, desktop, and web surfaces. Every token type
+//! is pure value data (`Copy + PartialEq + Eq + Hash` on [`Theme`]) with zero
+//! external dependencies and clean `wasm32-unknown-unknown` compilation.
 
 #![deny(unsafe_code)]
 #![deny(
@@ -15,21 +16,25 @@
 #![cfg_attr(test, allow(clippy::unreachable))]
 
 pub mod color;
+pub mod export;
 pub mod roles;
 pub mod scale;
 pub mod theme;
-pub mod v2;
 pub mod wcag;
 
-pub use color::{Ansi, Color, Ground, Layer, Rgb, Style};
-pub use roles::{ColoredFill, ColoredTone, Fill, Page, Syntax, Tone};
-pub use scale::{
-    Face, MotionScale, MotionToken, Radius, RadiusStep, Space, Spacing, TypeRole, TypeScale,
-    TypeStyle, TypeWeight,
+pub use color::{Ground, Oklch, Rgb, Rgba};
+pub use roles::{
+    BorderPalette, ControlPalette, DataVizPalette, DiffPalette, InkPalette, SemanticTones,
+    SurfacePalette, Syntax, SyntaxPalette, Tone, ToneTriplet,
 };
-pub use theme::{FillColors, SyntaxColors, Theme, ToneColors, ansi_style, erase, page, style};
+pub use scale::{
+    CubicBezier, Density, ElevationShadow, Face, MotionScale, MotionToken, Radius, RadiusStep,
+    ShadowLayer, ShadowScale, Space, Spacing, TypeRole, TypeScale, TypeStyle, TypeWeight,
+};
+pub use theme::Theme;
 pub use wcag::{
-    WcagError, WcagViolation, assert_wcag_aa_floors, assert_wcag_floors, contrast, luminance,
+    MIN_SELECTION_LIGHTNESS_DELTA, ViolationKind, WcagError, WcagViolation, assert_wcag_aa_floors,
+    contrast, luminance, oklch_lightness_delta,
 };
 
 #[cfg(test)]

@@ -1,12 +1,14 @@
-//! Typed link targets with scheme validation at construction.
+//! Typed link targets with strict scheme and path-traversal validation.
 //!
-//! Private fields guarantee that schemes outside `https:`, `http:`, `mailto:`,
-//! local files, and in-document anchors cannot be constructed by Surco or any
-//! consumer.
+//! Private fields guarantee that unsafe schemes (`javascript:`, `data:`,
+//! `vbscript:`, `file://`, protocol-relative `//...`) and `..` path traversal
+//! segments can never be parsed from untrusted input. Local filesystem paths
+//! can only be constructed explicitly via [`Link::file`] and must degrade to
+//! non-link text in HTML and Markdown renderers.
 
 use std::path::{Path, PathBuf};
 
-/// Where a span leads.
+/// A validated link target attached to an inline text run.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Link {
     inner: LinkInner,
@@ -16,54 +18,112 @@ pub struct Link {
 enum LinkInner {
     Web(String),
     Mail(String),
-    File(PathBuf),
     Within(String),
+    Relative(String),
+    File(PathBuf),
 }
 
-/// Borrowed view of a [`Link`] matched exhaustively by every host.
+/// Borrowed view of a [`Link`] matched exhaustively by every renderer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Target<'a> {
-    /// `https:` or `http:`.
+    /// External `https://` or `http://` URL.
     Web(&'a str),
-    /// `mailto:`.
+    /// Email `mailto:` URL.
     Mail(&'a str),
-    /// A file on this machine.
-    File(&'a Path),
-    /// An anchor inside the same document (without leading `#`).
+    /// In-document fragment anchor (without leading `#`).
     Within(&'a str),
+    /// Safe relative path (no scheme prefix, no `//`, no `..` traversal).
+    Relative(&'a str),
+    /// Local filesystem path (rendered as OSC 8 only in terminal hosts;
+    /// degraded to non-link text in HTML and Markdown).
+    File(&'a Path),
+}
+
+fn contains_forbidden_chars(s: &str) -> bool {
+    s.chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '\\'))
+}
+
+fn has_traversal_segment(path_part: &str) -> bool {
+    let normalized = path_part
+        .to_ascii_lowercase()
+        .replace("%2f", "/")
+        .replace("%5c", "/");
+    normalized
+        .split('/')
+        .any(|seg| matches!(seg, ".." | "%2e%2e" | ".%2e" | "%2e."))
+}
+
+fn is_safe_relative(s: &str) -> bool {
+    if s.is_empty() || s.starts_with("//") {
+        return false;
+    }
+    // Reject any colon before the first `/`, `?`, or `#` (blocks all URI schemes
+    // including `javascript:`, `data:`, `vbscript:`, `file:`, `blob:`, etc.).
+    let before_delim = s.split(['/', '?', '#']).next().unwrap_or("");
+    if before_delim.contains(':') {
+        return false;
+    }
+    let path_part = s.split(['?', '#']).next().unwrap_or("");
+    !has_traversal_segment(path_part)
 }
 
 impl Link {
-    /// Parses a web (`https://`, `http://`), mail (`mailto:`), or in-document
-    /// (`#anchor`) address. Any other scheme (such as `javascript:` or `data:`)
-    /// returns `None`.
+    /// Parses a web (`https://`, `http://`), mail (`mailto:`), in-document
+    /// (`#anchor`), or safe relative link target.
+    ///
+    /// Strictly rejects `file://`, `javascript:`, `data:`, `vbscript:`,
+    /// protocol-relative `//...`, `..` traversal segments, control characters,
+    /// whitespace, quotes, angle brackets, and backslashes.
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let trimmed = text.trim();
-        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        if trimmed.is_empty() || contains_forbidden_chars(trimmed) {
             return None;
         }
         if let Some(anchor) = trimmed.strip_prefix('#') {
             if anchor.is_empty() {
                 return None;
             }
-            return Some(Self::within(anchor));
+            return Some(Self {
+                inner: LinkInner::Within(anchor.to_string()),
+            });
         }
+
         let lower = trimmed.to_ascii_lowercase();
-        if lower.starts_with("https://") || lower.starts_with("http://") {
-            Some(Self {
+        if let Some(rest) = lower
+            .strip_prefix("https://")
+            .or_else(|| lower.strip_prefix("http://"))
+        {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            if authority.is_empty() {
+                return None;
+            }
+            return Some(Self {
                 inner: LinkInner::Web(trimmed.to_string()),
-            })
-        } else if lower.starts_with("mailto:") && trimmed.len() > "mailto:".len() {
-            Some(Self {
-                inner: LinkInner::Mail(trimmed.to_string()),
-            })
-        } else {
-            None
+            });
         }
+        if lower.starts_with("mailto:") {
+            let addr = &trimmed["mailto:".len()..];
+            if addr.is_empty() {
+                return None;
+            }
+            return Some(Self {
+                inner: LinkInner::Mail(trimmed.to_string()),
+            });
+        }
+        if is_safe_relative(trimmed) {
+            return Some(Self {
+                inner: LinkInner::Relative(trimmed.to_string()),
+            });
+        }
+        None
     }
 
-    /// Links to a local file path.
+    /// Constructs a local filesystem link.
+    ///
+    /// Never produced by [`Link::parse`]; HTML and Markdown renderers degrade
+    /// [`Target::File`] to non-link inline code rather than emitting `file://`.
     #[must_use]
     pub fn file(path: impl Into<PathBuf>) -> Self {
         Self {
@@ -71,27 +131,37 @@ impl Link {
         }
     }
 
-    /// Links to an anchor within the same document.
+    /// Constructs an in-document fragment anchor link (stripping leading `#`
+    /// and forbidden control/HTML/whitespace characters).
     #[must_use]
     pub fn within(anchor: &str) -> Self {
-        let clean = anchor.trim().trim_start_matches('#');
+        let clean: String = anchor
+            .trim()
+            .trim_start_matches('#')
+            .chars()
+            .filter(|c| {
+                !c.is_control() && !c.is_whitespace() && !matches!(c, '"' | '\'' | '<' | '>' | '\\')
+            })
+            .collect();
         Self {
-            inner: LinkInner::Within(clean.to_string()),
+            inner: LinkInner::Within(clean),
         }
     }
 
-    /// Returns the validated target for exhaustive host dispatch.
+    /// Returns the borrowed [`Target`] for exhaustive renderer dispatch.
     #[must_use]
     pub fn target(&self) -> Target<'_> {
         match &self.inner {
             LinkInner::Web(url) => Target::Web(url),
             LinkInner::Mail(addr) => Target::Mail(addr),
-            LinkInner::File(path) => Target::File(path),
             LinkInner::Within(anchor) => Target::Within(anchor),
+            LinkInner::Relative(path) => Target::Relative(path),
+            LinkInner::File(path) => Target::File(path),
         }
     }
 
-    /// Encodes a local file path as a `file://` URL for terminal hyperlinks.
+    /// Encodes a local filesystem path as a percent-escaped `file://` URL for
+    /// OSC 8 terminal hyperlinks. Never call this from HTML or Markdown renderers.
     #[must_use]
     pub fn file_url(path: &Path) -> String {
         let raw = path.to_string_lossy().replace('\\', "/");
@@ -121,39 +191,5 @@ impl Link {
             }
         }
         out
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_allows_safe_schemes_and_rejects_unsafe_ones() {
-        assert_eq!(
-            Link::parse("https://example.com/a")
-                .map(|l| l.target() == Target::Web("https://example.com/a")),
-            Some(true)
-        );
-        assert_eq!(
-            Link::parse("http://localhost:8080")
-                .map(|l| l.target() == Target::Web("http://localhost:8080")),
-            Some(true)
-        );
-        assert_eq!(
-            Link::parse("mailto:ops@example.com")
-                .map(|l| l.target() == Target::Mail("mailto:ops@example.com")),
-            Some(true)
-        );
-        assert_eq!(
-            Link::parse("#section-1").map(|l| l.target() == Target::Within("section-1")),
-            Some(true)
-        );
-        assert!(Link::parse("javascript:alert(1)").is_none());
-        assert!(Link::parse("JAVASCRIPT:alert(1)").is_none());
-        assert!(Link::parse("data:text/html,<script>").is_none());
-        assert!(Link::parse("file:///etc/passwd").is_none());
-        assert!(Link::parse("https://evil.com/\nfoo").is_none());
-        assert!(Link::parse("").is_none());
     }
 }

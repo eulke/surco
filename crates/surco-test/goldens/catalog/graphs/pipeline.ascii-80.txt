@@ -1,0 +1,35 @@
+Layered Build & Release Graph
+--------------------------------------------------------------------------------
+Sugiyama layered layout rendered as box-drawing ASCII/Unicode, Mermaid fences,
+and inline SVG.
+
+Surco Rendering Architecture
+
+                       +.................................+
+                       v                                 :
+               +--------------+                          :
+               | Tokens       |                          :
+               | OKLCH + WCAG |                          :
+               +--------------+                          :
+             +=========+                                 :
+             #         +........+                        :
+             # palette          : verify                 :
+             v                  v                        :
+      +-------------+   +--------------+                 :
+      | Document IR |   | WCAG Audit   |                 :
+      | 15 blocks   |   | 9 invariants |                 :
+      +-------------+   +--------------+                 :
+      +------+                  :                        :
+      |      +--------+         :                        :
+      |      +--------+---------+------+                 :
+      |               |         +......+.................+
+      | cells         | gfm            | svg
+      v               |                v
++----------+   +------------+   +-------------+
+| Terminal |   | Markdown   |   | HTML5 + SVG |
+| CellGrid |   | GFM + Chat |   | Zero WASM   |
++----------+   +------------+   +-------------+
+
+| i Deterministic layout
+| Identical node ordering, port assignment, and waypoint routing on native
+| targets and wasm32.

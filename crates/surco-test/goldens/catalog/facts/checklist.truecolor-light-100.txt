@@ -1,6 +1,0 @@
-  ␛[38;2;38;113;62m✓␛[0m ␛[1;38;2;14;12;18mfmt␛[0m     clean
-  ␛[38;2;38;113;62m✓␛[0m ␛[1;38;2;14;12;18mclippy␛[0m  zero warnings
-  ␛[38;2;176;59;43m✗␛[0m ␛[1;38;2;14;12;18mtest␛[0m    1 assertion failed
-    ␛[38;2;104;98;94mso␛[0m      verify golden output
-    ␛[38;2;104;98;94mfix␛[0m     cargo test --workspace
-  ␛[38;2;104;98;94m◌␛[0m ␛[1;38;2;14;12;18mdeny␛[0m    skipped offline

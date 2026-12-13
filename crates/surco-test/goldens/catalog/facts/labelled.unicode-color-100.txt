@@ -1,2 +1,0 @@
-␛[2melapsed␛[0m    1.4s
-␛[2martifacts␛[0m  12 files

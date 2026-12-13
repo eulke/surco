@@ -7,8 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use surco_core::v1::graph::{EdgeKind, EdgeRole, GraphNode, GraphSpec};
-use surco_tokens::v2::{Theme, Tone};
+use surco_core::graph::{EdgeKind, EdgeRole, GraphNode, GraphSpec};
+use surco_tokens::{Theme, Tone};
 
 use crate::color::{CellStyle, ColorDepth};
 use crate::glyph::{

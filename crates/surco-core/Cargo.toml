@@ -8,7 +8,7 @@ repository.workspace = true
 documentation.workspace = true
 keywords.workspace = true
 categories.workspace = true
-description = "Pure semantic document, piece, screen, application, diagram, canvas, and code model for Surco."
+description = "Pure portable document IR, static charts, Sugiyama graph layout, and Markdown parser for Surco."
 publish = false
 
 [lints]
@@ -17,5 +17,3 @@ workspace = true
 [dependencies]
 surco-tokens.workspace = true
 unicode-width.workspace = true
-unicode-segmentation.workspace = true
-strsim.workspace = true

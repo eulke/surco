@@ -1,4 +1,0 @@
-Shortcuts
-↑↓     move
-enter  open
-… 2 under

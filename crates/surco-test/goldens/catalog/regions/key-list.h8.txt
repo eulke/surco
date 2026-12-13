@@ -1,7 +1,0 @@
-Shortcuts
-
-↑↓     move
-enter  open
-esc    back
-q      quit
-

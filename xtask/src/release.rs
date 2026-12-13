@@ -1,7 +1,7 @@
 //! Release automation (`cargo xtask release <version> [--dry-run]`).
 //!
-//! Verifies that `main` has a green `ok` check, updates the workspace and desktop
-//! crate versions, writes the new `CHANGELOG.md` section from commit titles since
+//! Verifies that `main` has a green `ok` check, updates the workspace
+//! version, writes the new `CHANGELOG.md` section from commit titles since
 //! the previous tag (breaking changes first), commits to `release/v<version>`,
 //! and opens a release pull request against `main`.
 
@@ -87,29 +87,10 @@ pub fn run_release(root: &Path, raw_version: &str, dry_run: bool) -> Result<(), 
     update_workspace_versions(root, &bare)?;
     update_changelog(root, &bare, &section)?;
 
-    // Refresh Cargo.lock for both the root workspace and isolated desktop sub-workspace.
+    // Refresh Cargo.lock for the workspace.
     run_cargo(root, &["update", "--workspace"])?;
-    run_cargo(
-        root,
-        &[
-            "update",
-            "--manifest-path",
-            "crates/surco-desktop/Cargo.toml",
-            "--workspace",
-        ],
-    )?;
 
-    run_git(
-        root,
-        &[
-            "add",
-            "Cargo.toml",
-            "Cargo.lock",
-            "crates/surco-desktop/Cargo.toml",
-            "crates/surco-desktop/Cargo.lock",
-            "CHANGELOG.md",
-        ],
-    )?;
+    run_git(root, &["add", "Cargo.toml", "Cargo.lock", "CHANGELOG.md"])?;
     let commit_msg = format!("chore(release): {tag}");
     run_git(root, &["commit", "-m", &commit_msg])?;
     run_git(root, &["push", "-u", "origin", &branch])?;
@@ -412,15 +393,6 @@ fn update_workspace_versions(root: &Path, bare_version: &str) -> Result<(), Stri
     let updated_root = replace_manifest_version(&root_toml, "[workspace.package]", bare_version)?;
     let updated_root = replace_workspace_dep_versions(&updated_root, bare_version);
     fs::write(&root_toml_path, updated_root).map_err(|e| format!("write Cargo.toml: {e}"))?;
-
-    let desktop_toml_path = root.join("crates/surco-desktop/Cargo.toml");
-    if desktop_toml_path.is_file() {
-        let desktop_toml = fs::read_to_string(&desktop_toml_path)
-            .map_err(|e| format!("read surco-desktop/Cargo.toml: {e}"))?;
-        let updated_desktop = replace_manifest_version(&desktop_toml, "[package]", bare_version)?;
-        fs::write(&desktop_toml_path, updated_desktop)
-            .map_err(|e| format!("write surco-desktop/Cargo.toml: {e}"))?;
-    }
     Ok(())
 }
 

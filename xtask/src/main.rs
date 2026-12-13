@@ -1,24 +1,22 @@
 //! Workspace automation and invariant checks for Surco.
 //!
 //! Subcommands:
-//! - `quick`: fast diff-aware test + clippy + static checks (never runs `cargo clean`)
+//! - `quick`: fast local test + clippy + static checks (never runs `cargo clean`)
 //! - `ci`: full local lint, static guards, docs, and test suite
 //! - `deps [--check]`: enforces crate dependency DAG and ownership rules
-//! - `words [--check]`: enforces domain neutrality and centralized wording
+//! - `words [--check]`: enforces domain neutrality across crates and docs
 //! - `pure-core [--check]`: forbids IO/env/clock/process imports in pure crates
-//! - `one-device [--check]`: confines raw terminal escapes to `surco-tty` and `unsafe` to `surco-web`'s WASM entry
-//! - `catalog [--check]`: verifies story and golden completeness
-//! - `palette`: solves minimum lightness adjustments for WCAG AA contrast floors
-//! - `web [--check] [--out <dir>]`: builds and audits the Studio WebAssembly bundle
+//! - `one-device [--check]`: confines raw terminal escapes to `surco-tty` and forbids `unsafe` workspace-wide
+//! - `catalog [--check]`: verifies all 15 `Block` variants and golden completeness
+//! - `palette`: audits all four built-in OKLCH presets against all nine WCAG invariants
 //! - `release <version> [--dry-run]`: validates green `main`, bumps version, updates `CHANGELOG.md`, and opens a release PR
-//! - `bench [--check]`: runs performance budget checks
+//! - `bench [--check]`: runs absolute performance budget checks
 
 #![deny(unsafe_code)]
 
 mod checks;
 mod palette;
 mod release;
-mod web;
 
 use std::env;
 use std::path::PathBuf;
@@ -60,21 +58,10 @@ fn main() -> ExitCode {
         "pure-core" => checks::check_pure_core(&root),
         "one-device" => checks::check_one_device(&root),
         "catalog" => checks::check_catalog(&root),
-        "palette" => {
-            palette::print_solution();
-            Ok(())
-        }
+        "palette" => palette::run_palette_audit(),
         "quick" => run_quick(&root),
         "ci" => run_ci(&root),
         "bench" => run_bench(&root),
-        "web" => {
-            let check = args.iter().any(|a| a == "--check");
-            let out_dir = args
-                .windows(2)
-                .find(|w| w[0] == "--out")
-                .map_or_else(|| root.join("target/surco-web"), |w| PathBuf::from(&w[1]));
-            web::run_web(&root, &out_dir, check)
-        }
         "release" => {
             let dry_run = args.iter().any(|a| a == "--dry-run");
             let Some(version) = args.iter().skip(1).find(|a| !a.starts_with('-')) else {
@@ -84,7 +71,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Usage: cargo xtask <quick|ci|web|release|deps|words|pure-core|one-device|catalog|palette|bench> [--check]"
+                "Usage: cargo xtask <quick|ci|release|deps|words|pure-core|one-device|catalog|palette|bench> [--check]"
             );
             Ok(())
         }

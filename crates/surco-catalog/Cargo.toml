@@ -1,6 +1,6 @@
 [package]
 name = "surco-catalog"
-description = "Single canonical catalog of Surco document, region, prompt, and application stories."
+description = "Canonical catalog of Surco design system tokens and portable document specimens."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
