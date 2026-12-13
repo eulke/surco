@@ -9,9 +9,7 @@ use surco_catalog::{Section, Specimen, catalog};
 use surco_core::doc::{Block, Document};
 use surco_core::text::RichText;
 use surco_html::{Page, document_css, escape_html, static_page_csp_meta};
-use surco_tokens::export::{
-    CssExportOptions, export_default_css_bundle, export_default_dtcg_json, export_default_ts_tokens,
-};
+use surco_tokens::export::{export_default_dtcg_json, export_default_ts_tokens};
 
 /// Summary returned by [`export_static`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,12 +23,9 @@ pub struct ExportSummary {
 pub fn export_static(out_dir: &Path) -> io::Result<ExportSummary> {
     fs::create_dir_all(out_dir)?;
 
-    let combined_css = format!(
-        "{}\n\n{}\n",
-        export_default_css_bundle(&CssExportOptions::default()),
-        document_css()
-    );
-    fs::write(out_dir.join("surco.css"), combined_css.as_bytes())?;
+    // `document_css()` already bundles the complete default CSS custom-property tokens.
+    let css = document_css();
+    fs::write(out_dir.join("surco.css"), css.as_bytes())?;
     fs::write(
         out_dir.join("surco.tokens.json"),
         export_default_dtcg_json().as_bytes(),

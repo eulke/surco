@@ -674,3 +674,38 @@ fn markdown_edge_cases_utf8_escapes_commonmark_and_linear_time() {
         assert_eq!(parse_inline(&payload).plain_text().len(), payload.len());
     }
 }
+
+#[test]
+fn elevated_horizontal_back_edge_centers_label_along_elevated_span() {
+    let spec = GraphSpec::new()
+        .direction(GraphDirection::Right)
+        .node(GraphNode::new("a", "Step A"))
+        .node(GraphNode::new("b", "Step B"))
+        .edge(GraphEdge::new("a", "b"))
+        .edge(
+            GraphEdge::new("b", "a")
+                .role(EdgeRole::LoopBack)
+                .kind(EdgeKind::Dotted)
+                .label("retry"),
+        );
+
+    let layout = layout_graph(&spec, &DefaultProportionalMetrics::default());
+    let back = layout
+        .edges
+        .iter()
+        .find(|e| e.from == "b" && e.to == "a")
+        .expect("back edge");
+    assert!(
+        back.waypoints.len() >= 4,
+        "expected elevated back-edge polyline with >=4 points: {:?}",
+        back.waypoints
+    );
+    let label_rect = back.label_rect.expect("back-edge label rect");
+    let expected_mid_y = (back.waypoints[1].1 + back.waypoints[2].1) * 0.5;
+    let label_center_y = label_rect.y + label_rect.height * 0.5;
+    assert!(
+        (label_center_y - expected_mid_y).abs() < 24.0,
+        "back-edge label center_y={label_center_y} should track elevated span y={expected_mid_y} (rect={label_rect:?}, pts={:?})",
+        back.waypoints
+    );
+}

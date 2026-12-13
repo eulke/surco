@@ -23,8 +23,8 @@
 
 ␛[0;38;2;148;152;161m───────────────────────────────────────── Typography Roles ─────────────────────────────────────────␛[0m
 
-␛[0;1;38;2;237;240;246mTitle role — crisp structural hierarchy␛[0m
+␛[0;1;38;2;237;240;246mTitle role - crisp structural hierarchy␛[0m
 
-␛[0;38;2;211;214;221mBody role — comfortable reading cadence across ANSI terminals, Markdown, and static HTML.␛[0m
+␛[0;38;2;211;214;221mBody role - comfortable reading cadence across ANSI terminals, Markdown, and static HTML.␛[0m
 
-␛[0;38;2;148;152;161mCaption role — secondary metadata and timestamps.␛[0m
+␛[0;38;2;148;152;161mCaption role - secondary metadata and timestamps.␛[0m

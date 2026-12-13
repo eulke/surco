@@ -525,12 +525,9 @@ dependencies = [
  "surco-core",
  "surco-html",
  "surco-markdown",
- "surco-term",
  "surco-test",
  "surco-tokens",
- "surco-tty",
  "tempfile",
- "vt100",
 ]
 
 [[package]]

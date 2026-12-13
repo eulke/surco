@@ -189,7 +189,7 @@ fn run_show(
             print!("{}", ascii_term.draw(&doc));
         }
         ShowFormat::Markdown => {
-            print!("{}", surco_markdown::page(&doc));
+            println!("{}", surco_markdown::page(&doc));
         }
         ShowFormat::Html => {
             print!(

@@ -57,6 +57,22 @@ mod tests {
         assert_eq!(env.cols(), 160);
         assert_eq!(env.color_depth(true, ColorWhen::Auto), ColorDepth::Plain);
         assert_ne!(env.color_depth(true, ColorWhen::Always), ColorDepth::Plain);
+
+        // Piped stdout + TTY stderr preserves stderr truecolor unless NO_COLOR/CLICOLOR=0.
+        let piped = TerminalEnv::from_lookup(
+            |key| match key {
+                "COLORTERM" => Some("truecolor".into()),
+                _ => None,
+            },
+            &EnvNames::SURCO,
+            false,
+            true,
+        );
+        assert_eq!(piped.color_depth(false, ColorWhen::Auto), ColorDepth::Plain);
+        assert_eq!(
+            piped.color_depth(true, ColorWhen::Auto),
+            ColorDepth::Truecolor
+        );
     }
 
     #[test]
@@ -135,6 +151,61 @@ mod tests {
         assert_eq!(lines.len(), 2, "expected 2 deduplicated lines: {text:?}");
         assert!(lines[0].contains("build"));
         assert!(lines[1].contains("ready"));
+    }
+
+    #[test]
+    fn interactive_live_region_restores_cursor_on_clear_finish_and_drop() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let frame = Document::new().with(Block::paragraph(RichText::plain("working")));
+
+        // 1. finish() restores cursor visibility.
+        let mut live = LiveRegion::new(
+            Vec::<u8>::new(),
+            80,
+            Theme::dark(),
+            ColorDepth::Truecolor,
+            GlyphSet::Unicode,
+            false,
+            true,
+        );
+        live.update(&frame).unwrap();
+        let finished = live
+            .finish(&Document::new().with(Block::paragraph(RichText::plain("done"))))
+            .unwrap();
+        let finished_str = String::from_utf8(finished).unwrap();
+        assert!(finished_str.contains(surco_tty::HIDE_CURSOR));
+        assert!(finished_str.contains(surco_tty::SHOW_CURSOR));
+
+        // 2. drop() without finish() still restores cursor visibility.
+        let shared = SharedBuf::default();
+        {
+            let mut dropped = LiveRegion::new(
+                shared.clone(),
+                80,
+                Theme::dark(),
+                ColorDepth::Truecolor,
+                GlyphSet::Unicode,
+                false,
+                true,
+            );
+            dropped.update(&frame).unwrap();
+        }
+        let dropped_str = String::from_utf8(shared.0.lock().unwrap().clone()).unwrap();
+        assert!(dropped_str.contains(surco_tty::HIDE_CURSOR));
+        assert!(dropped_str.contains(surco_tty::SHOW_CURSOR));
     }
 
     #[cfg(feature = "clap")]

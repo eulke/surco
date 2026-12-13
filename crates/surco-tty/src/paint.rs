@@ -7,10 +7,12 @@
 use core::fmt::Write;
 
 use surco_core::{Link, Target};
-use surco_term::{Ansi16, CellGrid, ColorDepth, ResolvedTermStyle, TermColor, resolve_cell_style};
+use surco_term::{CellGrid, ColorDepth, ResolvedTermStyle, TermColor, resolve_cell_style};
 use surco_tokens::Theme;
 
-use crate::control::{CLEAR_LINE, OSC8_CLOSE, SYNC_BEGIN, SYNC_END, move_to, osc8_open};
+use crate::control::{
+    CLEAR_DOWN, CLEAR_LINE, OSC8_CLOSE, SYNC_BEGIN, SYNC_END, move_to, osc8_open,
+};
 
 /// Resets SGR attributes (`ESC [ 0 m`).
 pub const SGR_RESET: &str = "\x1b[0m";
@@ -45,7 +47,8 @@ pub fn render_ansi_lines(
 ) -> Vec<String> {
     let mut lines = Vec::with_capacity(usize::from(grid.height()));
     for y in 0..grid.height() {
-        lines.push(render_row(grid, y, theme, depth, hyperlinks));
+        let (line, _) = render_row(grid, y, theme, depth, hyperlinks);
+        lines.push(line);
     }
     lines
 }
@@ -102,7 +105,8 @@ pub fn extract_row_link_spans(grid: &CellGrid, y: u16) -> Vec<LinkSpan> {
 }
 
 /// Renders an incremental synchronized full-screen frame (`BSU`..`ESU`),
-/// repainting only rows that changed compared to `prev`.
+/// repainting only rows that changed compared to `prev` and clearing any
+/// trailing rows if the grid shrank vertically.
 #[must_use]
 pub fn render_synchronized_frame(
     grid: &CellGrid,
@@ -122,8 +126,20 @@ pub fn render_synchronized_frame(
             continue;
         }
         out.push_str(&move_to(0, y));
-        out.push_str(&render_row(grid, y, theme, depth, hyperlinks));
-        out.push_str(CLEAR_LINE);
+        let (line, filled_width) = render_row(grid, y, theme, depth, hyperlinks);
+        out.push_str(&line);
+        // Only emit EL (`\x1b[K`) when the row stopped before the final column;
+        // on full-width rows the cursor sits on column `width - 1` in pending-wrap
+        // state, where EL 0 would erase the rightmost cell.
+        if !filled_width {
+            out.push_str(CLEAR_LINE);
+        }
+    }
+    if let Some(prev_grid) = prev
+        && prev_grid.height() > grid.height()
+    {
+        out.push_str(&move_to(0, grid.height()));
+        out.push_str(CLEAR_DOWN);
     }
     out.push_str(SYNC_END);
     out
@@ -135,9 +151,9 @@ fn render_row(
     theme: &Theme,
     depth: ColorDepth,
     hyperlinks: bool,
-) -> String {
+) -> (String, bool) {
     let Some(row) = grid.row(y) else {
-        return String::new();
+        return (String::new(), false);
     };
     let use_links = hyperlinks && depth != ColorDepth::Plain;
 
@@ -155,6 +171,7 @@ fn render_row(
             break;
         }
     }
+    let filled_width = !row.is_empty() && end == row.len();
 
     let mut out = String::with_capacity(end + 32);
     let mut active_style = ResolvedTermStyle::default();
@@ -195,7 +212,7 @@ fn render_row(
     if active_style != ResolvedTermStyle::default() {
         out.push_str(SGR_RESET);
     }
-    out
+    (out, filled_width)
 }
 
 /// Formats an SGR escape sequence for `style` (or empty string if default / `Plain`).
@@ -230,6 +247,9 @@ fn write_sgr_transition(out: &mut String, style: ResolvedTermStyle, depth: Color
     if style.underline {
         out.push_str(";4");
     }
+    if style.reverse {
+        out.push_str(";7");
+    }
     if style.strikethrough {
         out.push_str(";9");
     }
@@ -242,7 +262,11 @@ fn write_color_param(out: &mut String, color: TermColor, is_bg: bool) {
     match color {
         TermColor::Default => {}
         TermColor::Ansi16(slot) => {
-            let code = ansi16_code(slot, is_bg);
+            let code = if is_bg {
+                slot.sgr_bg_code()
+            } else {
+                slot.sgr_fg_code()
+            };
             let _ = write!(out, ";{code}");
         }
         TermColor::Ansi256(idx) => {
@@ -254,28 +278,6 @@ fn write_color_param(out: &mut String, color: TermColor, is_bg: bool) {
             let _ = write!(out, ";{prefix};2;{r};{g};{b}");
         }
     }
-}
-
-const fn ansi16_code(slot: Ansi16, is_bg: bool) -> u8 {
-    let fg = match slot {
-        Ansi16::Black => 30,
-        Ansi16::Red => 31,
-        Ansi16::Green => 32,
-        Ansi16::Yellow => 33,
-        Ansi16::Blue => 34,
-        Ansi16::Magenta => 35,
-        Ansi16::Cyan => 36,
-        Ansi16::White => 37,
-        Ansi16::BrightBlack => 90,
-        Ansi16::BrightRed => 91,
-        Ansi16::BrightGreen => 92,
-        Ansi16::BrightYellow => 93,
-        Ansi16::BrightBlue => 94,
-        Ansi16::BrightMagenta => 95,
-        Ansi16::BrightCyan => 96,
-        Ansi16::BrightWhite => 97,
-    };
-    if is_bg { fg + 10 } else { fg }
 }
 
 /// Resolves a typed [`Link`] into a terminal OSC 8 URL, or `None` for
@@ -436,5 +438,47 @@ mod tests {
         assert!(frame.ends_with(SYNC_END));
         assert!(!frame.contains("same"));
         assert!(frame.contains("new"));
+
+        // Full-width row must NOT append CLEAR_LINE (which would erase the rightmost cell).
+        let mut full = CellGrid::new(6, 1);
+        let _ = full.write_str(0, 0, 6, "+----+", CellStyle::plain(), None);
+        let full_frame =
+            render_synchronized_frame(&full, None, &theme, ColorDepth::Truecolor, false);
+        assert!(
+            !full_frame.contains(CLEAR_LINE),
+            "full-width row must not emit CLEAR_LINE: {full_frame:?}"
+        );
+
+        // Shrinking vertically clears trailing rows below the new height.
+        let shrink =
+            render_synchronized_frame(&full, Some(&b), &theme, ColorDepth::Truecolor, false);
+        assert!(shrink.contains(CLEAR_DOWN));
+    }
+
+    #[test]
+    fn ansi16_selection_and_reverse_emit_sgr_reverse() {
+        let theme = Theme::dark();
+        let mut grid = CellGrid::new(10, 1);
+        let _ = grid.write_str(
+            0,
+            0,
+            10,
+            "picked",
+            CellStyle::plain().bg(surco_term::CellBg::ControlSelected),
+            None,
+        );
+        let ansi16 = render_ansi(&grid, &theme, ColorDepth::Ansi16, false);
+        assert!(
+            ansi16.contains(";7"),
+            "ANSI-16 ControlSelected must emit SGR reverse (;7): {ansi16:?}"
+        );
+        let rev = sgr_sequence(
+            ResolvedTermStyle {
+                reverse: true,
+                ..ResolvedTermStyle::default()
+            },
+            ColorDepth::Truecolor,
+        );
+        assert_eq!(rev, "\x1b[0;7m");
     }
 }

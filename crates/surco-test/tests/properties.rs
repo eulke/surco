@@ -196,3 +196,26 @@ fn rects_overlap(a: (f32, f32, f32, f32), b: (f32, f32, f32, f32)) -> bool {
     let eps = 0.01;
     a.0 + eps < b.0 + b.2 && b.0 + eps < a.0 + a.2 && a.1 + eps < b.1 + b.3 && b.1 + eps < a.1 + a.3
 }
+
+#[test]
+fn synchronized_frame_preserves_rightmost_column_of_full_width_rows_in_vt100() {
+    use std::num::NonZeroU16;
+    use surco_term::{CellGrid, CellStyle};
+    use surco_tty::render_synchronized_frame;
+
+    let theme = Theme::dark();
+    let mut grid = CellGrid::new(12, 2);
+    let _ = grid.write_str(0, 0, 12, "+----------+", CellStyle::plain(), None);
+    let _ = grid.write_str(0, 1, 12, "| full-row |", CellStyle::plain(), None);
+
+    let bytes = render_synchronized_frame(&grid, None, &theme, ColorDepth::Truecolor, false);
+    let mut vt = vt100::Parser::new(
+        NonZeroU16::new(2).expect("rows"),
+        NonZeroU16::new(12).expect("cols"),
+        0,
+    );
+    vt.process(bytes.as_bytes());
+    let rows: Vec<String> = vt.screen().rows(0, 12).collect();
+    assert_eq!(rows[0], "+----------+");
+    assert_eq!(rows[1], "| full-row |");
+}

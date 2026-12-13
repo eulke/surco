@@ -440,7 +440,16 @@ fn enter_modes(
     }
     let seq = build_enter_sequences(options);
     let mut out = stdout();
-    let write_res = out.write_all(seq.as_bytes()).and_then(|()| out.flush());
+    let write_res = out
+        .write_all(seq.as_bytes())
+        .and_then(|()| out.flush())
+        .and_then(|()| {
+            if options.sgr_mouse {
+                platform::enable_mouse_capture()
+            } else {
+                Ok(())
+            }
+        });
     {
         let mut guard = active.lock().unwrap_or_else(PoisonError::into_inner);
         guard.alt_screen = options.alt_screen;
@@ -470,6 +479,9 @@ fn leave_modes(active: &Mutex<ActiveModes>, title: &WindowTitle) -> io::Result<(
     let mut out = stdout();
     let seq = build_leave_sequences(snapshot);
     let mut steps = vec![out.write_all(seq.as_bytes()), title.given_back(&mut out)];
+    if snapshot.sgr_mouse {
+        steps.push(platform::disable_mouse_capture());
+    }
     if snapshot.alt_screen {
         steps.push(out.write_all(ALT_SCREEN_OFF.as_bytes()));
     }
@@ -487,6 +499,7 @@ pub struct InlineRegion {
     found: Option<Arc<PanicHook>>,
     drawn_rows: usize,
     cursor_row: usize,
+    cursor_hidden: bool,
 }
 
 impl InlineRegion {
@@ -511,6 +524,7 @@ impl InlineRegion {
             found: Some(found),
             drawn_rows: 0,
             cursor_row: 0,
+            cursor_hidden: true,
         })
     }
 
@@ -523,6 +537,7 @@ impl InlineRegion {
             found: None,
             drawn_rows: 0,
             cursor_row: 0,
+            cursor_hidden: false,
         }
     }
 
@@ -555,8 +570,10 @@ impl InlineRegion {
             frame.push_str(&right(col));
             frame.push_str(SHOW_CURSOR);
             self.cursor_row = clamped_row;
+            self.cursor_hidden = false;
         } else {
             self.cursor_row = last_row;
+            self.cursor_hidden = true;
         }
         frame.push_str(SYNC_END);
         out.write_all(frame.as_bytes())?;
@@ -565,35 +582,54 @@ impl InlineRegion {
         Ok(())
     }
 
-    /// Erases the currently drawn region and leaves the cursor at its top row.
+    /// Erases the currently drawn region, restores cursor visibility if hidden,
+    /// and leaves the cursor at its top row.
     pub fn clear(&mut self, out: &mut impl Write) -> io::Result<()> {
-        if self.drawn_rows == 0 {
+        if self.drawn_rows == 0 && !self.cursor_hidden {
             return Ok(());
         }
         let mut seq = String::new();
-        seq.push('\r');
-        seq.push_str(&up(self.cursor_row));
-        seq.push_str(CLEAR_DOWN);
+        if self.drawn_rows > 0 {
+            seq.push('\r');
+            seq.push_str(&up(self.cursor_row));
+            seq.push_str(CLEAR_DOWN);
+        }
+        if self.cursor_hidden {
+            seq.push_str(SHOW_CURSOR);
+        }
         out.write_all(seq.as_bytes())?;
         out.flush()?;
         self.drawn_rows = 0;
         self.cursor_row = 0;
+        self.cursor_hidden = false;
+        Ok(())
+    }
+
+    /// Restores cursor visibility on `out` if hidden by an earlier [`Self::draw`].
+    pub fn show_cursor_if_hidden(&mut self, out: &mut impl Write) -> io::Result<()> {
+        if self.cursor_hidden {
+            out.write_all(SHOW_CURSOR.as_bytes())?;
+            out.flush()?;
+            self.cursor_hidden = false;
+        }
         Ok(())
     }
 
     /// Suspends the process on `Ctrl+Z` (Unix `SIGTSTP`), clearing the inline
-    /// region and restoring terminal modes before stopping, then reclaiming raw
-    /// mode and bracketed paste upon resume. No-op on Windows or passive regions.
+    /// region and restoring cursor visibility (plus raw mode when interactive)
+    /// before stopping, then reclaiming raw mode upon resume. No-op on Windows.
     pub fn suspend(&mut self, out: &mut impl Write) -> io::Result<()> {
         #[cfg(unix)]
         {
-            if !self.raw {
-                return Ok(());
-            }
             self.clear(out)?;
-            release_inline(true)?;
-            platform::suspend_self()?;
-            hold_inline()?;
+            if self.raw {
+                release_inline(true)?;
+                platform::suspend_self()?;
+                hold_inline()?;
+                self.cursor_hidden = true;
+            } else {
+                platform::suspend_self()?;
+            }
             Ok(())
         }
         #[cfg(not(unix))]
@@ -904,8 +940,17 @@ mod platform {
     pub(super) fn terminal_size() -> io::Result<(u16, u16)> {
         let ws = tcgetwinsize(io::stdout())
             .or_else(|_| tcgetwinsize(io::stdin()))
+            .or_else(|_| tcgetwinsize(io::stderr()))
             .map_err(io::Error::from)?;
         Ok((ws.ws_col, ws.ws_row))
+    }
+
+    pub(super) fn enable_mouse_capture() -> io::Result<()> {
+        Ok(())
+    }
+
+    pub(super) fn disable_mouse_capture() -> io::Result<()> {
+        Ok(())
     }
 
     pub(super) fn suspend_self() -> io::Result<()> {
@@ -974,6 +1019,13 @@ mod platform {
                 while !stopped.load(Ordering::SeqCst) {
                     if pause_thread.park_if_requested() {
                         drain_pipe(&mut wake_read);
+                        if register_sigwinch
+                            && let Ok(size) = terminal_size()
+                            && size != last_size
+                        {
+                            last_size = size;
+                            sink(TtyEvent::Resize(size.0, size.1));
+                        }
                         continue;
                     }
                     // Flush queued parsed events first.
@@ -1164,9 +1216,9 @@ mod platform {
     use std::time::Duration;
 
     use crossterm::event::{
-        Event as CtEvent, KeyCode as CtKeyCode, KeyEvent as CtKeyEvent, KeyEventKind,
-        KeyModifiers as CtModifiers, MouseButton as CtMouseButton, MouseEvent as CtMouseEvent,
-        MouseEventKind as CtMouseKind,
+        DisableMouseCapture, EnableMouseCapture, Event as CtEvent, KeyCode as CtKeyCode,
+        KeyEvent as CtKeyEvent, KeyEventKind, KeyModifiers as CtModifiers,
+        MouseButton as CtMouseButton, MouseEvent as CtMouseEvent, MouseEventKind as CtMouseKind,
     };
 
     use super::{PauseGate, Reader, StopHandle};
@@ -1175,6 +1227,7 @@ mod platform {
     };
 
     const WINDOWS_POLL_SLICE: Duration = Duration::from_millis(25);
+    const MAX_PASTE_BYTES: usize = 1024 * 1024;
 
     pub(super) fn enable_raw_mode() -> io::Result<()> {
         crossterm::terminal::enable_raw_mode()
@@ -1182,6 +1235,14 @@ mod platform {
 
     pub(super) fn disable_raw_mode() -> io::Result<()> {
         crossterm::terminal::disable_raw_mode()
+    }
+
+    pub(super) fn enable_mouse_capture() -> io::Result<()> {
+        crossterm::execute!(io::stdout(), EnableMouseCapture)
+    }
+
+    pub(super) fn disable_mouse_capture() -> io::Result<()> {
+        crossterm::execute!(io::stdout(), DisableMouseCapture)
     }
 
     pub(super) fn terminal_size() -> io::Result<(u16, u16)> {
@@ -1261,11 +1322,23 @@ mod platform {
         mods
     }
 
+    fn cap_utf8_paste(mut text: String) -> String {
+        if text.len() <= MAX_PASTE_BYTES {
+            return text;
+        }
+        let mut cut = MAX_PASTE_BYTES;
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text
+    }
+
     fn map_crossterm(ev: CtEvent) -> Option<TtyEvent> {
         match ev {
             CtEvent::Key(key) => map_key(key),
             CtEvent::Mouse(mouse) => map_mouse(mouse).map(TtyEvent::Mouse),
-            CtEvent::Paste(text) => Some(TtyEvent::Paste(text)),
+            CtEvent::Paste(text) => Some(TtyEvent::Paste(cap_utf8_paste(text))),
             CtEvent::Resize(cols, rows) => Some(TtyEvent::Resize(cols, rows)),
             CtEvent::FocusGained => Some(TtyEvent::FocusGained),
             CtEvent::FocusLost => Some(TtyEvent::FocusLost),

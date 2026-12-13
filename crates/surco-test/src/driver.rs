@@ -243,6 +243,7 @@ impl PtyDriver {
 impl Drop for PtyDriver {
     fn drop(&mut self) {
         let _ = self.child.kill();
+        let _ = self.child.wait();
         self.close_handles();
     }
 }

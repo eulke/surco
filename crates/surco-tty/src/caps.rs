@@ -111,6 +111,9 @@ pub struct TerminalCaps {
     pub reduced_motion: bool,
     /// Whether `TERM=dumb` was observed.
     pub is_dumb: bool,
+    color_suppressed: bool,
+    color_forced: bool,
+    color_off: bool,
 }
 
 impl TerminalCaps {
@@ -158,8 +161,8 @@ impl TerminalCaps {
             .as_deref()
             .is_some_and(|t| t.eq_ignore_ascii_case("dumb"));
         let no_color = get("NO_COLOR").is_some();
-        let clicolor_force = get("CLICOLOR_FORCE").is_some_and(|v| v != "0");
-        let clicolor_off = get("CLICOLOR").is_some_and(|v| v == "0");
+        let clicolor_force = get("CLICOLOR_FORCE").is_some_and(|v| v.trim() != "0");
+        let clicolor_off = get("CLICOLOR").is_some_and(|v| v.trim() == "0");
         let look = parse_look(get(names.look).as_deref());
         let colorterm = get("COLORTERM");
         let ground = ground_of(get("COLORFGBG").as_deref());
@@ -172,7 +175,8 @@ impl TerminalCaps {
             Some(LookChoice::Plain) | None => native_depth,
         };
 
-        let auto_colored = if look == Some(LookChoice::Plain) || no_color {
+        let color_suppressed = look == Some(LookChoice::Plain) || no_color;
+        let auto_colored = if color_suppressed {
             false
         } else if clicolor_force {
             true
@@ -241,6 +245,25 @@ impl TerminalCaps {
             glyphs,
             reduced_motion,
             is_dumb,
+            color_suppressed,
+            color_forced: clicolor_force,
+            color_off: clicolor_off,
+        }
+    }
+
+    /// Computes the effective auto-policy [`ColorDepth`] for any target stream
+    /// (`stream_is_tty` indicates whether that specific stream is a TTY),
+    /// preserving `NO_COLOR`, `SURCO_LOOK=plain`, `CLICOLOR=0`, `CLICOLOR_FORCE`,
+    /// and `TERM=dumb` faithfully even when stdout is piped and stderr is a TTY.
+    #[must_use]
+    pub const fn color_depth_for(&self, stream_is_tty: bool) -> ColorDepth {
+        if self.color_suppressed {
+            return ColorDepth::Plain;
+        }
+        if self.color_forced || (stream_is_tty && !self.color_off && !self.is_dumb) {
+            self.forced_color_depth
+        } else {
+            ColorDepth::Plain
         }
     }
 }
@@ -299,7 +322,7 @@ fn detect_hyperlinks(
     get: &mut impl FnMut(&str) -> Option<String>,
     hyperlinks_var: &str,
 ) -> HyperlinkPolicy {
-    match get(hyperlinks_var).as_deref() {
+    match get(hyperlinks_var).as_deref().map(str::trim) {
         Some("1") => return HyperlinkPolicy::Forced,
         Some("0") => return HyperlinkPolicy::Refused,
         _ => {}
@@ -430,6 +453,41 @@ mod tests {
         assert!(custom.hyperlinks);
         assert_eq!(custom.glyphs, GlyphSet::Ascii);
         assert!(custom.reduced_motion);
+    }
+
+    #[test]
+    fn color_depth_for_handles_piped_stdout_with_tty_stderr_and_clicolor_force() {
+        // Stdout piped, stderr is a TTY -> stderr keeps truecolor while stdout is Plain.
+        let piped_out = TerminalCaps::from_lookup(
+            lookup_from(&[("COLORTERM", "truecolor")]),
+            &EnvNames::SURCO,
+            false,
+            true,
+            Some((100, 30)),
+        );
+        assert_eq!(piped_out.color_depth_for(false), ColorDepth::Plain);
+        assert_eq!(piped_out.color_depth_for(true), ColorDepth::Truecolor);
+
+        // NO_COLOR suppresses both stdout and stderr.
+        let no_color = TerminalCaps::from_lookup(
+            lookup_from(&[("COLORTERM", "truecolor"), ("NO_COLOR", "1")]),
+            &EnvNames::SURCO,
+            false,
+            true,
+            Some((100, 30)),
+        );
+        assert_eq!(no_color.color_depth_for(true), ColorDepth::Plain);
+
+        // CLICOLOR_FORCE enables color on piped streams unless NO_COLOR is set.
+        let forced = TerminalCaps::from_lookup(
+            lookup_from(&[("COLORTERM", "truecolor"), ("CLICOLOR_FORCE", "1")]),
+            &EnvNames::SURCO,
+            true,
+            false,
+            Some((100, 30)),
+        );
+        assert_eq!(forced.color_depth_for(false), ColorDepth::Truecolor);
+        assert_eq!(forced.color_depth_for(true), ColorDepth::Truecolor);
     }
 
     #[test]

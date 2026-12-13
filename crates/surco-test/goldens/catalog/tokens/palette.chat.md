@@ -27,8 +27,8 @@ Zero-dependency design tokens verified against nine automated WCAG invariants.
 
 *Typography Roles*
 
-Title role — crisp structural hierarchy
+Title role - crisp structural hierarchy
 
-Body role — comfortable reading cadence across ANSI terminals, Markdown, and static HTML.
+Body role - comfortable reading cadence across ANSI terminals, Markdown, and static HTML.
 
-Caption role — secondary metadata and timestamps.
+Caption role - secondary metadata and timestamps.

@@ -18,8 +18,6 @@ path = "src/main.rs"
 [dependencies]
 surco-tokens.workspace = true
 surco-core.workspace = true
-surco-term.workspace = true
-surco-tty.workspace = true
 surco-catalog.workspace = true
 surco-cli = { workspace = true, features = ["clap"] }
 surco-markdown.workspace = true
@@ -30,7 +28,6 @@ clap = { workspace = true, features = ["color", "help", "usage", "error-context"
 surco-test.workspace = true
 tempfile.workspace = true
 portable-pty.workspace = true
-vt100.workspace = true
 
 [lints]
 workspace = true

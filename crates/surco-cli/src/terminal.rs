@@ -142,7 +142,13 @@ impl Terminal {
             .glyphs(self.glyphs);
         let grid = render_document(doc, &opts);
         if self.color_depth == ColorDepth::Plain {
-            render_plain(&grid).lines().map(ToOwned::to_owned).collect()
+            if grid.height() == 0 {
+                return Vec::new();
+            }
+            render_plain(&grid)
+                .split('\n')
+                .map(ToOwned::to_owned)
+                .collect()
         } else {
             render_ansi_lines(&grid, &self.theme, self.color_depth, self.hyperlinks)
         }

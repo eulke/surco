@@ -1184,15 +1184,17 @@ fn strip_markdown(md: &str) -> String {
     let mut open_fence: Option<(char, usize)> = None;
     for raw in md.lines() {
         let trimmed = raw.trim();
+        let (_, body) = strip_blockquote_prefix(raw);
+        let body_trimmed = body.trim();
         if let Some((marker, count)) = open_fence {
-            if is_closing_fence(trimmed, marker, count) {
+            if is_closing_fence(body_trimmed, marker, count) {
                 open_fence = None;
             } else {
-                out_lines.push(raw.to_string());
+                out_lines.push(body.to_string());
             }
             continue;
         }
-        if let Some(opened) = parse_opening_fence(trimmed) {
+        if let Some(opened) = parse_opening_fence(body_trimmed) {
             open_fence = Some((opened.marker, opened.count));
             continue;
         }
@@ -1762,6 +1764,48 @@ mod tests {
         ] {
             let stripped = strip_inline_markup(&payload);
             assert!(!stripped.is_empty());
+        }
+    }
+
+    #[test]
+    fn chat_splits_codeblock_nested_inside_callout_with_balanced_blockquoted_fences_and_clean_plain()
+     {
+        let lines: Vec<CodeLine> = (1..=12)
+            .map(|i| CodeLine::new(format!("let value_{i} = compute({i});")))
+            .collect();
+        let doc = Document::new().with(Block::Callout {
+            tone: Tone::Info,
+            icon: None,
+            title: Some(RichText::plain("Build snippet")),
+            body: vec![Block::CodeBlock {
+                title: None,
+                caption: None,
+                language: Some(String::from("rust")),
+                lines,
+            }],
+        });
+
+        let msgs = chat(&doc, Limits::new(140, 140));
+        assert!(msgs.len() >= 2, "expected multiple split chunks: {msgs:?}");
+        for msg in &msgs {
+            assert!(msg.markdown.chars().count() <= 140);
+            assert!(msg.plain.chars().count() <= 140);
+            let fence_count = msg
+                .markdown
+                .lines()
+                .filter(|l| strip_blockquote_prefix(l).1.trim_start().starts_with("```"))
+                .count();
+            assert_eq!(
+                fence_count % 2,
+                0,
+                "unbalanced blockquoted code fences in chunk:\n{}",
+                msg.markdown
+            );
+            assert!(
+                !msg.plain.contains("```"),
+                "plain text must not leak fence backticks from blockquoted code:\n{}",
+                msg.plain
+            );
         }
     }
 }

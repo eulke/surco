@@ -371,7 +371,10 @@ pub fn check_catalog(root: &Path) -> Result<(), String> {
     // 1. Collect every variant declared inside `pub enum Block { ... }` in `surco-core/src/doc.rs`.
     let mut block_variants = BTreeSet::new();
     let doc_rs = root.join("crates/surco-core/src/doc.rs");
-    if doc_rs.is_file() {
+    if !doc_rs.is_file() {
+        return Err(format!("missing {}", doc_rs.display()));
+    }
+    {
         let content = fs::read_to_string(&doc_rs).map_err(|e| e.to_string())?;
         let prod = non_test_prefix(&content);
         let mut in_block_enum = false;
@@ -453,6 +456,15 @@ pub fn check_catalog(root: &Path) -> Result<(), String> {
     }
 
     let mut errors = Vec::new();
+    if block_variants.is_empty() {
+        errors.push(
+            "parsed zero variants from `pub enum Block` in crates/surco-core/src/doc.rs"
+                .to_string(),
+        );
+    }
+    if specimen_ids.is_empty() {
+        errors.push("parsed zero specimens from crates/surco-catalog/src".to_string());
+    }
     for variant in &block_variants {
         if !covered_blocks.contains(variant) {
             errors.push(format!(
@@ -463,7 +475,12 @@ pub fn check_catalog(root: &Path) -> Result<(), String> {
 
     // 3. Verify every specimen owns goldens and no orphan catalog golden exists.
     let goldens_dir = root.join("crates/surco-test/goldens/catalog");
-    if goldens_dir.is_dir() && !specimen_ids.is_empty() {
+    if !goldens_dir.is_dir() {
+        errors.push(format!(
+            "missing catalog goldens directory at {}",
+            goldens_dir.display()
+        ));
+    } else if !specimen_ids.is_empty() {
         let mut golden_files = Vec::new();
         collect_all_files(&goldens_dir, &mut golden_files);
         let mut seen_specimens = BTreeSet::new();

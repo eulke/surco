@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 
 use surco_tokens::{Oklch, Rgb, Rgba, Syntax, Theme, Tone};
 
-/// Terminal color capability level (replaces legacy `surco_tokens::Layer`).
+/// Terminal color capability level.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ColorDepth {
     /// Monochrome plain output (no foreground or background colors).

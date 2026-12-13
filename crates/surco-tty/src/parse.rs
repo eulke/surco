@@ -364,7 +364,7 @@ fn parse_escape(buf: &[u8], wait_utf8: bool, wait_esc: bool) -> ParseStep {
             if wait_esc && buf.len() < MAX_OSC_BYTES {
                 ParseStep::NeedMore
             } else {
-                ParseStep::Skip(2)
+                ParseStep::Skip(buf.len().min(MAX_OSC_BYTES))
             }
         }
         b'\x1a' => ParseStep::Event(
@@ -487,7 +487,7 @@ fn parse_sgr_mouse(params: &str, is_press: bool, consumed: usize) -> ParseStep {
     let Some(cy) = parts.next().and_then(|s| s.parse::<u16>().ok()) else {
         return ParseStep::Skip(consumed);
     };
-    if parts.next().is_some() || cx == 0 || cy == 0 {
+    if parts.next().is_some() || cx == 0 || cy == 0 || (cb & !0x7f) != 0 {
         return ParseStep::Skip(consumed);
     }
 
@@ -830,6 +830,10 @@ mod tests {
                 }),
             ]
         );
+        // Extra mouse buttons (cb >= 128) must be skipped rather than misparsed as Left/Right.
+        assert_eq!(decode(b"\x1b[<128;5;5M\x1b[<160;5;5M"), vec![]);
+        // Unterminated OSC payload must be skipped completely on timeout without leaking keystrokes.
+        assert_eq!(decode(b"\x1b]2;unterminated-title"), vec![]);
     }
 
     #[test]

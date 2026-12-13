@@ -8,10 +8,11 @@ use surco_tokens::Theme;
 use surco_tty::{InlineRegion, render_ansi_lines};
 
 /// Draws progress updates of a [`Document`] in place on an interactive
-/// terminal, deduplicating identical [`CellGrid`] frames and degrading cleanly
-/// to appended lines on pipes or `TERM=dumb`.
+/// terminal, deduplicating identical [`CellGrid`] frames, restoring cursor
+/// visibility on [`clear`](Self::clear), [`finish`](Self::finish), and [`Drop`],
+/// and degrading cleanly to appended lines on pipes or `TERM=dumb`.
 pub struct LiveRegion<W: Write> {
-    out: W,
+    out: Option<W>,
     width: u16,
     theme: Theme,
     color_depth: ColorDepth,
@@ -39,7 +40,7 @@ impl<W: Write> LiveRegion<W> {
         interactive: bool,
     ) -> Self {
         Self {
-            out,
+            out: Some(out),
             width,
             theme,
             color_depth,
@@ -74,57 +75,86 @@ impl<W: Write> LiveRegion<W> {
         }
         let painted = self.paint_lines(&grid);
         self.last_grid = Some(grid);
+        let Some(out) = self.out.as_mut() else {
+            return Ok(());
+        };
         if self.interactive {
-            self.region.draw(&mut self.out, &painted, None)
+            self.region.draw(out, &painted, None)
         } else {
             let joined = painted.join("\n");
             if !joined.is_empty() {
-                writeln!(self.out, "{joined}")?;
-                self.out.flush()?;
+                writeln!(out, "{joined}")?;
+                out.flush()?;
             }
             Ok(())
         }
     }
 
-    /// Clears the live region on interactive terminals (no-op on pipes).
+    /// Clears the live region and restores cursor visibility on interactive
+    /// terminals (no-op on pipes).
     pub fn clear(&mut self) -> io::Result<()> {
-        if self.interactive {
-            self.region.clear(&mut self.out)?;
+        if self.interactive
+            && let Some(out) = self.out.as_mut()
+        {
+            self.region.clear(out)?;
         }
         self.last_grid = None;
         Ok(())
     }
 
     /// Suspends the process on `Ctrl+Z` (Unix `SIGTSTP`), clearing the inline
-    /// region and restoring terminal modes cleanly before stopping.
+    /// region and restoring cursor visibility before stopping.
     pub fn suspend(&mut self) -> io::Result<()> {
-        if self.interactive {
-            self.region.suspend(&mut self.out)?;
+        if self.interactive
+            && let Some(out) = self.out.as_mut()
+        {
+            self.region.suspend(out)?;
             self.last_grid = None;
         }
         Ok(())
     }
 
     /// Replaces the live region with a final permanent `doc` followed by a
-    /// newline.
+    /// newline, restoring cursor visibility and returning the inner writer.
     pub fn finish(mut self, doc: &Document) -> io::Result<W> {
         self.clear()?;
         let opts = TermOptions::new(self.width, &self.theme)
             .color_depth(self.color_depth)
             .glyphs(self.glyphs);
         let grid = render_document(doc, &opts);
-        for line in self.paint_lines(&grid) {
-            writeln!(self.out, "{line}")?;
+        let painted = self.paint_lines(&grid);
+        if let Some(out) = self.out.as_mut() {
+            for line in painted {
+                writeln!(out, "{line}")?;
+            }
+            out.flush()?;
         }
-        self.out.flush()?;
-        Ok(self.out)
+        self.out
+            .take()
+            .ok_or_else(|| io::Error::other("live region output already consumed"))
     }
 
     fn paint_lines(&self, grid: &CellGrid) -> Vec<String> {
         if self.color_depth == ColorDepth::Plain {
-            render_plain(grid).lines().map(ToOwned::to_owned).collect()
+            if grid.height() == 0 {
+                return Vec::new();
+            }
+            render_plain(grid)
+                .split('\n')
+                .map(ToOwned::to_owned)
+                .collect()
         } else {
             render_ansi_lines(grid, &self.theme, self.color_depth, self.hyperlinks)
+        }
+    }
+}
+
+impl<W: Write> Drop for LiveRegion<W> {
+    fn drop(&mut self) {
+        if self.interactive
+            && let Some(out) = self.out.as_mut()
+        {
+            let _ = self.region.show_cursor_if_hidden(out);
         }
     }
 }

@@ -1,13 +1,12 @@
 //! Live pseudo-terminal and pipe tests using `portable-pty` (zero external
 //! scripting runtimes).
 
-use std::io::Write;
-use std::time::Duration;
-
 #[cfg(unix)]
 #[test]
 fn unix_reader_has_zero_idle_wakeups_and_decodes_keys_mouse_focus_paste_esc_and_eof() {
+    use std::io::Write;
     use std::sync::mpsc;
+    use std::time::Duration;
 
     use rustix::pipe::pipe;
     use surco_tty::{

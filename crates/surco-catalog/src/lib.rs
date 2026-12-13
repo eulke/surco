@@ -327,19 +327,19 @@ fn build_tokens_palette() -> Document {
         .with(Block::Paragraph {
             role: TypeRole::Title1,
             wrap: WrapMode::Wrap,
-            content: RichText::plain("Title role — crisp structural hierarchy"),
+            content: RichText::plain("Title role - crisp structural hierarchy"),
         })
         .with(Block::Paragraph {
             role: TypeRole::Body,
             wrap: WrapMode::Wrap,
             content: RichText::plain(
-                "Body role — comfortable reading cadence across ANSI terminals, Markdown, and static HTML.",
+                "Body role - comfortable reading cadence across ANSI terminals, Markdown, and static HTML.",
             ),
         })
         .with(Block::Paragraph {
             role: TypeRole::Caption,
             wrap: WrapMode::Wrap,
-            content: RichText::plain("Caption role — secondary metadata and timestamps."),
+            content: RichText::plain("Caption role - secondary metadata and timestamps."),
         })
 }
 

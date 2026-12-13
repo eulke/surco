@@ -26,11 +26,11 @@ WCAG Floor     AA / AAA enforced in CI
 
 ───────────── Typography Roles ──────────────
 
-Title role — crisp structural hierarchy
+Title role - crisp structural hierarchy
 
-Body role — comfortable reading cadence
+Body role - comfortable reading cadence
 across ANSI terminals, Markdown, and static
 HTML.
 
-Caption role — secondary metadata and
+Caption role - secondary metadata and
 timestamps.

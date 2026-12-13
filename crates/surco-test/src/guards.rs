@@ -32,6 +32,12 @@ pub fn check_ascii(doc: &Document) -> Result<(), String> {
             .glyphs(GlyphSet::Ascii),
     );
     let ascii_text = render_plain(&ascii_grid);
+    if let Some((idx, ch)) = ascii_text.char_indices().find(|&(_, c)| !c.is_ascii()) {
+        return Err(format!(
+            "ASCII guard failed: non-ASCII char {ch:?} (U+{:04X}) at byte {idx}",
+            u32::from(ch)
+        ));
+    }
 
     let unicode_grid = render_document(
         doc,
@@ -158,10 +164,16 @@ pub fn check_html_safety(doc: &Document, title: &str) -> Result<(), String> {
     if html.contains("frame-ancestors") {
         return Err("HTML safety guard failed: <meta> CSP must omit frame-ancestors".to_string());
     }
-    if html.contains("data:") {
+    let html_lower = html.to_ascii_lowercase();
+    if html_lower.contains("href=\"data:")
+        || html_lower.contains("src=\"data:")
+        || html_lower.contains("url(data:")
+        || html_lower.contains("url(\"data:")
+        || html_lower.contains("url('data:")
+    {
         return Err("HTML safety guard failed: emitted forbidden data: URI".to_string());
     }
-    if html.contains("href=\"file://") {
+    if html_lower.contains("href=\"file://") {
         return Err("HTML safety guard failed: leaked file:// href in HTML".to_string());
     }
     // Check uniqueness of every `id="s-svg-..."` inside SVG `<defs>`.
@@ -202,8 +214,14 @@ fn extract_words(text: &str) -> BTreeSet<String> {
 }
 
 fn extract_fact_tokens(text: &str) -> BTreeSet<String> {
-    text.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|w| w.len() >= 4 && w.chars().any(|c| c.is_ascii_alphabetic()))
+    text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '%'))
+        .map(|w| w.trim_matches('.'))
+        .filter(|w| {
+            let has_alpha = w.chars().any(|c| c.is_ascii_alphabetic());
+            let has_digit = w.chars().any(|c| c.is_ascii_digit());
+            (has_alpha && w.len() >= 4)
+                || (has_digit && (w.contains('.') || w.contains('%') || w.len() >= 3))
+        })
         .map(str::to_ascii_lowercase)
         .collect()
 }

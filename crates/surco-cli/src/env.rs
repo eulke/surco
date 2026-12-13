@@ -82,21 +82,7 @@ impl TerminalEnv {
         match when {
             ColorWhen::Never => ColorDepth::Plain,
             ColorWhen::Always => self.caps.forced_color_depth,
-            ColorWhen::Auto => {
-                if self.caps.is_tty == terminal {
-                    self.caps.color_depth
-                } else if terminal && !self.caps.is_dumb {
-                    // Stderr may be a TTY while stdout is piped: only enable color
-                    // when auto color wasn't disabled by NO_COLOR/plain/CLICOLOR=0.
-                    if matches!(self.caps.color_depth, ColorDepth::Plain) {
-                        ColorDepth::Plain
-                    } else {
-                        self.caps.forced_color_depth
-                    }
-                } else {
-                    ColorDepth::Plain
-                }
-            }
+            ColorWhen::Auto => self.caps.color_depth_for(terminal),
         }
     }
 

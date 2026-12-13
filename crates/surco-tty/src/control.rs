@@ -131,10 +131,12 @@ pub fn title_saved(title: &str) -> String {
     format!("\x1b[22;2t\x1b]2;{title}\x1b\\")
 }
 
-/// Opens an OSC 8 hyperlink to `url`.
+/// Opens an OSC 8 hyperlink to `url`, stripping any ASCII/Unicode control
+/// characters so untrusted URLs can never terminate or escape the OSC sequence.
 #[must_use]
 pub fn osc8_open(url: &str) -> String {
-    format!("\x1b]8;;{url}\x1b\\")
+    let safe: String = url.chars().filter(|ch| !ch.is_control()).collect();
+    format!("\x1b]8;;{safe}\x1b\\")
 }
 
 /// Closes the active OSC 8 hyperlink.
@@ -190,10 +192,14 @@ mod tests {
     }
 
     #[test]
-    fn title_saved_strips_control_characters() {
+    fn title_saved_and_osc8_open_strip_control_characters() {
         assert_eq!(
             title_saved("run\x1b[31m\nnext\tok"),
             "\x1b[22;2t\x1b]2;run [31m next ok\x1b\\"
+        );
+        assert_eq!(
+            osc8_open("https://example.com/\x1b]8;;evil\x07path"),
+            "\x1b]8;;https://example.com/]8;;evilpath\x1b\\"
         );
     }
 }
