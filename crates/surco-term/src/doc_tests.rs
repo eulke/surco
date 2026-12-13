@@ -284,6 +284,42 @@ fn render_graph_preserves_reversed_back_edges_and_labels() {
             "reversed direction {dir:?} dropped forward edge label:\n{plain}"
         );
     }
+
+    // Asymmetric widths under GraphDirection::Left (both short->long and long->short).
+    for (src, dst) in [("A", "LongDestinationNode"), ("LongSourceNodeLabel", "B")] {
+        let spec = GraphSpec::new()
+            .direction(GraphDirection::Left)
+            .node(GraphNode::new("a", src))
+            .node(GraphNode::new("b", dst))
+            .edge(GraphEdge::new("a", "b").label("ok"));
+        let grid = render_graph(&spec, 100, &theme, ColorDepth::Truecolor, GlyphSet::Unicode);
+        let plain = render_plain(&grid);
+        assert!(plain.contains(src), "missing {src} in:\n{plain}");
+        assert!(plain.contains(dst), "missing {dst} in:\n{plain}");
+        assert!(plain.contains("ok"), "missing label in:\n{plain}");
+    }
+
+    // Asymmetric heights + fan-out labels under GraphDirection::Up.
+    let up_asym = GraphSpec::new()
+        .direction(GraphDirection::Up)
+        .node(GraphNode::new("a", "Start"))
+        .node(GraphNode::new("b", "Left").note("Extra note"))
+        .node(GraphNode::new("c", "Right"))
+        .edge(GraphEdge::new("a", "b").label("left"))
+        .edge(GraphEdge::new("a", "c").label("right"));
+    let up_grid = render_graph(
+        &up_asym,
+        100,
+        &theme,
+        ColorDepth::Truecolor,
+        GlyphSet::Unicode,
+    );
+    let up_plain = render_plain(&up_grid);
+    assert!(up_plain.contains("Start") && up_plain.contains("Left") && up_plain.contains("Right"));
+    assert!(
+        up_plain.contains("left") && up_plain.contains("right"),
+        "GraphDirection::Up dropped fan-out labels:\n{up_plain}"
+    );
 }
 
 #[test]

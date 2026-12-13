@@ -186,8 +186,8 @@ fn advance_state(
     mut details: Vec<String>,
 ) -> (Option<(String, char, usize)>, Vec<String>) {
     let (bq_prefix, trimmed) = strip_blockquote_prefix(line);
-    if let Some((_, marker, count)) = &fence {
-        if is_closing_fence(trimmed, *marker, *count) {
+    if let Some((open_prefix, marker, count)) = &fence {
+        if bq_prefix == *open_prefix && is_closing_fence(trimmed, *marker, *count) {
             fence = None;
         }
     } else if let Some(opened) = parse_opening_fence(trimmed) {
@@ -196,34 +196,43 @@ fn advance_state(
         // Track `<details...>` opens and `</details>` closes, including same-line pairs.
         let mut scan = trimmed;
         while !scan.is_empty() {
-            let next_open = scan.find("<details");
+            let next_open = find_details_open(scan);
             let next_close = scan.find("</details>");
             match (next_open, next_close) {
-                (Some(o), Some(c)) if o < c => {
-                    if let Some(gt) = scan[o..].find('>') {
-                        details.push(bq_prefix.clone());
-                        scan = &scan[o + gt + 1..];
-                    } else {
-                        break;
-                    }
+                (Some((o, end_gt)), Some(c)) if o < c => {
+                    details.push(bq_prefix.clone());
+                    scan = &scan[end_gt + 1..];
                 }
                 (_, Some(c)) => {
                     let _ = details.pop();
                     scan = &scan[c + "</details>".len()..];
                 }
-                (Some(o), None) => {
-                    if let Some(gt) = scan[o..].find('>') {
-                        details.push(bq_prefix.clone());
-                        scan = &scan[o + gt + 1..];
-                    } else {
-                        break;
-                    }
+                (Some((_, end_gt)), None) => {
+                    details.push(bq_prefix.clone());
+                    scan = &scan[end_gt + 1..];
                 }
                 (None, None) => break,
             }
         }
     }
     (fence, details)
+}
+
+fn find_details_open(scan: &str) -> Option<(usize, usize)> {
+    let mut offset = 0usize;
+    while let Some(pos) = scan[offset..].find("<details") {
+        let start = offset + pos;
+        let after = &scan[start + "<details".len()..];
+        let valid_boundary = after
+            .chars()
+            .next()
+            .is_some_and(|c| c == '>' || c.is_whitespace());
+        if valid_boundary && let Some(gt) = scan[start..].find('>') {
+            return Some((start, start + gt));
+        }
+        offset = start + "<details".len();
+    }
+    None
 }
 
 fn closing_overhead(fence: Option<&(String, char, usize)>, details: &[String]) -> usize {
@@ -1194,6 +1203,7 @@ pub fn strip_inline_markup(text: &str) -> String {
 
     let mut out = String::with_capacity(text.len());
     let mut i = 0usize;
+    let mut link_skip_until = 0usize;
     let mut no_close_bracket = false;
     let mut no_close_paren = false;
     let mut no_close_star2 = false;
@@ -1237,7 +1247,7 @@ pub fn strip_inline_markup(text: &str) -> String {
         }
 
         // Inline link `[label](url)` -> stripped label.
-        if chars[i] == '[' && !no_close_bracket && !no_close_paren {
+        if chars[i] == '[' && i >= link_skip_until && !no_close_bracket && !no_close_paren {
             match parse_md_link(&chars, i) {
                 LinkScan::Found(label, end_idx) => {
                     out.push_str(&strip_inline_markup(&label));
@@ -1246,7 +1256,7 @@ pub fn strip_inline_markup(text: &str) -> String {
                 }
                 LinkScan::NoBracket => no_close_bracket = true,
                 LinkScan::NoParen => no_close_paren = true,
-                LinkScan::NotLink => {}
+                LinkScan::NotLink(cb) => link_skip_until = cb + 1,
             }
         }
 
@@ -1294,12 +1304,17 @@ pub fn strip_inline_markup(text: &str) -> String {
                         .iter()
                         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_')
                     && inner_slice.iter().any(|c| c.is_ascii_lowercase());
-                if !looks_like_dunder {
-                    let inner: String = inner_slice.iter().collect();
-                    out.push_str(&strip_inline_markup(&inner));
+                if looks_like_dunder {
+                    for &ch in &chars[i..close + 2] {
+                        out.push(ch);
+                    }
                     i = close + 2;
                     continue;
                 }
+                let inner: String = inner_slice.iter().collect();
+                out.push_str(&strip_inline_markup(&inner));
+                i = close + 2;
+                continue;
             } else {
                 no_close_under2 = true;
             }
@@ -1348,7 +1363,7 @@ pub fn strip_inline_markup(text: &str) -> String {
 
 enum LinkScan {
     Found(String, usize),
-    NotLink,
+    NotLink(usize),
     NoBracket,
     NoParen,
 }
@@ -1405,7 +1420,7 @@ fn parse_md_link(chars: &[char], start: usize) -> LinkScan {
         return LinkScan::NoBracket;
     };
     if chars.get(cb + 1) != Some(&'(') {
-        return LinkScan::NotLink;
+        return LinkScan::NotLink(cb);
     }
     let mut j = cb + 2;
     let mut depth = 0usize;
@@ -1696,11 +1711,15 @@ mod tests {
     fn strip_inline_markup_runs_in_linear_time_on_adversarial_unclosed_delimiters() {
         for payload in [
             "[a".repeat(20_000),
+            format!("{}]", "[".repeat(50_000)),
+            format!("{}]", "[a".repeat(50_000)),
             "[a](b".repeat(20_000),
             "*a ".repeat(20_000),
             "**a ".repeat(20_000),
             "_a ".repeat(20_000),
             "__a ".repeat(20_000),
+            format!("{}a__", "__".repeat(25_000)),
+            format!("{}a__", "_".repeat(50_000)),
             "~~a ".repeat(20_000),
             format!("`{}", "`` ".repeat(20_000)),
         ] {

@@ -52,11 +52,15 @@ pub(crate) fn write_escaped_attr(out: &mut String, text: &str) {
     }
 }
 
-/// Normalizes CRLF/CR line endings to LF (matching WHATWG HTML5 §13.2.3.5) and
-/// neutralizes HTML5 `<script>` / `</script` / `<!--` parser-state breakouts
-/// deterministically BEFORE SHA-256 CSP hashing so hash and emitted bytes match 1:1.
+/// Normalizes CRLF/CR line endings to LF (matching WHATWG HTML5 §13.2.3.5),
+/// replaces NUL bytes with U+FFFD (WHATWG HTML5 §13.2.5.6), and neutralizes
+/// HTML5 `<script>` / `</script` / `<!--` parser-state breakouts deterministically
+/// BEFORE SHA-256 CSP hashing so hash and emitted bytes match 1:1.
 pub(crate) fn sanitize_inline_script(script: &str) -> String {
-    let normalized = script.replace("\r\n", "\n").replace('\r', "\n");
+    let normalized = script
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\0', "\u{FFFD}");
     let bytes = normalized.as_bytes();
     let mut out = String::with_capacity(normalized.len());
     let mut i = 0usize;

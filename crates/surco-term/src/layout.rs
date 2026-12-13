@@ -1444,17 +1444,15 @@ fn paint_node(ctx: &mut PaintCtx<'_>, node: &Node, rect: Rect) {
             child,
         } => {
             let target_w = apply_measure(rect.width, *max_width);
-            let pad = if target_w <= 4 {
-                0
-            } else {
-                space_cells(*padding).min(1)
-            };
+            let base_pad = space_cells(*padding).min(1);
+            let pad_x = if target_w <= 4 { 0 } else { base_pad };
+            let pad_y = if rect.height <= 2 { 0 } else { base_pad };
             let dx = rect.width.saturating_sub(target_w) / 2;
             let frame_rect = Rect::new(rect.x + dx, rect.y, target_w, rect.height);
             if let Some(dt) = drop_target {
                 ctx.register_hit(dt.id.clone(), frame_rect);
             }
-            let inner = frame_rect.inset(pad, pad);
+            let inner = frame_rect.inset(pad_x, pad_y);
             paint_node(ctx, child, inner);
         }
         Node::ScrollArea {

@@ -53,8 +53,8 @@ impl<'a> Page<'a> {
     }
 
     /// Pins the page's initial [`Theme`] (`light`, `dark`, `high-contrast-light`,
-    /// `high-contrast-dark`, or a custom theme embedded when not using an external
-    /// stylesheet). When omitted, the page adapts to OS `prefers-color-scheme`
+    /// `high-contrast-dark`, or a custom theme emitted as a `:root[data-theme="custom"]`
+    /// override). When omitted, the page adapts to OS `prefers-color-scheme`
     /// and `prefers-contrast`.
     #[must_use]
     pub const fn theme(mut self, theme: Theme) -> Self {

@@ -620,7 +620,9 @@ fn draw_horizontal(
         }
         channels.push((x, w));
         x += w;
-        if let Some(layer) = prep.layers.get(ch) {
+        if ch < layer_count {
+            let logical_l = if reversed { layer_count - 1 - ch } else { ch };
+            let layer = &prep.layers[logical_l];
             let widest = layer
                 .iter()
                 .filter_map(|el| match *el {
@@ -781,10 +783,22 @@ fn draw_horizontal(
             from_l + 1
         };
         let in_ch = if reversed { layer_count - to_l } else { to_l };
-        let out_x = (channels[out_ch].0 + 1 + out_lane)
-            .min(channels[out_ch].0 + channels[out_ch].1.saturating_sub(1));
-        let in_x = (channels[in_ch].0 + 1 + in_lane)
-            .min(channels[in_ch].0 + channels[in_ch].1.saturating_sub(1));
+        let out_x = if reversed {
+            (channels[out_ch].0 + channels[out_ch].1.saturating_sub(1))
+                .saturating_sub(out_lane)
+                .max(channels[out_ch].0)
+        } else {
+            (channels[out_ch].0 + 1 + out_lane)
+                .min(channels[out_ch].0 + channels[out_ch].1.saturating_sub(1))
+        };
+        let in_x = if reversed {
+            (channels[in_ch].0 + channels[in_ch].1.saturating_sub(1))
+                .saturating_sub(in_lane)
+                .max(channels[in_ch].0)
+        } else {
+            (channels[in_ch].0 + 1 + in_lane)
+                .min(channels[in_ch].0 + channels[in_ch].1.saturating_sub(1))
+        };
         let sx = if reversed { fnx } else { fnx + fnw - 1 };
         let head_x = if reversed {
             tnx + tnw
@@ -907,7 +921,9 @@ fn draw_vertical(
         }
         channels.push((y, tall));
         y += tall;
-        if let Some(layer) = prep.layers.get(ch) {
+        if ch < layer_count {
+            let logical_l = if reversed { layer_count - 1 - ch } else { ch };
+            let layer = &prep.layers[logical_l];
             let high = layer
                 .iter()
                 .filter_map(|el| match *el {
@@ -994,7 +1010,13 @@ fn draw_vertical(
             if ch_h == 0 {
                 continue;
             }
-            let lane_y = (ch_y + lanes[step]).min(ch_y + ch_h - 1);
+            let lane_y = if reversed {
+                (ch_y + ch_h.saturating_sub(1))
+                    .saturating_sub(lanes[step])
+                    .max(ch_y)
+            } else {
+                (ch_y + lanes[step]).min(ch_y + ch_h - 1)
+            };
             let (tx, ty) = match pair[1] {
                 LayerEl::Node(ni) => {
                     let (nx, ny) = node_pos[ni];
@@ -1029,7 +1051,11 @@ fn draw_vertical(
                 }
                 if let Some(lbl) = &edge.label {
                     let lw = display_width(lbl);
-                    let label_row = (ch_y + ch_runs[ch_idx]).min(ty);
+                    let label_row = if reversed {
+                        (ty + 1).min(ch_y + ch_h.saturating_sub(1))
+                    } else {
+                        (ch_y + ch_runs[ch_idx]).min(ty)
+                    };
                     if canvas.is_free(tx + 2, label_row, lw) {
                         canvas.write_text(tx + 2, label_row, lbl, label_style);
                     } else if let Some(lx) = tx.checked_sub(lw + 1)
@@ -1062,10 +1088,22 @@ fn draw_vertical(
             from_l + 1
         };
         let in_ch = if reversed { layer_count - to_l } else { to_l };
-        let out_y = (channels[out_ch].0 + out_lane)
-            .min(channels[out_ch].0 + channels[out_ch].1.saturating_sub(1));
-        let in_y = (channels[in_ch].0 + in_lane)
-            .min(channels[in_ch].0 + channels[in_ch].1.saturating_sub(1));
+        let out_y = if reversed {
+            (channels[out_ch].0 + channels[out_ch].1.saturating_sub(1))
+                .saturating_sub(out_lane)
+                .max(channels[out_ch].0)
+        } else {
+            (channels[out_ch].0 + out_lane)
+                .min(channels[out_ch].0 + channels[out_ch].1.saturating_sub(1))
+        };
+        let in_y = if reversed {
+            (channels[in_ch].0 + channels[in_ch].1.saturating_sub(1))
+                .saturating_sub(in_lane)
+                .max(channels[in_ch].0)
+        } else {
+            (channels[in_ch].0 + in_lane)
+                .min(channels[in_ch].0 + channels[in_ch].1.saturating_sub(1))
+        };
         let sy = if reversed { fny } else { fny + fnh - 1 };
         let head_y = if reversed {
             tny + tnh
