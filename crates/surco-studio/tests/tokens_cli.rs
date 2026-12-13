@@ -167,6 +167,26 @@ fn tokens_export_all_and_check_detect_missing_dirs_missing_files_and_byte_drift(
     assert!(drift_stderr.contains("surco.tokens.json"));
     assert!(drift_stderr.contains("surco.ts"));
     assert!(!drift_stderr.contains("surco.css"));
+
+    // Passing a regular file as `--out` triggers a ReadError cleanly without panicking.
+    let file_as_dir = parent.path().join("regular-file");
+    fs::write(&file_as_dir, b"not a directory").expect("write regular file");
+    let read_err_drifts = check_token_files(&file_as_dir, TokenFormat::Css, false);
+    assert_eq!(read_err_drifts.len(), 1);
+    assert!(
+        matches!(
+            read_err_drifts[0].kind,
+            DriftKind::ReadError(_) | DriftKind::Missing
+        ),
+        "unexpected drift kind for file-as-dir: {:?}",
+        read_err_drifts[0].kind
+    );
+    let file_check = surco_bin()
+        .args(["tokens", "export", "--format", "css", "--check", "--out"])
+        .arg(&file_as_dir)
+        .output()
+        .expect("run --check against regular file");
+    assert!(!file_check.status.success());
 }
 
 #[test]

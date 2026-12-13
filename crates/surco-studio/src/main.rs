@@ -1,5 +1,6 @@
-//! `surco` CLI binary: interactive terminal studio, browser loopback server,
-//! native desktop launcher, and static catalog exporter.
+//! `surco` CLI binary: design token exporter and WCAG auditor, interactive
+//! terminal studio, browser loopback server, native desktop launcher, and
+//! static catalog exporter.
 
 #![deny(unsafe_code)]
 #![deny(
@@ -33,7 +34,7 @@ use surco_web::csp::WEB_APP_CSP_HEADER;
 #[command(
     name = "surco",
     version,
-    about = "Interactive Surco design-system catalog and static site exporter"
+    about = "Surco design-system token exporter, WCAG auditor, catalog, and static site exporter"
 )]
 struct Cli {
     /// When to emit ANSI color (`auto`, `always`, `never`).
@@ -172,7 +173,7 @@ fn run_tokens_command(command: TokensCommand, term: &Terminal) -> ExitCode {
                 let drifts = check_token_files(&out, format, tailwind);
                 if drifts.is_empty() {
                     let doc = Doc::new()
-                        .with(Headline::done("tokens check").edge("up to date"))
+                        .with(Headline::done("tokens export").edge("up to date"))
                         .with(Prose::new(format!(
                             "Token exports in {} match generated output byte-for-byte.",
                             out.display()
@@ -198,11 +199,10 @@ fn run_tokens_command(command: TokensCommand, term: &Terminal) -> ExitCode {
 
             match write_token_files(&out, format, tailwind) {
                 Ok(outcome) => {
+                    let count = outcome.files_written.len();
+                    let unit = if count == 1 { "file" } else { "files" };
                     let doc = Doc::new()
-                        .with(
-                            Headline::done("tokens export")
-                                .edge(format!("{} files", outcome.files_written.len())),
-                        )
+                        .with(Headline::done("tokens export").edge(format!("{count} {unit}")))
                         .with(Prose::new(format!(
                             "Wrote token exports to {}",
                             out.display()

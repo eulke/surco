@@ -71,7 +71,12 @@ fn write_color_token(out: &mut String, key: &str, rgba: Rgba, level: usize, trai
     out.push_str(",\n");
     push_indent(out, level + 3);
     out.push_str("\"h\": ");
-    write_fixed(out, f64::from(oklch.h), 2);
+    let hue_centideg = if oklch.h.is_finite() {
+        ((f64::from(oklch.h) * 100.0).round() as i64).rem_euclid(36_000)
+    } else {
+        0
+    };
+    write_scaled_int(out, hue_centideg, 2);
     out.push('\n');
     push_indent(out, level + 2);
     out.push_str("}\n");

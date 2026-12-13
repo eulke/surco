@@ -1,5 +1,5 @@
-//! Surco Studio library: interactive catalog [`StudioApp`] and static site
-//! exporter [`export_static`].
+//! Surco Studio library: interactive catalog [`StudioApp`], static site
+//! exporter [`export_static`], and design token export/WCAG audit helpers.
 
 #![deny(unsafe_code)]
 #![deny(
