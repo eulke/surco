@@ -614,12 +614,21 @@ fn cell_style_to_text_run(text: String, style: CellStyle, link: Option<Link>) ->
         | CellBg::SurfaceRaised
         | CellBg::SurfaceOverlay
         | CellBg::ControlHighlight
+        | CellBg::Track
         | CellBg::Scrim => Some(TextFill::Subtle),
-        CellBg::ToneBg(t) | CellBg::ToneSolid(t) => Some(TextFill::Tone(t)),
+        CellBg::ToneBg(t) | CellBg::ToneSolid(t) | CellBg::ToneFg(t) | CellBg::ToneSoft(t) => {
+            Some(TextFill::Tone(t))
+        }
         CellBg::DiffAdded | CellBg::DiffAddedEmphasis => Some(TextFill::DiffAdded),
         CellBg::DiffRemoved | CellBg::DiffRemovedEmphasis => Some(TextFill::DiffRemoved),
         CellBg::SurfaceCanvas | CellBg::SurfaceBase => None,
     });
+    // A run has no softer shade of its tone: the lighter block says it instead.
+    let text = if style.soft {
+        text.replace('█', "▓")
+    } else {
+        text
+    };
     let mut run = TextRun {
         text,
         tone,

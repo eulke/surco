@@ -1,8 +1,9 @@
 //! Deterministic property tests for terminal wrapping bounds, terminal byte
-//! parsing, Markdown parsing, Sugiyama graph placement, and hostile payload
-//! escaping across every Surco output target.
+//! parsing, Markdown parsing, Sugiyama graph placement, the lengths of meters and
+//! bars, and hostile payload escaping across every Surco output target.
 
 use surco_catalog::large_benchmark_graph;
+use surco_core::bars::{Bars, BarsPart, BarsRow};
 use surco_core::doc::{Block, Document};
 use surco_core::graph::{
     DefaultProportionalMetrics, EdgeKind, EdgeRole, GraphDirection, GraphEdge, GraphGroup,
@@ -10,8 +11,12 @@ use surco_core::graph::{
 };
 use surco_core::link::Link;
 use surco_core::markdown;
+use surco_core::meter::{Certainty, MeterBar, MeterCell, MeterLevel};
 use surco_core::text::RichText;
-use surco_term::{ColorDepth, GlyphSet, TermOptions, display_width, render_document, render_plain};
+use surco_term::{
+    CellBg, ColorDepth, GlyphSet, TermOptions, display_width, render_document, render_meter_bar,
+    render_plain,
+};
 use surco_tokens::Theme;
 use surco_tty::{Parser, harmless, render_ansi, strip_sgr};
 
@@ -218,4 +223,172 @@ fn synchronized_frame_preserves_rightmost_column_of_full_width_rows_in_vt100() {
     let rows: Vec<String> = vt.screen().rows(0, 12).collect();
     assert_eq!(rows[0], "+----------+");
     assert_eq!(rows[1], "| full-row |");
+}
+
+/// An amount of any size, with the small ones and zero as likely as the large.
+fn amount(rng: &mut Lcg) -> u64 {
+    let bits = rng.range(64) as u32;
+    (rng.next() >> 1) >> bits
+}
+
+fn certainty(rng: &mut Lcg) -> Certainty {
+    [
+        Certainty::Settled,
+        Certainty::InProgress,
+        Certainty::Reserved,
+        Certainty::Expected,
+    ][(rng.next() >> 40) as usize % 4]
+}
+
+fn is_used(cell: &MeterCell) -> bool {
+    matches!(cell, MeterCell::Part(certainty) if certainty.is_used())
+}
+
+#[test]
+fn a_meter_keeps_its_promises_at_every_length() {
+    let mut rng = Lcg(0x51DE_CA57_0BA5_E001);
+    for _ in 0..4_000 {
+        let mut bar = MeterBar::new(amount(&mut rng));
+        for _ in 0..rng.range(6) {
+            let certainty = certainty(&mut rng);
+            bar = bar.part(certainty, amount(&mut rng));
+        }
+        let total: u128 = bar.parts.iter().map(|part| u128::from(part.amount)).sum();
+        let count = 2 + rng.range(60) as u16;
+
+        let cells = bar.cells(count);
+        assert_eq!(cells.len(), usize::from(count), "{bar:?}");
+        assert_eq!(
+            cells.iter().any(is_used),
+            bar.used() > 0,
+            "something used shows, and nothing used does not: {bar:?} in {count}"
+        );
+        let is_full = !cells.contains(&MeterCell::Unused);
+        if total < u128::from(bar.limit) {
+            assert!(!is_full, "full below the limit: {bar:?} in {count}");
+        } else if total > 0 {
+            assert!(is_full, "room left at the limit: {bar:?} in {count}");
+        }
+        let marks = cells
+            .iter()
+            .filter(|cell| **cell == MeterCell::Limit)
+            .count();
+        assert_eq!(marks, usize::from(total > u128::from(bar.limit)), "{bar:?}");
+
+        for steps in [1u16, 8, 100] {
+            let length = u32::from(count) * u32::from(steps);
+            let ends = bar.ends(count, steps);
+            assert!(ends.is_sorted(), "{ends:?} for {bar:?}");
+            assert!(
+                ends.iter().all(|end| *end <= length),
+                "{ends:?} past {length}"
+            );
+        }
+    }
+}
+
+#[test]
+fn using_more_never_shortens_a_meter() {
+    let mut rng = Lcg(0x0DDB_A115_0FF1_CE00);
+    for _ in 0..2_000 {
+        let limit = 1 + amount(&mut rng);
+        let settled = amount(&mut rng) % limit;
+        let more = settled + (limit - settled) / (1 + rng.range(50) as u64);
+        let in_progress = amount(&mut rng);
+        let end = |settled, cells, steps| {
+            MeterBar::new(limit)
+                .part(Certainty::Settled, settled)
+                .part(Certainty::InProgress, in_progress)
+                .ends(cells, steps)
+                .last()
+                .copied()
+        };
+        let cells = 2 + rng.range(60) as u16;
+        for steps in [1u16, 8, 100] {
+            assert!(
+                end(settled, cells, steps) <= end(more, cells, steps),
+                "{settled} then {more} of {limit}, {in_progress} in progress, in {cells} by {steps}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_drawn_meter_takes_its_width_in_every_terminal() {
+    let mut rng = Lcg(0xFEED_FACE_CAFE_D00D);
+    for _ in 0..1_500 {
+        let mut bar = MeterBar::new(amount(&mut rng));
+        for _ in 0..rng.range(5) {
+            let certainty = certainty(&mut rng);
+            bar = bar.part(certainty, amount(&mut rng));
+        }
+        let width = rng.range(70) as u16;
+        for glyphs in [GlyphSet::Unicode, GlyphSet::Ascii] {
+            for depth in [
+                ColorDepth::Plain,
+                ColorDepth::Ansi16,
+                ColorDepth::Ansi256,
+                ColorDepth::Truecolor,
+            ] {
+                let grid = render_meter_bar(&bar, MeterLevel::Clear, width, depth, glyphs);
+                assert_eq!((grid.width(), grid.height()), (width, 1));
+                assert!(grid.has_valid_grapheme_invariants());
+                assert!(display_width(&render_plain(&grid)) <= usize::from(width));
+            }
+        }
+
+        if width < 2 {
+            continue;
+        }
+        let depth = ColorDepth::Truecolor;
+        let fine = render_meter_bar(&bar, MeterLevel::Clear, width, depth, GlyphSet::Unicode);
+        let ground = |x| fine.get(x, 0).and_then(|cell| cell.style.bg);
+        let total: u128 = bar.parts.iter().map(|part| u128::from(part.amount)).sum();
+        if total < u128::from(bar.limit) {
+            assert_eq!(ground(width - 1), Some(CellBg::Track), "{bar:?} in {width}");
+        }
+        let blocks = ["▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"];
+        let shows_use = (0..width)
+            .filter_map(|x| fine.get(x, 0))
+            .any(|cell| blocks.contains(&cell.symbol.as_str()));
+        assert_eq!(shows_use, bar.used() > 0, "{bar:?} in {width}");
+    }
+}
+
+#[test]
+fn bars_keep_the_order_of_their_amounts() {
+    let mut rng = Lcg(0x5CA1_AB1E_0000_0007);
+    for _ in 0..1_000 {
+        let mut bars = Bars::new(amount(&mut rng));
+        for index in 0..1 + rng.range(6) {
+            let mut row = BarsRow::new(index.to_string(), "");
+            for _ in 0..rng.range(4) {
+                row = row.part(BarsPart::new(amount(&mut rng) >> 2));
+            }
+            bars = bars.row(row);
+        }
+        let count = 2 + rng.range(60) as u16;
+        let mut lengths: Vec<(u64, usize)> = bars
+            .rows
+            .iter()
+            .map(|row| {
+                let sum = row.parts.iter().map(|part| part.amount).sum();
+                (sum, bars.cells(row, count).len())
+            })
+            .collect();
+        lengths.sort_unstable();
+        assert!(
+            lengths.is_sorted_by(|a, b| a.1 <= b.1),
+            "{lengths:?} in {count}"
+        );
+        for (sum, length) in lengths {
+            assert_eq!(length > 0, sum > 0, "{sum} takes {length} of {count}");
+            assert_eq!(
+                length == usize::from(count),
+                sum > 0 && sum == bars.scale(),
+                "{sum} takes {length} of {count}, at the scale of {}",
+                bars.scale()
+            );
+        }
+    }
 }

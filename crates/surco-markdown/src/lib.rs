@@ -10,6 +10,8 @@
 )]
 #![cfg_attr(test, allow(clippy::unreachable))]
 
+mod meter;
+
 use core::fmt::Write;
 
 use surco_core::doc::{
@@ -59,6 +61,9 @@ impl Limits {
 }
 
 /// One chat message carrying both Markdown and its screen-reader plain text.
+///
+/// The plain text leaves out the bars of a meter and of a comparison: a code span
+/// of nothing but block characters is a drawing, and the words beside it say it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Message {
     pub markdown: String,
@@ -439,6 +444,8 @@ fn render_block(block: &Block, mode: RenderMode, heading_depth: u8) -> String {
                 }
             }
         },
+        Block::Meter(meter) => meter::render_meter(meter, mode),
+        Block::Bars(bars) => meter::render_bars(bars, mode),
         Block::Divider { label } => match label {
             Some(l) if !l.is_empty() => format!("---\n\n*{l}*"),
             _ => String::from("---"),
@@ -1211,10 +1218,13 @@ fn strip_markdown(md: &str) -> String {
             line = line[1..line.len() - 1]
                 .split('|')
                 .map(str::trim)
+                .filter(|cell| !meter::is_drawing(cell))
                 .collect::<Vec<_>>()
-                .join("  ");
+                .join("  ")
+                .trim_end()
+                .to_string();
         }
-        out_lines.push(strip_inline_markup(&line));
+        out_lines.push(strip_inline_markup(&meter::without_drawings(&line)));
     }
     out_lines.join("\n").trim().to_string()
 }

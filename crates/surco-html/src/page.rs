@@ -20,6 +20,7 @@ use crate::escape::{
     sanitize_inline_script, write_escaped_attr, write_escaped_dq_attr, write_escaped_html,
 };
 use crate::icon::write_icon_svg;
+use crate::meter::{METER_CSS, write_bars, write_meter};
 use crate::svg::{render_chart_svg, render_graph_svg};
 
 /// Complete standalone static HTML5 page builder wrapping a [`Document`].
@@ -181,6 +182,7 @@ pub fn document_css() -> String {
     let mut css = export_default_css_bundle(&CssExportOptions::default());
     css.push('\n');
     css.push_str(DOCUMENT_COMPONENT_CSS);
+    css.push_str(METER_CSS);
     css
 }
 
@@ -340,6 +342,8 @@ fn write_block(
         Block::Progress { kind } => {
             write_progress(out, kind);
         }
+        Block::Meter(meter) => write_meter(out, meter),
+        Block::Bars(bars) => write_bars(out, bars),
         Block::Divider { label } => {
             if let Some(lbl) = label.as_deref().filter(|l| !l.is_empty()) {
                 out.push_str("<div class=\"s-divider-labeled\" role=\"separator\"><span>");
@@ -734,7 +738,7 @@ fn write_progress(out: &mut String, kind: &ProgressKind) {
     }
 }
 
-fn write_rich_text(out: &mut String, rt: &RichText) {
+pub(crate) fn write_rich_text(out: &mut String, rt: &RichText) {
     for run in &rt.runs {
         write_text_run(out, run);
     }
@@ -883,7 +887,7 @@ const fn align_class(align: ColumnAlign) -> &'static str {
     }
 }
 
-const fn tone_class(tone: Tone) -> &'static str {
+pub(crate) const fn tone_class(tone: Tone) -> &'static str {
     match tone {
         Tone::Default => "s-tone-default",
         Tone::Strong => "s-tone-strong",

@@ -188,6 +188,20 @@ pub(crate) const fn icon_inner_svg(icon: IconKind) -> &'static str {
 
 /// Appends an inline `<svg class="s-icon ...">` for `icon`.
 pub(crate) fn write_icon_svg(out: &mut String, icon: IconKind, extra_class: &str) {
+    write_svg(out, icon_inner_svg(icon), extra_class);
+}
+
+/// Appends the octagon of a limit that is reached: the shape of a stop sign, which
+/// no [`IconKind`] has.
+pub(crate) fn write_octagon_svg(out: &mut String) {
+    write_svg(
+        out,
+        r#"<path d="M5.5 1.75H10.5L14.25 5.5V10.5L10.5 14.25H5.5L1.75 10.5V5.5Z"/><path d="M8 5V8.5M8 11H8.01"/>"#,
+        "",
+    );
+}
+
+fn write_svg(out: &mut String, inner: &str, extra_class: &str) {
     out.push_str(r#"<svg class="s-icon"#);
     if !extra_class.is_empty() {
         out.push(' ');
@@ -196,7 +210,7 @@ pub(crate) fn write_icon_svg(out: &mut String, icon: IconKind, extra_class: &str
     out.push_str(
         r#"" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">"#,
     );
-    out.push_str(icon_inner_svg(icon));
+    out.push_str(inner);
     out.push_str("</svg>");
 }
 

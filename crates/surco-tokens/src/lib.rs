@@ -31,7 +31,7 @@ pub use scale::{
     CubicBezier, Density, ElevationShadow, Face, MotionScale, MotionToken, Radius, RadiusStep,
     ShadowLayer, ShadowScale, Space, Spacing, TypeRole, TypeScale, TypeStyle, TypeWeight,
 };
-pub use theme::Theme;
+pub use theme::{TONE_SOFT_PERCENT, Theme};
 pub use wcag::{
     MIN_SELECTION_LIGHTNESS_DELTA, ViolationKind, WcagError, WcagViolation, assert_wcag_aa_floors,
     contrast, luminance, oklch_lightness_delta,

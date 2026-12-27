@@ -17,7 +17,7 @@ Surco Rendering Architecture
              v                  v                        :
       +-------------+   +--------------+                 :
       | Document IR |   | WCAG Audit   |                 :
-      | 15 blocks   |   | 9 invariants |                 :
+      | 17 blocks   |   | 9 invariants |                 :
       +-------------+   +--------------+                 :
       +------+                  :                        :
       |      +--------+         :                        :

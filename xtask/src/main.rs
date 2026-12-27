@@ -7,7 +7,7 @@
 //! - `words [--check]`: enforces domain neutrality across crates and docs
 //! - `pure-core [--check]`: forbids IO/env/clock/process imports in pure crates
 //! - `one-device [--check]`: confines raw terminal escapes to `surco-tty` and forbids `unsafe` workspace-wide
-//! - `catalog [--check]`: verifies all 15 `Block` variants and golden completeness
+//! - `catalog [--check]`: verifies every `Block` variant and golden completeness
 //! - `palette`: audits all four built-in OKLCH presets against all nine WCAG invariants
 //! - `release <version> [--dry-run]`: validates green `main`, bumps version, updates `CHANGELOG.md`, and opens a release PR
 //! - `bench [--check]`: runs absolute performance budget checks

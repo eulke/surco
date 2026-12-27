@@ -17,6 +17,7 @@
 pub mod csp;
 mod escape;
 mod icon;
+mod meter;
 pub mod page;
 pub mod svg;
 

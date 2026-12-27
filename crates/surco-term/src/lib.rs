@@ -13,10 +13,12 @@
 )]
 #![cfg_attr(test, allow(clippy::unreachable))]
 
+mod bars;
 pub mod color;
 pub mod glyph;
 pub mod graph;
 pub mod grid;
+pub mod meter;
 pub mod render;
 mod text;
 
@@ -30,6 +32,7 @@ pub use glyph::{
     GlyphSet, display_width, grapheme_width, icon_glyph, truncate_graphemes, wrap_graphemes,
 };
 pub use grid::{Cell, CellGrid, Rect};
+pub use meter::{meter_sign, render_meter_bar};
 pub use render::{TermOptions, render_document, render_graph, render_plain};
 
 #[cfg(test)]

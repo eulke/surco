@@ -2,6 +2,7 @@ use std::path::Path;
 
 use surco_tokens::{Tone, TypeRole};
 
+use crate::bars::{Bars, BarsPart, BarsRow};
 use crate::doc::{
     Axis, AxisSpec, BLOCK_VARIANT_COUNT, Badge, BadgeVariant, BarMode, BarSegment, Block,
     ChartKind, ChartPoint, ChartSeries, ChartSpec, CodeLine, ColumnAlign, Document, KeyValueRow,
@@ -15,6 +16,7 @@ use crate::graph::{
 use crate::icon::IconKind;
 use crate::link::{Link, Target};
 use crate::markdown::{parse, parse_inline};
+use crate::meter::{Certainty, Meter, MeterBar};
 use crate::text::{CodeLineRole, Depth, HeadingLevel, RichText, WrapMode};
 
 #[test]
@@ -91,7 +93,7 @@ fn link_parse_strictly_validates_schemes_relative_paths_and_traversal() {
 }
 
 #[test]
-fn document_covers_all_15_blocks_and_filters_at_depth_recursively() {
+fn document_covers_every_block_and_filters_at_depth_recursively() {
     let chart = ChartSpec::new(ChartKind::Bar {
         orientation: Axis::Horizontal,
         mode: BarMode::Single,
@@ -198,6 +200,10 @@ fn document_covers_all_15_blocks_and_filters_at_depth_recursively() {
                 show_legend: true,
             },
         },
+        Block::Meter(
+            Meter::new("Disk", "42 of 50 GB").bar(MeterBar::new(50).part(Certainty::Settled, 42)),
+        ),
+        Block::Bars(Bars::new(50).row(BarsRow::new("logs", "12 GB").part(BarsPart::new(12)))),
         Block::Divider {
             label: Some(String::from("Details")),
         },
@@ -229,7 +235,7 @@ fn document_covers_all_15_blocks_and_filters_at_depth_recursively() {
 
     let full = doc.at_depth(Depth::Full);
     assert_eq!(full.blocks.len(), BLOCK_VARIANT_COUNT);
-    assert!(matches!(&full.blocks[14], Block::Paragraph { .. }));
+    assert!(matches!(&full.blocks[16], Block::Paragraph { .. }));
 
     let dig = doc.at_depth(Depth::Dig);
     let Block::Section { children, .. } = &dig.blocks[1] else {

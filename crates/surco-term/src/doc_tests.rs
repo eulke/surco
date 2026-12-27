@@ -1,3 +1,4 @@
+use surco_core::bars::{Bars, BarsPart, BarsRow};
 use surco_core::doc::{
     Axis, Badge, BadgeVariant, BarMode, BarSegment, Block, ChartKind, ChartPoint, ChartSeries,
     ChartSpec, CodeLine, ColumnAlign, Document, KeyValueRow, ListItem, ProgressKind, TableColumn,
@@ -8,6 +9,7 @@ use surco_core::graph::{
 };
 use surco_core::icon::IconKind;
 use surco_core::link::Link;
+use surco_core::meter::{Certainty, Meter, MeterBar, MeterLevel};
 use surco_core::text::{CodeLineRole, Depth, HeadingLevel, RichText, TextFill, TextRun, WrapMode};
 use surco_tokens::{Theme, Tone, TypeRole};
 
@@ -57,7 +59,7 @@ fn put_grapheme_expands_tab_to_spaces_and_preserves_invariants() {
 }
 
 #[test]
-fn render_document_covers_all_15_blocks_ascii_hygiene_narrow_widths_and_preview_block() {
+fn render_document_covers_every_block_ascii_hygiene_narrow_widths_and_preview_block() {
     let chart = ChartSpec::new(ChartKind::Bar {
         orientation: Axis::Horizontal,
         mode: BarMode::Single,
@@ -169,6 +171,20 @@ fn render_document_covers_all_15_blocks_ascii_hygiene_narrow_widths_and_preview_
             open: true,
             body: vec![Block::paragraph("Visible body")],
         })
+        .with(Block::Meter(
+            Meter::new("Disk", "44 of 50 GB")
+                .level(MeterLevel::Near)
+                .bar(
+                    MeterBar::new(50)
+                        .part(Certainty::Settled, 30)
+                        .part(Certainty::InProgress, 10)
+                        .part(Certainty::Reserved, 2)
+                        .part(Certainty::Expected, 2),
+                ),
+        ))
+        .with(Block::Bars(Bars::new(9).title("By step").row(
+            BarsRow::new("tests", "9s").part(BarsPart::new(9).label("unit")),
+        )))
         .with(Block::Chart(Box::new(chart)))
         .with(Block::Graph(Box::new(graph)))
         .with(Block::at_depth(Depth::Full, Block::paragraph("Depth body")));

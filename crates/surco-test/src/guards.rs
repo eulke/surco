@@ -4,7 +4,7 @@
 //! Six guards enforce Surco's portable document and design token contracts:
 //! 1. [`check_ascii`] — zero non-ASCII bytes under `GlyphSet::Ascii` and zero word loss vs Unicode.
 //! 2. [`check_width`] — zero row overflow across exact unclamped widths `40..=160`.
-//! 3. [`check_plain`] — stripping ANSI/OSC escapes yields the exact plain-text render.
+//! 3. [`check_plain`] — stripping ANSI/OSC escapes yields the exact plain-text render, and color changes nothing but the blocks of a bar.
 //! 4. [`check_facts`] — significant words/numbers survive across Terminal, Markdown, and HTML.
 //! 5. [`check_contrast`] — theme satisfies all nine WCAG AA/OKLCH invariants.
 //! 6. [`check_html_safety`] — valid CSP3 `<meta>`, zero `frame-ancestors`, zero `data:` URIs, zero `file://` hrefs, unique inline SVG `<defs>` IDs.
@@ -87,11 +87,17 @@ pub fn check_width(doc: &Document) -> Result<(), String> {
 }
 
 /// Guard 3 (Plain): stripping ANSI SGR and OSC 8 escapes from every painted
-/// environment yields the exact plain-text render of that environment.
+/// environment yields the exact plain text of its cells, and those cells say the
+/// same as the ones of a terminal without color.
+///
+/// A bar is the one thing whose characters depend on color: with enough of it a
+/// part ends at an eighth of a cell, and without it each part has a block of its
+/// own. The comparison between the two leaves block characters out.
 pub fn check_plain(doc: &Document) -> Result<(), String> {
     for env in ALL_ENVIRONMENTS {
         let theme = Theme::for_ground(env.ground);
-        let plain_term = Terminal::new(env.width, theme, ColorDepth::Plain, env.glyphs, false);
+        let options = TermOptions::new(env.width, &theme).glyphs(env.glyphs);
+        let cells = render_plain(&render_document(doc, &options.color_depth(env.color_depth)));
         let painted_term = Terminal::new(
             env.width,
             theme,
@@ -99,9 +105,8 @@ pub fn check_plain(doc: &Document) -> Result<(), String> {
             env.glyphs,
             env.hyperlinks,
         );
-        let expected = plain_term.draw(doc);
         let stripped = strip_sgr(&painted_term.draw(doc));
-        let exp_lines: Vec<&str> = expected.lines().map(str::trim_end).collect();
+        let exp_lines: Vec<&str> = cells.lines().map(str::trim_end).collect();
         let act_lines: Vec<&str> = stripped.lines().map(str::trim_end).collect();
         if exp_lines != act_lines {
             return Err(format!(
@@ -109,8 +114,35 @@ pub fn check_plain(doc: &Document) -> Result<(), String> {
                 env.name
             ));
         }
+
+        let colorless = render_plain(&render_document(
+            doc,
+            &options.color_depth(ColorDepth::Plain),
+        ));
+        let exp_lines = lines_without_blocks(&colorless);
+        let act_lines = lines_without_blocks(&cells);
+        if exp_lines != act_lines {
+            return Err(format!(
+                "Plain guard failed in {}: color changed what the cells say\nexpected: {exp_lines:?}\nactual:   {act_lines:?}",
+                env.name
+            ));
+        }
     }
     Ok(())
+}
+
+/// The lines of `text` with every Unicode block element as a space.
+fn lines_without_blocks(text: &str) -> Vec<String> {
+    text.lines()
+        .map(|line| {
+            line.replace(
+                |character| matches!(character, '\u{2580}'..='\u{259F}'),
+                " ",
+            )
+            .trim_end()
+            .to_string()
+        })
+        .collect()
 }
 
 /// Guard 4 (Facts): every significant alphanumeric token present in full

@@ -1166,6 +1166,110 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+.s-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.s-meter {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-space-xs);
+}
+
+.s-meter-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--s-space-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.s-meter-label, .s-meter-note { color: var(--s-ink-muted); }
+.s-meter-value { color: var(--s-ink-primary); }
+.s-meter-note { margin-left: auto; }
+.s-meter-sign { display: inline-block; }
+.s-meter-sign .s-icon { display: block; width: 0.95em; height: 0.95em; transform: translateY(0.12em); }
+
+.s-meter-bar { position: relative; height: 0.5rem; }
+
+.s-meter-parts {
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+  border-radius: var(--s-radius-sm);
+  background: var(--s-border-subtle);
+}
+
+.s-meter-part, .s-bars-part { flex: none; }
+.s-meter-part + .s-meter-part, .s-bars-part + .s-bars-part { padding-left: 2px; }
+.s-meter-part::before, .s-bars-part::before { content: ""; display: block; height: 100%; }
+.s-meter-settled::before, .s-bars-part::before { background: currentColor; }
+.s-meter-in-progress::before { background: currentColor; opacity: 0.7; }
+.s-meter-reserved::before { border: 1px solid currentColor; }
+.s-meter-expected::before { border: 1px dashed currentColor; }
+
+.s-meter-limit {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--s-ink-primary);
+  box-shadow: 0 0 0 2px var(--s-surface-canvas);
+}
+
+.s-bars {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s-space-sm);
+}
+
+.s-bars-rows {
+  display: grid;
+  grid-template-columns: fit-content(40%) minmax(4rem, 1fr) max-content;
+  align-items: center;
+  gap: var(--s-space-xs) var(--s-space-md);
+  margin: 0;
+}
+
+.s-bars-row { display: contents; }
+.s-bars-row dt { color: var(--s-ink-body); overflow-wrap: anywhere; }
+.s-bars-row dd { margin: 0; }
+.s-bars-bar { display: flex; height: 0.5rem; border-radius: var(--s-radius-sm); overflow: hidden; }
+.s-bars-value { color: var(--s-ink-primary); font-variant-numeric: tabular-nums; text-align: right; }
+
+@media (max-width: 30rem) {
+  .s-bars-rows { display: flex; flex-direction: column; align-items: stretch; gap: var(--s-space-sm); }
+  .s-bars-row { display: grid; grid-template-columns: 1fr max-content; gap: var(--s-space-xs) var(--s-space-md); }
+  .s-bars-row .s-bars-bar { grid-row: 2; grid-column: 1 / -1; }
+}
+
+@media (forced-colors: active) {
+  .s-meter-parts { outline: 1px solid CanvasText; }
+  .s-meter-part::before, .s-bars-part::before, .s-meter-limit, .s-legend-swatch { forced-color-adjust: none; }
+  .s-meter-settled::before, .s-pattern-0.s-bars-part::before, .s-pattern-0.s-legend-swatch { background: CanvasText; }
+  .s-meter-in-progress::before, .s-pattern-1.s-bars-part::before, .s-pattern-1.s-legend-swatch {
+    background: repeating-linear-gradient(135deg, CanvasText 0 2px, Canvas 2px 4px);
+    opacity: 1;
+  }
+  .s-meter-reserved::before, .s-pattern-2.s-bars-part::before, .s-pattern-2.s-legend-swatch {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+  .s-meter-expected::before { border: 1px dashed CanvasText; }
+  .s-pattern-3.s-bars-part::before, .s-pattern-3.s-legend-swatch {
+    background: repeating-linear-gradient(90deg, CanvasText 0 1px, Canvas 1px 4px);
+  }
+  .s-meter-limit { background: CanvasText; box-shadow: 0 0 0 2px Canvas; }
+}
 </style>
 </head>
 <body>
@@ -1179,7 +1283,7 @@ body {
 <h2 class="s-heading s-h2">Surco Rendering Architecture</h2>
 </header>
 <figure class="s-graph">
-<svg class="s-svg s-graph-svg" viewBox="0 0 555.05 439.42" role="img" aria-labelledby="s-svg-0-title s-svg-0-desc"><title id="s-svg-0-title">Directed graph</title><desc id="s-svg-0-desc">Tokens -&gt; (palette) Document IR; Document IR -&gt; (cells) Terminal; Document IR -- (gfm) Markdown; Document IR -&gt; (svg) HTML5 + SVG; Tokens -&gt; (verify) WCAG Audit -&gt; (tune) Tokens; Pure Core: Tokens, Document IR; Output Targets: Terminal, Markdown, HTML5 + SVG; Quality Gate: WCAG Audit</desc><defs><marker id="s-svg-0-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0.5 1 L 7.5 4 L 0.5 7 z" fill="var(--s-border-strong)"/></marker><marker id="s-svg-0-arrow-accent" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0.5 1 L 7.5 4 L 0.5 7 z" fill="var(--s-tone-accent-fg)"/></marker><marker id="s-svg-0-arrow-thick" viewBox="0 0 9 9" refX="7.5" refY="4.5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0.5 1 L 8 4.5 L 0.5 8 z" fill="var(--s-ink-primary)"/></marker><marker id="s-svg-0-arrow-back" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0.5 1 L 7.5 4 L 0.5 7 z" fill="var(--s-tone-warning-fg)"/></marker><marker id="s-svg-0-arrow-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0.5 1 L 7.5 4 L 0.5 7 z" fill="var(--s-ink-muted)"/></marker><pattern id="s-svg-0-grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1" fill="var(--s-border-subtle)"/></pattern></defs><rect x="0" y="0" width="555.05" height="439.42" fill="url(#s-svg-0-grid)"/><g class="s-graph-group"><rect x="8" y="16" width="335.05" height="108.36" rx="10" fill="var(--s-surface-subtle)" stroke="var(--s-border-default)" stroke-width="1"/><text x="20" y="34" fill="var(--s-ink-muted)" font-size="11" font-weight="600" font-family="var(--s-font-sans)">Pure Core</text></g><g class="s-graph-group"><rect x="387.05" y="16" width="144" height="265.07" rx="10" fill="var(--s-surface-subtle)" stroke="var(--s-border-default)" stroke-width="1"/><text x="399.05" y="34" fill="var(--s-ink-muted)" font-size="11" font-weight="600" font-family="var(--s-font-sans)">Output Targets</text></g><g class="s-graph-group"><rect x="24" y="307.07" width="144" height="108.36" rx="10" fill="var(--s-surface-raised)" stroke="var(--s-border-default)" stroke-width="1" stroke-dasharray="5 4"/><text x="36" y="325.07" fill="var(--s-ink-muted)" font-size="11" font-weight="600" font-family="var(--s-font-sans)">Quality Gate</text></g><path class="s-graph-edge" d="M 139.05 72.12 C 173.25 72.12, 180.85 81.18, 215.05 81.18" fill="none" stroke="var(--s-ink-primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#s-svg-0-arrow-thick)"/><path class="s-graph-edge" d="M 327.05 67.59 C 361.25 67.59, 368.85 81.18, 403.05 81.18" fill="none" stroke="var(--s-border-strong)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#s-svg-0-arrow)"/><path class="s-graph-edge" d="M 327.05 81.18 C 361.25 81.18, 368.85 159.53, 403.05 159.53" fill="none" stroke="var(--s-tone-accent-fg)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path class="s-graph-edge" d="M 327.05 94.77 C 361.25 94.77, 368.85 237.89, 403.05 237.89" fill="none" stroke="var(--s-tone-accent-fg)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#s-svg-0-arrow-accent)"/><path class="s-graph-edge" d="M 139.05 90.24 C 94.48 90.24, 84.57 372.24, 40 372.24" fill="none" stroke="var(--s-ink-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 4" marker-end="url(#s-svg-0-arrow-muted)"/><path class="s-graph-edge" d="M 96 345.07 L 96 30 L 81.52 30 L 81.52 54" fill="none" stroke="var(--s-tone-warning-fg)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 4" marker-end="url(#s-svg-0-arrow-back)"/><g class="s-graph-node"><rect x="24" y="54" width="115.05" height="54.36" rx="7" fill="var(--s-tone-accent-bg)" stroke="var(--s-tone-accent-border)" stroke-width="1.5"/><text x="81.52" y="77.18" text-anchor="middle" fill="var(--s-tone-accent-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">Tokens</text><text x="81.52" y="94.18" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">OKLCH + WCAG</text></g><g class="s-graph-node"><rect x="215.05" y="54" width="112" height="54.36" rx="7" fill="var(--s-tone-info-bg)" stroke="var(--s-tone-info-border)" stroke-width="1.5"/><text x="271.05" y="77.18" text-anchor="middle" fill="var(--s-tone-info-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">Document IR</text><text x="271.05" y="94.18" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">15 blocks</text></g><g class="s-graph-node"><rect x="403.05" y="54" width="112" height="54.36" rx="7" fill="var(--s-tone-success-bg)" stroke="var(--s-tone-success-border)" stroke-width="1.5"/><text x="459.05" y="77.18" text-anchor="middle" fill="var(--s-tone-success-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">Terminal</text><text x="459.05" y="94.18" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">CellGrid</text></g><g class="s-graph-node"><rect x="403.05" y="132.36" width="112" height="54.36" rx="7" fill="var(--s-tone-success-bg)" stroke="var(--s-tone-success-border)" stroke-width="1.5"/><text x="459.05" y="155.53" text-anchor="middle" fill="var(--s-tone-success-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">Markdown</text><text x="459.05" y="172.53" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">GFM + Chat</text></g><g class="s-graph-node"><rect x="403.05" y="210.71" width="112" height="54.36" rx="7" fill="var(--s-tone-success-bg)" stroke="var(--s-tone-success-border)" stroke-width="1.5"/><text x="459.05" y="233.89" text-anchor="middle" fill="var(--s-tone-success-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">HTML5 + SVG</text><text x="459.05" y="250.89" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">Zero WASM</text></g><g class="s-graph-node"><rect x="40" y="345.07" width="112" height="54.36" rx="7" fill="var(--s-tone-warning-bg)" stroke="var(--s-tone-warning-border)" stroke-width="1.5"/><text x="96" y="368.24" text-anchor="middle" fill="var(--s-tone-warning-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">WCAG Audit</text><text x="96" y="385.24" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">9 invariants</text></g><g class="s-graph-edge-label"><rect x="151.03" y="65.25" width="52.03" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="177.05" y="80.15" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">palette</text></g><g class="s-graph-edge-label"><rect x="345.09" y="62.98" width="39.92" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="365.05" y="77.88" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">cells</text></g><g class="s-graph-edge-label"><rect x="347.67" y="108.96" width="34.76" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="365.05" y="123.86" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">gfm</text></g><g class="s-graph-edge-label"><rect x="348.27" y="154.93" width="33.56" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="365.05" y="169.83" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">svg</text></g><g class="s-graph-edge-label"><rect x="66.78" y="219.84" width="45.49" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="89.52" y="234.74" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">verify</text></g><g class="s-graph-edge-label"><rect x="77.03" y="156.9" width="37.94" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="96" y="171.79" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">tune</text></g></svg>
+<svg class="s-svg s-graph-svg" viewBox="0 0 555.05 439.42" role="img" aria-labelledby="s-svg-0-title s-svg-0-desc"><title id="s-svg-0-title">Directed graph</title><desc id="s-svg-0-desc">Tokens -&gt; (palette) Document IR; Document IR -&gt; (cells) Terminal; Document IR -- (gfm) Markdown; Document IR -&gt; (svg) HTML5 + SVG; Tokens -&gt; (verify) WCAG Audit -&gt; (tune) Tokens; Pure Core: Tokens, Document IR; Output Targets: Terminal, Markdown, HTML5 + SVG; Quality Gate: WCAG Audit</desc><defs><marker id="s-svg-0-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0.5 1 L 7.5 4 L 0.5 7 z" fill="var(--s-border-strong)"/></marker><marker id="s-svg-0-arrow-accent" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0.5 1 L 7.5 4 L 0.5 7 z" fill="var(--s-tone-accent-fg)"/></marker><marker id="s-svg-0-arrow-thick" viewBox="0 0 9 9" refX="7.5" refY="4.5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0.5 1 L 8 4.5 L 0.5 8 z" fill="var(--s-ink-primary)"/></marker><marker id="s-svg-0-arrow-back" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0.5 1 L 7.5 4 L 0.5 7 z" fill="var(--s-tone-warning-fg)"/></marker><marker id="s-svg-0-arrow-muted" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0.5 1 L 7.5 4 L 0.5 7 z" fill="var(--s-ink-muted)"/></marker><pattern id="s-svg-0-grid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1.5" cy="1.5" r="1" fill="var(--s-border-subtle)"/></pattern></defs><rect x="0" y="0" width="555.05" height="439.42" fill="url(#s-svg-0-grid)"/><g class="s-graph-group"><rect x="8" y="16" width="335.05" height="108.36" rx="10" fill="var(--s-surface-subtle)" stroke="var(--s-border-default)" stroke-width="1"/><text x="20" y="34" fill="var(--s-ink-muted)" font-size="11" font-weight="600" font-family="var(--s-font-sans)">Pure Core</text></g><g class="s-graph-group"><rect x="387.05" y="16" width="144" height="265.07" rx="10" fill="var(--s-surface-subtle)" stroke="var(--s-border-default)" stroke-width="1"/><text x="399.05" y="34" fill="var(--s-ink-muted)" font-size="11" font-weight="600" font-family="var(--s-font-sans)">Output Targets</text></g><g class="s-graph-group"><rect x="24" y="307.07" width="144" height="108.36" rx="10" fill="var(--s-surface-raised)" stroke="var(--s-border-default)" stroke-width="1" stroke-dasharray="5 4"/><text x="36" y="325.07" fill="var(--s-ink-muted)" font-size="11" font-weight="600" font-family="var(--s-font-sans)">Quality Gate</text></g><path class="s-graph-edge" d="M 139.05 72.12 C 173.25 72.12, 180.85 81.18, 215.05 81.18" fill="none" stroke="var(--s-ink-primary)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#s-svg-0-arrow-thick)"/><path class="s-graph-edge" d="M 327.05 67.59 C 361.25 67.59, 368.85 81.18, 403.05 81.18" fill="none" stroke="var(--s-border-strong)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#s-svg-0-arrow)"/><path class="s-graph-edge" d="M 327.05 81.18 C 361.25 81.18, 368.85 159.53, 403.05 159.53" fill="none" stroke="var(--s-tone-accent-fg)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/><path class="s-graph-edge" d="M 327.05 94.77 C 361.25 94.77, 368.85 237.89, 403.05 237.89" fill="none" stroke="var(--s-tone-accent-fg)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#s-svg-0-arrow-accent)"/><path class="s-graph-edge" d="M 139.05 90.24 C 94.48 90.24, 84.57 372.24, 40 372.24" fill="none" stroke="var(--s-ink-muted)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 4" marker-end="url(#s-svg-0-arrow-muted)"/><path class="s-graph-edge" d="M 96 345.07 L 96 30 L 81.52 30 L 81.52 54" fill="none" stroke="var(--s-tone-warning-fg)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="4 4" marker-end="url(#s-svg-0-arrow-back)"/><g class="s-graph-node"><rect x="24" y="54" width="115.05" height="54.36" rx="7" fill="var(--s-tone-accent-bg)" stroke="var(--s-tone-accent-border)" stroke-width="1.5"/><text x="81.52" y="77.18" text-anchor="middle" fill="var(--s-tone-accent-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">Tokens</text><text x="81.52" y="94.18" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">OKLCH + WCAG</text></g><g class="s-graph-node"><rect x="215.05" y="54" width="112" height="54.36" rx="7" fill="var(--s-tone-info-bg)" stroke="var(--s-tone-info-border)" stroke-width="1.5"/><text x="271.05" y="77.18" text-anchor="middle" fill="var(--s-tone-info-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">Document IR</text><text x="271.05" y="94.18" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">17 blocks</text></g><g class="s-graph-node"><rect x="403.05" y="54" width="112" height="54.36" rx="7" fill="var(--s-tone-success-bg)" stroke="var(--s-tone-success-border)" stroke-width="1.5"/><text x="459.05" y="77.18" text-anchor="middle" fill="var(--s-tone-success-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">Terminal</text><text x="459.05" y="94.18" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">CellGrid</text></g><g class="s-graph-node"><rect x="403.05" y="132.36" width="112" height="54.36" rx="7" fill="var(--s-tone-success-bg)" stroke="var(--s-tone-success-border)" stroke-width="1.5"/><text x="459.05" y="155.53" text-anchor="middle" fill="var(--s-tone-success-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">Markdown</text><text x="459.05" y="172.53" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">GFM + Chat</text></g><g class="s-graph-node"><rect x="403.05" y="210.71" width="112" height="54.36" rx="7" fill="var(--s-tone-success-bg)" stroke="var(--s-tone-success-border)" stroke-width="1.5"/><text x="459.05" y="233.89" text-anchor="middle" fill="var(--s-tone-success-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">HTML5 + SVG</text><text x="459.05" y="250.89" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">Zero WASM</text></g><g class="s-graph-node"><rect x="40" y="345.07" width="112" height="54.36" rx="7" fill="var(--s-tone-warning-bg)" stroke="var(--s-tone-warning-border)" stroke-width="1.5"/><text x="96" y="368.24" text-anchor="middle" fill="var(--s-tone-warning-fg)" font-size="12.5" font-weight="600" font-family="var(--s-font-sans)">WCAG Audit</text><text x="96" y="385.24" text-anchor="middle" fill="var(--s-ink-muted)" font-size="10.5" font-family="var(--s-font-sans)">9 invariants</text></g><g class="s-graph-edge-label"><rect x="151.03" y="65.25" width="52.03" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="177.05" y="80.15" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">palette</text></g><g class="s-graph-edge-label"><rect x="345.09" y="62.98" width="39.92" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="365.05" y="77.88" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">cells</text></g><g class="s-graph-edge-label"><rect x="347.67" y="108.96" width="34.76" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="365.05" y="123.86" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">gfm</text></g><g class="s-graph-edge-label"><rect x="348.27" y="154.93" width="33.56" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="365.05" y="169.83" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">svg</text></g><g class="s-graph-edge-label"><rect x="66.78" y="219.84" width="45.49" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="89.52" y="234.74" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">verify</text></g><g class="s-graph-edge-label"><rect x="77.03" y="156.9" width="37.94" height="22.8" rx="5" fill="var(--s-surface-base)" stroke="var(--s-border-subtle)" stroke-width="1"/><text x="96" y="171.79" text-anchor="middle" fill="var(--s-ink-muted)" font-size="11" font-family="var(--s-font-sans)">tune</text></g></svg>
 </figure>
 </section>
 <aside class="s-callout s-tone-info">
