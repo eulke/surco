@@ -1,7 +1,7 @@
 //! [`Bars`]: rows compared at one scale.
 //!
 //! Every row is drawn against the same amount, so a bar twice as long is twice
-//! as much, across the rows and across two blocks that share a scale. A row
+//! as much, across the rows and across two blocks of one [`Bars::scale`]. A row
 //! says its figure in words beside the bar, and the parts of a bar are named
 //! once, in the legend.
 //!

@@ -56,8 +56,8 @@ let disk = Block::Meter(
 );
 ```
 
-- `label`, `value`, and `note` are the words on screen. `description` is the whole meter in one sentence for a screen reader: HTML gives it to assistive technology, and without it the value and the note are read.
-- `level` is the writer's decision (`Clear`, `Near`, `Reached`). It sets the tone, and a sign beside the value says it without color.
+- `label`, `value`, and `note` are the words on screen. `description` is the whole meter in one sentence for a screen reader: HTML gives it to assistive technology, and without it the value and the note are read. They are read too when there is no bar and the value has a link.
+- `level` is the writer's decision (`Clear`, `Near`, `Reached`). In a terminal and in HTML it sets the tone, and a sign beside the value says it without color. Markdown has no color and shows no level: write in the value or the note what the reader has to know.
 - The amounts and the limit of a `MeterBar` are whole numbers in one unit of the writer's choice. They measure lengths, and in HTML the range assistive technology reads; no renderer writes them as text.
 - A figure with no limit is a `Meter` without a bar.
 
@@ -72,7 +72,7 @@ The lengths hold on every surface: a part ends where its running sum rounds to, 
 | room left | `░` | `.` | track |
 | the limit, once past it | `┃` | <code>&#124;</code> | mark |
 
-`Bars` compares rows. `Bars::new(of)` says what a full bar stands for, and a row past it stretches the scale of all of them. Give two blocks the same `of` and their bars compare too:
+`Bars` compares rows. `Bars::new(of)` says what a full bar stands for, and a row past it stretches the scale of all the rows of its block. Give two blocks the same `of`, one that no row passes, and their bars compare too:
 
 ```rust
 use surco_core::{Bars, BarsPart, BarsRow, Block};
@@ -132,7 +132,7 @@ print!("{}", terminal.draw(&doc));
 ### Static HTML5 + Inline SVG (`surco-html`)
 
 - `surco_html::Page::new(&doc)` builds a complete standalone HTML5 page with token-driven CSS (`document_css()`), per-SVG scoped `<defs>` IDs (`s-svg-{idx}-...`) for charts and Sugiyama graphs, zero WebAssembly, zero `data:` URIs, and a hardened CSP3 `<meta>` policy (`static_page_csp_meta`) that computes inline script `'sha256-...'` hashes internally and omits `frame-ancestors` per W3C CSP3 §8.1.
-- A meter is a `role="meter"` element with its range, its figure, and its sentence (`aria-valuetext`); `Bars` is a description list. With forced colors the parts of both keep apart by outline and pattern.
+- A meter is a `role="meter"` element with its range, its figure, and its sentence (`aria-valuetext`); `Bars` is a description list. With forced colors the parts of both keep apart by outline and pattern. `Bars` has four patterns there: parts with no name take the first, and so does the fourth named part.
 
 ## Catalog & Verification (`surco-catalog`, `surco-test`, `surco-studio`)
 

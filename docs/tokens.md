@@ -32,7 +32,7 @@ Each `Theme` provides closed, typed semantic token families:
 - **Full part**: `Theme::tone_fg(tone)`. `MeterLevel::tone()` gives `Accent`, `Warning`, or `Danger`; a part of `Bars` has the tone its writer gives it.
 - **Softer part**, for what is in progress: `Theme::tone_soft(tone)`, 70% of the ink over the track (`TONE_SOFT_PERCENT`).
 
-In the four built-in themes the softer part keeps `3.0:1` against the track and `1.4:1` against the full part. In 256 colors the two shades of a tone can round to one, so a terminal draws the softer part as a shade of its own only with 24-bit color, and as another character below that.
+In the four built-in themes the softer part of the five tones of color keeps `3.0:1` against the track and `1.4:1` against the full part. A neutral tone, such as `Muted`, keeps less. In 256 colors the two shades of a tone can round to one, so a terminal draws the softer part as a shade of its own only with 24-bit color, and as another character below that.
 
 ## Unitless Scales
 

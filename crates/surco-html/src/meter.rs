@@ -34,9 +34,11 @@ const PATTERNS: usize = 4;
 
 pub(crate) fn write_meter(out: &mut String, meter: &Meter) {
     let description = meter.description.as_deref().filter(|text| !text.is_empty());
-    let words_are_read = meter.bar.is_some() || description.is_none();
+    // Whoever tabs to a link has to hear it.
+    let has_a_link = meter.value.runs.iter().any(|run| run.link.is_some());
+    let instead_of_the_words = description.filter(|_| meter.bar.is_none() && !has_a_link);
     out.push_str("<div class=\"s-meter\">\n<div class=\"s-meter-head\"");
-    if !words_are_read {
+    if instead_of_the_words.is_some() {
         out.push_str(" aria-hidden=\"true\"");
     }
     out.push('>');
@@ -57,7 +59,7 @@ pub(crate) fn write_meter(out: &mut String, meter: &Meter) {
     out.push_str("</div>\n");
     if let Some(bar) = &meter.bar {
         write_bar(out, meter, bar, description);
-    } else if let Some(description) = description {
+    } else if let Some(description) = instead_of_the_words {
         out.push_str("<span class=\"s-visually-hidden\">");
         write_escaped_html(out, description);
         out.push_str("</span>\n");
@@ -282,7 +284,7 @@ const METER_CSS: &str = r#"
 
 .s-bars-rows {
   display: grid;
-  grid-template-columns: fit-content(40%) minmax(4rem, 1fr) max-content;
+  grid-template-columns: fit-content(40%) minmax(4rem, 1fr) fit-content(40%);
   align-items: center;
   gap: var(--s-space-xs) var(--s-space-md);
   margin: 0;
@@ -292,11 +294,11 @@ const METER_CSS: &str = r#"
 .s-bars-row dt { color: var(--s-ink-body); overflow-wrap: anywhere; }
 .s-bars-row dd { margin: 0; }
 .s-bars-bar { display: flex; height: 0.5rem; border-radius: var(--s-radius-sm); overflow: hidden; }
-.s-bars-value { color: var(--s-ink-primary); font-variant-numeric: tabular-nums; text-align: right; }
+.s-bars-value { color: var(--s-ink-primary); font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
 
 @media (max-width: 30rem) {
   .s-bars-rows { display: flex; flex-direction: column; align-items: stretch; gap: var(--s-space-sm); }
-  .s-bars-row { display: grid; grid-template-columns: 1fr max-content; gap: var(--s-space-xs) var(--s-space-md); }
+  .s-bars-row { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(60%); gap: var(--s-space-xs) var(--s-space-md); }
   .s-bars-row .s-bars-bar { grid-row: 2; grid-column: 1 / -1; }
 }
 

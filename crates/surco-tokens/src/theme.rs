@@ -38,7 +38,8 @@ pub struct Theme {
 }
 
 /// Share of ink in [`Theme::tone_soft`], in percent: enough for 3:1 against the
-/// track in the four built-in themes, and little enough for 1.4:1 against the ink.
+/// track, and little enough for 1.4:1 against the ink, in the five tones of color
+/// of the four built-in themes. A neutral tone keeps less.
 pub const TONE_SOFT_PERCENT: u16 = 70;
 
 impl Theme {

@@ -2,7 +2,10 @@
 
 All notable changes to Surco are documented in this file. Tags never move; breaking changes are listed first in each major release section.
 
-## [1.1.0] - 2026-12-27
+## [2.0.0] - 2026-12-27
+
+### Breaking Changes
+- **New Cases in Closed Types (`surco-core`, `surco-term`)**: `Block` has 17 variants, `CellBg` has three more, `IconKind` has one more, and `CellStyle` has the field `soft`. A `match` over any of the enums, or a `CellStyle` written field by field, needs the new cases. Nothing else has to change.
 
 ### Added
 - **Meter (`Block::Meter`)**: One figure against a limit, in words and on a bar, with a level (`MeterLevel`) and a certainty for each part (`Certainty::{Settled, InProgress, Reserved, Expected}`). The value stays at any width, a sign says the level without color, and HTML gives assistive technology a `role="meter"` with the figure in one sentence.
@@ -13,9 +16,11 @@ All notable changes to Surco are documented in this file. Tags never move; break
 - **Specimens**: `documents/meters` and `documents/bars`.
 
 ### Changed
-- `Block` has 17 variants, `CellBg` has three more, `IconKind` has one more, and `CellStyle` has the field `soft`: a `match` over any of the enums, or a `CellStyle` written field by field, needs the new cases.
 - The plain text of a chat message (`Message::plain`) leaves out the bars of meters and comparisons, and the spaces at the end of a table row.
 - `surco_test::check_plain` compares a painted terminal with its own cells, and those cells with the ones of a terminal without color, the bar of a meter aside: how finely it is drawn depends on color, and what it says does not.
+
+### Fixed
+- A `|` in a cell of a table stays in the plain text of a chat message: it parted the cell in two and left its `\` behind.
 
 ## [1.0.0] - 2026-12-13
 

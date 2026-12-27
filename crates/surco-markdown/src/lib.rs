@@ -1157,6 +1157,16 @@ fn is_table_row(line: &str) -> bool {
     t.starts_with('|') && t.ends_with('|') && t.len() >= 2
 }
 
+/// The cells of a table row, without its outer pipes. An escaped pipe is text.
+fn cells_of(row: &str) -> impl Iterator<Item = &str> {
+    let mut escaped = false;
+    row.split(move |c| {
+        let ends_a_cell = c == '|' && !escaped;
+        escaped = c == '\\' && !escaped;
+        ends_a_cell
+    })
+}
+
 fn is_table_sep(line: &str) -> bool {
     if !is_table_row(line) {
         return false;
@@ -1214,8 +1224,7 @@ fn strip_markdown(md: &str) -> String {
             .trim_start()
             .to_string();
         if is_table_row(&line) {
-            line = line[1..line.len() - 1]
-                .split('|')
+            line = cells_of(&line[1..line.len() - 1])
                 .map(str::trim)
                 .filter(|cell| !meter::is_drawing(cell))
                 .collect::<Vec<_>>()

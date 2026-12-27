@@ -93,7 +93,7 @@ fn draw_whole_cells(
     count: u16,
     character: fn(MeterCell) -> char,
 ) {
-    for (x, cell) in (left..).zip(bar.cells(count)) {
+    for (cell, x) in bar.cells(count).into_iter().zip(left..) {
         let style = match cell {
             MeterCell::Part(_) => CellStyle::plain().tone(level.tone()),
             MeterCell::Unused => CellStyle::plain().tone(Tone::Muted).dim(),
@@ -137,7 +137,7 @@ impl Fill {
 fn draw_eighths(grid: &mut CellGrid, bar: &MeterBar, level: MeterLevel, width: u16) {
     let tone = level.tone();
     let fills = fills_by_eighth(bar, width);
-    for (x, cell) in (0u16..).zip(bar.cells(width)) {
+    for (cell, x) in bar.cells(width).into_iter().zip(0u16..) {
         match cell {
             // Reversed, the mark is a gap in the bar the color of the terminal, which
             // the tone is readable on by design.
@@ -184,10 +184,9 @@ fn fills_by_eighth(bar: &MeterBar, width: u16) -> Vec<(Fill, u32)> {
         })
         .collect();
     let ends_at_a_cell = |index: usize| {
-        stretches
-            .iter()
-            .skip(index)
-            .take(2)
+        let around = index.saturating_sub(1)..=index + 1;
+        around
+            .filter_map(|near| stretches.get(near))
             .any(|stretch| stretch.fill.is_none())
     };
 
@@ -219,7 +218,8 @@ struct SharedCell {
 }
 
 /// A cell has one ink and one ground, so when three fills meet in it the
-/// thinnest gives its room to the one beside it.
+/// thinnest gives its room to the one beside it. The track at the end never does:
+/// it is what says that the bar is not full.
 fn two_fills(fills: &[(Fill, u32)], x: u16) -> SharedCell {
     let cell = u32::from(EIGHTHS);
     let left = u32::from(x) * cell;
@@ -238,8 +238,10 @@ fn two_fills(fills: &[(Fill, u32)], x: u16) -> SharedCell {
         }
     }
     while shown.len() > 2 {
+        let ends_in_track = matches!(shown.last(), Some((Fill::Track, _)));
         let thinnest = shown
             .iter()
+            .take(shown.len() - usize::from(ends_in_track))
             .enumerate()
             .min_by_key(|(_, (_, eighths))| *eighths)
             .map_or(0, |(index, _)| index);
@@ -424,6 +426,22 @@ mod tests {
     }
 
     #[test]
+    fn a_used_part_keeps_its_cell_on_either_side_of_an_outline() {
+        let before = MeterBar::new(1_000)
+            .part(Certainty::Settled, 1)
+            .part(Certainty::Reserved, 55);
+        let after = MeterBar::new(1_000)
+            .part(Certainty::Reserved, 55)
+            .part(Certainty::Settled, 1);
+        for (bar, expected) in [(before, "█"), (after, "═█")] {
+            assert_eq!(
+                drawn(&bar, 10, ColorDepth::Truecolor, GlyphSet::Unicode),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn past_the_limit_the_bar_is_full_and_marked() {
         let bar = MeterBar::new(300).part(Certainty::Settled, 315);
         for (depth, glyphs, expected) in [
@@ -432,6 +450,36 @@ mod tests {
             (ColorDepth::Truecolor, GlyphSet::Unicode, "██████████┃"),
         ] {
             assert_eq!(drawn(&bar, 11, depth, glyphs), expected);
+        }
+    }
+
+    #[test]
+    fn a_bar_below_its_limit_never_looks_full() {
+        for settled in 900..1_000 {
+            for in_progress in 0..1_000 - settled {
+                let bar = MeterBar::new(1_000)
+                    .part(Certainty::Settled, settled)
+                    .part(Certainty::InProgress, in_progress);
+                let grid = render_meter_bar(
+                    &bar,
+                    MeterLevel::Near,
+                    10,
+                    ColorDepth::Truecolor,
+                    GlyphSet::Unicode,
+                );
+                let last = grid.get(9, 0).expect("the last cell").style.bg;
+                assert_eq!(last, Some(CellBg::Track), "{settled} and {in_progress}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_widest_row_holds_a_bar() {
+        for depth in [ColorDepth::Plain, ColorDepth::Truecolor] {
+            for glyphs in [GlyphSet::Ascii, GlyphSet::Unicode] {
+                let grid = render_meter_bar(&running(), MeterLevel::Near, u16::MAX, depth, glyphs);
+                assert_eq!((grid.width(), grid.height()), (u16::MAX, 1));
+            }
         }
     }
 

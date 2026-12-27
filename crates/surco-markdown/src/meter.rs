@@ -109,16 +109,27 @@ pub(super) fn is_drawing(cell: &str) -> bool {
     !cell.is_empty() && without_drawings(cell).is_empty()
 }
 
-/// `line` without its drawings, each with the space after it. One that was cut
-/// before its end goes up to the end of the line.
+/// `line` without its drawings, each with the space after it, whole or cut before
+/// its end. Text of the writer's between two [`DRAWING`] is no drawing, and stays.
 pub(super) fn without_drawings(line: &str) -> String {
     let mut pieces = line.split(DRAWING);
     let mut kept = String::from(pieces.next().unwrap_or_default());
-    while pieces.next().is_some() {
-        let after = pieces.next().unwrap_or_default();
-        kept.push_str(after.strip_prefix(' ').unwrap_or(after));
+    let mut beside_a_drawing = false;
+    for piece in pieces {
+        let is_drawn = !piece.is_empty() && piece.chars().all(is_of_a_drawing);
+        if !is_drawn {
+            let after = piece.strip_prefix(' ').filter(|_| beside_a_drawing);
+            kept.push_str(after.unwrap_or(piece));
+        }
+        beside_a_drawing = is_drawn;
     }
     kept
+}
+
+/// Whether `c` is of the Unicode blocks the marks of a bar come from, or says that
+/// one was cut.
+const fn is_of_a_drawing(c: char) -> bool {
+    matches!(c, '\u{2500}'..='\u{25FF}' | '…')
 }
 
 #[cfg(test)]
@@ -219,6 +230,41 @@ mod tests {
              The mark █ means settled\n\n\
              Mark  Meaning\n\
              ▓▓  in progress"
+        );
+    }
+
+    #[test]
+    fn no_mark_of_a_drawing_reaches_the_plain_text() {
+        let parts = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        let row = parts.iter().fold(BarsRow::new("all", "8 GB"), |row, name| {
+            row.part(BarsPart::new(1).label(*name))
+        });
+        let bar = MeterBar::new(4)
+            .part(Certainty::Settled, 1)
+            .part(Certainty::InProgress, 1)
+            .part(Certainty::Reserved, 1)
+            .part(Certainty::Expected, 2);
+        let doc = Document::new()
+            .with(Block::Bars(Bars::new(9).row(row)))
+            .with(Block::Meter(Meter::new("Disk", "5 of 4 GB").bar(bar)));
+        assert_eq!(
+            chat(&doc, Limits::SLACK)[0].plain,
+            "all  8 GB\n\na, b, c, d, e, f, g, h\n\nDisk: 5 of 4 GB"
+        );
+    }
+
+    #[test]
+    fn text_that_holds_the_marker_of_a_drawing_is_not_taken_for_one() {
+        let value = "10\u{FDD0}and\u{FDD0}20 GB";
+        let doc = Document::new().with(Block::Meter(Meter::new("Disk", value)));
+        assert_eq!(chat(&doc, Limits::SLACK)[0].plain, "Disk: 10and20 GB");
+    }
+
+    #[test]
+    fn a_pipe_in_a_label_stays_in_the_plain_text_of_a_table() {
+        assert_eq!(
+            chat(&cache(), Limits::SLACK)[0].plain,
+            "By store\nhot | warm  10 GB\ncold    0 GB\n\nread, written"
         );
     }
 

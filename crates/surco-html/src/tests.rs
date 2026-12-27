@@ -699,6 +699,13 @@ fn a_meter_without_a_bar_is_read_once() {
     let words = fragment(Block::Meter(Meter::new("Artifacts", "18 files")));
     assert!(!words.contains("role=\"meter\"") && !words.contains("aria-hidden"));
 
+    let linked = RichText::new().push_link("18 files", Link::parse("#files").unwrap());
+    let linked = fragment(Block::Meter(
+        Meter::new("Artifacts", linked).description("18 files kept from this build"),
+    ));
+    assert!(linked.contains("<a ") && !linked.contains("aria-hidden"));
+    assert!(!linked.contains("kept from this build"));
+
     let described = fragment(Block::Meter(
         Meter::new("Artifacts", "18 files").description("18 files kept from this build"),
     ));
