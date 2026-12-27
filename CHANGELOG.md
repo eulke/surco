@@ -21,6 +21,7 @@ All notable changes to Surco are documented in this file. Tags never move; break
 
 ### Fixed
 - A `|` in a cell of a table stays in the plain text of a chat message: it parted the cell in two and left its `\` behind.
+- A terminal table that does not fit cuts its text before its figures: a column with `ColumnWidth::Shrink` is the last one to give its width.
 
 ## [1.0.0] - 2026-12-13
 

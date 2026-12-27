@@ -24,6 +24,9 @@ pub use crate::graph::render_graph;
 
 const TABLE_COLLAPSE_WIDTH: u16 = 34;
 
+/// Two letters and the ellipsis: a text column any narrower says nothing.
+const LEAST_TEXT_COLUMN: usize = 3;
+
 /// Rendering parameters for [`render_document`].
 #[derive(Debug, Clone, Copy)]
 pub struct TermOptions<'a> {
@@ -592,17 +595,20 @@ fn allocate_table_widths(columns: &[TableColumn], rows: &[TableRow], width: u16)
 
     let total: usize = natural.iter().sum();
     if total > budget {
-        // Proportionally shrink widest columns down to fit budget while keeping >= 1 col each.
-        let mut excess = total - budget;
-        while excess > 0 {
-            let Some((idx, &max_w)) = natural.iter().enumerate().max_by_key(|&(_, w)| *w) else {
+        // The widest column gives first, and one that holds a figure gives after the rest.
+        for _ in 0..total - budget {
+            let widest = |least: usize, figures: bool| {
+                (natural.iter().enumerate())
+                    .filter(|&(ci, &w)| {
+                        w > least && (figures || columns[ci].width != ColumnWidth::Shrink)
+                    })
+                    .max_by_key(|&(_, &w)| w)
+                    .map(|(ci, _)| ci)
+            };
+            let Some(ci) = widest(LEAST_TEXT_COLUMN, false).or_else(|| widest(1, true)) else {
                 break;
             };
-            if max_w <= 1 {
-                break;
-            }
-            natural[idx] -= 1;
-            excess -= 1;
+            natural[ci] -= 1;
         }
     } else if total < budget {
         // Distribute spare width to `Grow` columns if any exist.

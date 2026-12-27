@@ -47,10 +47,15 @@ pub enum ColumnAlign {
 /// Column width hint for a [`TableColumn`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ColumnWidth {
+    /// As wide as its content.
     #[default]
     Auto,
+    /// The same, for a figure: cut, it says something else, so every other column gives its width
+    /// before this one does.
     Shrink,
+    /// The same, with this share of the width that is left over.
     Grow(u8),
+    /// This percentage of the table.
     Percent(u8),
 }
 

@@ -1,8 +1,8 @@
 use surco_core::bars::{Bars, BarsPart, BarsRow};
 use surco_core::doc::{
     Axis, Badge, BadgeVariant, BarMode, BarSegment, Block, ChartKind, ChartPoint, ChartSeries,
-    ChartSpec, CodeLine, ColumnAlign, Document, KeyValueRow, ListItem, ProgressKind, TableColumn,
-    TableRow,
+    ChartSpec, CodeLine, ColumnAlign, ColumnWidth, Document, KeyValueRow, ListItem, ProgressKind,
+    TableColumn, TableRow,
 };
 use surco_core::graph::{
     EdgeKind, EdgeRole, GraphDirection, GraphEdge, GraphNode, GraphShape, GraphSpec,
@@ -334,6 +334,44 @@ fn render_graph_preserves_reversed_back_edges_and_labels() {
         up_plain.contains("left") && up_plain.contains("right"),
         "GraphDirection::Up dropped fan-out labels:\n{up_plain}"
     );
+}
+
+#[test]
+fn a_table_that_does_not_fit_cuts_its_text_before_its_figures() {
+    let theme = Theme::dark();
+    let columns = vec![
+        TableColumn::new("Run"),
+        TableColumn::new("State"),
+        TableColumn::new("Place"),
+        TableColumn::new("Summary"),
+        TableColumn::new("Cost")
+            .align(ColumnAlign::Right)
+            .width(ColumnWidth::Shrink),
+    ];
+    let cells = [
+        "000024",
+        "waiting",
+        "a far place",
+        "waiting",
+        "! 4.10M tokens",
+    ];
+    let table = Document::new().with(Block::Table {
+        caption: None,
+        columns,
+        rows: vec![TableRow::new(cells.map(RichText::plain).to_vec())],
+        empty: None,
+    });
+    let row = |width: u16| {
+        let plain = render_plain(&render_document(&table, &TermOptions::new(width, &theme)));
+        plain
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .trim_end()
+            .to_owned()
+    };
+    assert_eq!(row(47), "000024  waiting  a far…  waiti…  ! 4.10M tokens");
+    assert_eq!(row(34), "00…  wa…  a …  wa…  ! 4.10M tokens");
 }
 
 #[test]
