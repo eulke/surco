@@ -4,15 +4,19 @@
 //! The plain text of a chat message leaves the drawings out: read aloud, a bar is
 //! a list of block names, and the words beside it already say the figure.
 
-use surco_core::bars::{Bars, PartMark};
+use surco_core::bars::Bars;
 use surco_core::doc::{ColumnAlign, TableColumn, TableRow};
 use surco_core::meter::{Meter, MeterCell};
 use surco_core::text::RichText;
 
-use super::{RenderMode, inline_code_span, render_rich_text, render_table};
+use super::{RenderMode, render_rich_text, render_table};
 
-/// Cells of a meter: a twentieth of the limit each, and short enough that the
-/// words stay on the same line in a chat on a phone.
+/// Stands for each backtick of a drawing until [`super::chat`] has made the plain
+/// text, to tell the drawing from a code span of the writer's. It is a Unicode
+/// noncharacter, kept for use inside a program and never for text.
+pub(super) const DRAWING: char = '\u{FDD0}';
+
+/// Cells of a meter: each is five percent of the bar.
 const METER_CELLS: u16 = 20;
 
 /// Cells of a full bar in a row of a table, which shares the line with a label
@@ -31,7 +35,7 @@ pub(super) fn render_meter(meter: &Meter, mode: RenderMode) -> String {
             .into_iter()
             .map(MeterCell::unicode)
             .collect();
-        format!("{} ", inline_code_span(&cells))
+        format!("{} ", drawing(&cells, mode))
     });
     let label = if meter.label.is_empty() {
         String::new()
@@ -68,7 +72,7 @@ pub(super) fn render_bars(bars: &Bars, mode: RenderMode) -> String {
                 cells.push(if bar.is_empty() {
                     RichText::new()
                 } else {
-                    RichText::new().push_code(bar)
+                    RichText::plain(drawing(&bar, mode))
                 });
             }
             cells.push(RichText::plain(row.value.as_str()));
@@ -81,7 +85,7 @@ pub(super) fn render_bars(bars: &Bars, mode: RenderMode) -> String {
         .legend()
         .iter()
         .map(|entry| {
-            let mark = inline_code_span(entry.mark.unicode.encode_utf8(&mut [0; 4]));
+            let mark = drawing(entry.mark.unicode.encode_utf8(&mut [0; 4]), mode);
             format!("{mark} {}", entry.label)
         })
         .collect();
@@ -92,48 +96,36 @@ pub(super) fn render_bars(bars: &Bars, mode: RenderMode) -> String {
     }
 }
 
-/// Whether `cell` of a table holds a bar and nothing else.
+fn drawing(cells: &str, mode: RenderMode) -> String {
+    let tick = match mode {
+        RenderMode::Forge => '`',
+        RenderMode::Chat => DRAWING,
+    };
+    format!("{tick}{cells}{tick}")
+}
+
+/// Whether `cell` of a table holds a drawing and nothing else.
 pub(super) fn is_drawing(cell: &str) -> bool {
     !cell.is_empty() && without_drawings(cell).is_empty()
 }
 
-/// `line` without the code spans that hold a bar or a mark of a legend, and
-/// nothing else.
+/// `line` without its drawings, each with the space after it. One that was cut
+/// before its end goes up to the end of the line.
 pub(super) fn without_drawings(line: &str) -> String {
-    let mut kept = String::with_capacity(line.len());
-    let mut rest = line;
-    while let Some((before, inside)) = rest.split_once('`') {
-        kept.push_str(before);
-        let drawn = inside
-            .find(|character| !is_bar_character(character))
-            .unwrap_or(inside.len());
-        let (_, after) = inside.split_at(drawn);
-        rest = match after.strip_prefix('`') {
-            Some(after) if drawn > 0 && !kept.ends_with('`') => {
-                after.strip_prefix(' ').unwrap_or(after)
-            }
-            Some(_) | None => {
-                kept.push('`');
-                inside
-            }
-        };
+    let mut pieces = line.split(DRAWING);
+    let mut kept = String::from(pieces.next().unwrap_or_default());
+    while pieces.next().is_some() {
+        let after = pieces.next().unwrap_or_default();
+        kept.push_str(after.strip_prefix(' ').unwrap_or(after));
     }
-    kept.push_str(rest);
     kept
-}
-
-fn is_bar_character(character: char) -> bool {
-    MeterCell::ALL
-        .iter()
-        .any(|cell| cell.unicode() == character)
-        || PartMark::ALL.iter().any(|mark| mark.unicode == character)
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{Limits, chat, page};
     use surco_core::bars::{Bars, BarsPart, BarsRow};
-    use surco_core::doc::{Block, Document};
+    use surco_core::doc::{Block, Document, TableColumn, TableRow};
     use surco_core::meter::{Certainty, Meter, MeterBar};
     use surco_core::text::{RichText, TextRun};
 
@@ -207,12 +199,35 @@ mod tests {
     }
 
     #[test]
-    fn code_that_is_not_a_bar_stays_in_the_plain_text() {
-        let doc = Document::new().with(Block::paragraph(
-            RichText::plain("run ")
-                .push_code("cargo █ test")
-                .push_plain(" now"),
-        ));
-        assert_eq!(chat(&doc, Limits::SLACK)[0].plain, "run cargo █ test now");
+    fn a_code_span_of_blocks_the_writer_wrote_stays_in_the_plain_text() {
+        let mark = RichText::plain("The mark ")
+            .push_code("█")
+            .push_plain(" means settled");
+        let table = Block::Table {
+            caption: None,
+            columns: vec![TableColumn::new("Mark"), TableColumn::new("Meaning")],
+            rows: vec![TableRow::new(vec![
+                RichText::new().push_code("▓▓"),
+                RichText::plain("in progress"),
+            ])],
+            empty: None,
+        };
+        let doc = disk().with(Block::paragraph(mark)).with(table);
+        assert_eq!(
+            chat(&doc, Limits::SLACK)[0].plain,
+            "Disk: 22.31 of 25 GB, 2.69 GB left\n\n\
+             The mark █ means settled\n\n\
+             Mark  Meaning\n\
+             ▓▓  in progress"
+        );
+    }
+
+    #[test]
+    fn a_bar_cut_by_the_limit_of_a_message_stays_out_of_the_plain_text() {
+        let [first, ..] = &chat(&disk(), Limits::new(20, 100))[..] else {
+            panic!("one message");
+        };
+        assert_eq!(first.markdown, "**Disk**: `████████…");
+        assert_eq!(first.plain, "Disk:");
     }
 }

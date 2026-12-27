@@ -146,7 +146,7 @@ pub enum CellBg {
     ToneSolid(Tone),
     /// Ink of the tone as a ground, for the full part of a bar.
     ToneFg(Tone),
-    /// [`Theme::tone_soft`] as a ground, for the lighter part of a bar.
+    /// [`Theme::tone_soft`] as a ground, for the softer part of a bar.
     ToneSoft(Tone),
     /// [`Theme::track`], for the unused length of a bar.
     Track,
@@ -161,9 +161,8 @@ pub enum CellBg {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct CellStyle {
     pub tone: Option<Tone>,
-    /// Draws `tone` in [`Theme::tone_soft`]. Under 24-bit color the two shades can
-    /// round to one, and with 16 colors they always do: tell them apart there with
-    /// the character.
+    /// Draws `tone` in [`Theme::tone_soft`]. In 256 colors the two shades can round
+    /// to one, and in 16 they always do: tell them apart there with the character.
     pub soft: bool,
     pub syntax: Option<Syntax>,
     pub bg: Option<CellBg>,

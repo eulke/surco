@@ -30,13 +30,11 @@ pub(crate) const NARROWEST_BAR: u16 = 10;
 /// and it takes the note away from the value.
 pub(crate) const WIDEST_BAR: u16 = 40;
 
-/// Columns between two things in a row.
 pub(crate) const GAP: u16 = 2;
 
 /// Steps of the finest bar: a terminal has a block for each eighth of a cell.
 const EIGHTHS: u16 = 8;
 
-/// Blocks that fill one eighth of a cell more each, from none to all.
 const EIGHTH_BLOCKS: [&str; 9] = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"];
 
 /// Sign that goes before the value of a meter near its limit or at it, so its
@@ -110,7 +108,7 @@ fn put_char(grid: &mut CellGrid, x: u16, character: char, style: CellStyle) {
     grid.put_grapheme(x, 0, character.encode_utf8(&mut buffer), style, None);
 }
 
-/// A stretch that covers its cells whole, so it can end inside one.
+/// A stretch of solid color, which can end inside a cell; an outline cannot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fill {
     Settled,
@@ -152,17 +150,17 @@ fn draw_eighths(grid: &mut CellGrid, bar: &MeterBar, level: MeterLevel, width: u
                 put_char(grid, x, cell.unicode(), style);
             }
             MeterCell::Part(Certainty::Settled | Certainty::InProgress) | MeterCell::Unused => {
-                let (ink, eighths, ground) = two_fills(&fills, x);
-                let style = ink.ink(tone).bg(ground.ground(tone));
-                let block = EIGHTH_BLOCKS.get(eighths).copied().unwrap_or(" ");
+                let shared = two_fills(&fills, x);
+                let style = shared.ink.ink(tone).bg(shared.ground.ground(tone));
+                let block = EIGHTH_BLOCKS.get(shared.eighths).copied().unwrap_or(" ");
                 grid.put_grapheme(x, 0, block, style, None);
             }
         }
     }
 }
 
-/// Where each fill ends, in eighths of a cell. The cells of an outline are left
-/// out: [`MeterBar::cells`] already says which they are.
+/// Where each fill ends, in eighths of a cell. An outline is in the list as
+/// [`Fill::Track`]: [`MeterBar::cells`] says which cells are its own.
 fn fills_by_eighth(bar: &MeterBar, width: u16) -> Vec<(Fill, u32)> {
     struct Stretch {
         fill: Option<Fill>,
@@ -185,7 +183,6 @@ fn fills_by_eighth(bar: &MeterBar, width: u16) -> Vec<(Fill, u32)> {
             fine,
         })
         .collect();
-    // An outline on either side of an end keeps it at a whole cell.
     let ends_at_a_cell = |index: usize| {
         stretches
             .iter()
@@ -214,12 +211,16 @@ fn fills_by_eighth(bar: &MeterBar, width: u16) -> Vec<(Fill, u32)> {
     fills
 }
 
-/// The two fills cell `x` shows, and how many eighths of it the first takes: none
-/// where only the track is left.
-///
+/// What one cell shows: `ink` in its first `eighths`, and `ground` in the rest.
+struct SharedCell {
+    ink: Fill,
+    eighths: usize,
+    ground: Fill,
+}
+
 /// A cell has one ink and one ground, so when three fills meet in it the
 /// thinnest gives its room to the one beside it.
-fn two_fills(fills: &[(Fill, u32)], x: u16) -> (Fill, usize, Fill) {
+fn two_fills(fills: &[(Fill, u32)], x: u16) -> SharedCell {
     let cell = u32::from(EIGHTHS);
     let left = u32::from(x) * cell;
     let mut shown: Vec<(Fill, u32)> = Vec::with_capacity(fills.len());
@@ -249,9 +250,14 @@ fn two_fills(fills: &[(Fill, u32)], x: u16) -> (Fill, usize, Fill) {
     }
     let (ink, eighths) = shown.first().copied().unwrap_or((Fill::Track, 0));
     let (ground, _) = shown.last().copied().unwrap_or((Fill::Track, 0));
-    match ink {
-        Fill::Settled | Fill::InProgress => (ink, eighths as usize, ground),
-        Fill::Track => (ink, 0, ground),
+    let eighths = match ink {
+        Fill::Settled | Fill::InProgress => eighths as usize,
+        Fill::Track => 0,
+    };
+    SharedCell {
+        ink,
+        eighths,
+        ground,
     }
 }
 
@@ -311,8 +317,6 @@ pub(crate) fn render_meter_grid(
     grid
 }
 
-/// The label, the sign and the value of a meter as one line, the value in the
-/// strongest ink unless its writer gave it a tone.
 fn meter_words(meter: &Meter) -> RichText {
     let mut words = RichText::new();
     if !meter.label.is_empty() {
@@ -339,7 +343,6 @@ mod tests {
     use crate::color::{TermColor, quantize, resolve_cell_style};
     use surco_tokens::Theme;
 
-    /// 1,675 settled and 556 being measured, of 2,500.
     fn running() -> MeterBar {
         MeterBar::new(2_500)
             .part(Certainty::Settled, 1_675)
@@ -367,8 +370,7 @@ mod tests {
                 "███████████▓▓▓░░"
             );
         }
-        // 86 eighths settled and 114 used, of 128: six in the eleventh cell and two
-        // in the fifteenth.
+        assert_eq!(bar.ends(16, 8), [86, 114]);
         assert_eq!(
             drawn(&bar, 16, ColorDepth::Truecolor, GlyphSet::Unicode),
             "██████████▊███▎"

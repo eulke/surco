@@ -4,7 +4,7 @@
 //! Six guards enforce Surco's portable document and design token contracts:
 //! 1. [`check_ascii`] — zero non-ASCII bytes under `GlyphSet::Ascii` and zero word loss vs Unicode.
 //! 2. [`check_width`] — zero row overflow across exact unclamped widths `40..=160`.
-//! 3. [`check_plain`] — stripping ANSI/OSC escapes yields the exact plain-text render, and color changes nothing but the blocks of a bar.
+//! 3. [`check_plain`] — stripping ANSI/OSC escapes yields the exact plain-text render, and color changes nothing but the bar of a meter.
 //! 4. [`check_facts`] — significant words/numbers survive across Terminal, Markdown, and HTML.
 //! 5. [`check_contrast`] — theme satisfies all nine WCAG AA/OKLCH invariants.
 //! 6. [`check_html_safety`] — valid CSP3 `<meta>`, zero `frame-ancestors`, zero `data:` URIs, zero `file://` hrefs, unique inline SVG `<defs>` IDs.
@@ -14,7 +14,10 @@ use std::collections::BTreeSet;
 use surco_catalog::Specimen;
 use surco_cli::Terminal;
 use surco_core::Document;
-use surco_term::{ColorDepth, GlyphSet, TermOptions, display_width, render_document, render_plain};
+use surco_term::{
+    CellBg, CellGrid, CellStyle, ColorDepth, GlyphSet, TermOptions, display_width, render_document,
+    render_plain,
+};
 use surco_tokens::{Theme, assert_wcag_aa_floors};
 use surco_tty::strip_sgr;
 
@@ -90,14 +93,14 @@ pub fn check_width(doc: &Document) -> Result<(), String> {
 /// environment yields the exact plain text of its cells, and those cells say the
 /// same as the ones of a terminal without color.
 ///
-/// A bar is the one thing whose characters depend on color: with enough of it a
-/// part ends at an eighth of a cell, and without it each part has a block of its
-/// own. The comparison between the two leaves block characters out.
+/// The bar of a meter is the one thing whose characters depend on color, so the
+/// comparison between the two leaves out the cells it takes.
 pub fn check_plain(doc: &Document) -> Result<(), String> {
     for env in ALL_ENVIRONMENTS {
         let theme = Theme::for_ground(env.ground);
         let options = TermOptions::new(env.width, &theme).glyphs(env.glyphs);
-        let cells = render_plain(&render_document(doc, &options.color_depth(env.color_depth)));
+        let painted = render_document(doc, &options.color_depth(env.color_depth));
+        let cells = render_plain(&painted);
         let painted_term = Terminal::new(
             env.width,
             theme,
@@ -115,34 +118,40 @@ pub fn check_plain(doc: &Document) -> Result<(), String> {
             ));
         }
 
-        let colorless = render_plain(&render_document(
-            doc,
-            &options.color_depth(ColorDepth::Plain),
-        ));
-        let exp_lines = lines_without_blocks(&colorless);
-        let act_lines = lines_without_blocks(&cells);
-        if exp_lines != act_lines {
-            return Err(format!(
-                "Plain guard failed in {}: color changed what the cells say\nexpected: {exp_lines:?}\nactual:   {act_lines:?}",
-                env.name
-            ));
-        }
+        let colorless = render_document(doc, &options.color_depth(ColorDepth::Plain));
+        check_color_changes_only_meters(&painted, &colorless)
+            .map_err(|e| format!("Plain guard failed in {}: {e}", env.name))?;
     }
     Ok(())
 }
 
-/// The lines of `text` with every Unicode block element as a space.
-fn lines_without_blocks(text: &str) -> Vec<String> {
-    text.lines()
-        .map(|line| {
-            line.replace(
-                |character| matches!(character, '\u{2580}'..='\u{259F}'),
-                " ",
-            )
-            .trim_end()
-            .to_string()
-        })
-        .collect()
+fn check_color_changes_only_meters(painted: &CellGrid, colorless: &CellGrid) -> Result<(), String> {
+    let expected = without_meter_bars(colorless, painted);
+    let actual = without_meter_bars(painted, painted);
+    if expected == actual {
+        return Ok(());
+    }
+    Err(format!(
+        "color changed what the cells say\nexpected: {expected:?}\nactual:   {actual:?}"
+    ))
+}
+
+/// The text of `grid` with a space in each cell where `painted` has the bar of a
+/// meter, which alone stands on these grounds.
+fn without_meter_bars(grid: &CellGrid, painted: &CellGrid) -> String {
+    let mut grid = grid.clone();
+    for y in 0..painted.height() {
+        for x in 0..painted.width() {
+            let ground = painted.get(x, y).and_then(|cell| cell.style.bg);
+            if matches!(
+                ground,
+                Some(CellBg::ToneFg(_) | CellBg::ToneSoft(_) | CellBg::Track)
+            ) {
+                grid.put_grapheme(x, y, " ", CellStyle::plain(), None);
+            }
+        }
+    }
+    render_plain(&grid)
 }
 
 /// Guard 4 (Facts): every significant alphanumeric token present in full
@@ -256,4 +265,65 @@ fn extract_fact_tokens(text: &str) -> BTreeSet<String> {
         })
         .map(str::to_ascii_lowercase)
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use surco_core::doc::{Block, ProgressKind};
+    use surco_core::meter::{Certainty, Meter, MeterBar};
+    use surco_tokens::Tone;
+
+    fn drawn(block: Block, color_depth: ColorDepth) -> CellGrid {
+        let theme = Theme::dark();
+        render_document(
+            &Document::new().with(block),
+            &TermOptions::new(60, &theme).color_depth(color_depth),
+        )
+    }
+
+    fn meter() -> Block {
+        let bar = MeterBar::new(2_500)
+            .part(Certainty::Settled, 1_675)
+            .part(Certainty::InProgress, 556);
+        Block::Meter(Meter::new("Disk", "22.31 of 25 GB").bar(bar))
+    }
+
+    #[test]
+    fn color_may_change_the_bar_of_a_meter() {
+        let painted = drawn(meter(), ColorDepth::Truecolor);
+        let colorless = drawn(meter(), ColorDepth::Plain);
+        assert_ne!(render_plain(&painted), render_plain(&colorless));
+        assert_eq!(
+            check_color_changes_only_meters(&painted, &colorless),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn color_may_not_change_the_words_of_a_meter() {
+        let mut painted = drawn(meter(), ColorDepth::Truecolor);
+        painted.put_grapheme(6, 0, "9", CellStyle::plain(), None);
+        let colorless = drawn(meter(), ColorDepth::Plain);
+        assert!(check_color_changes_only_meters(&painted, &colorless).is_err());
+    }
+
+    #[test]
+    fn color_may_not_change_the_blocks_of_anything_else() {
+        let progress = || Block::Progress {
+            kind: ProgressKind::Bar {
+                value: Some(0.5),
+                label: String::from("tests"),
+                tone: Tone::Accent,
+            },
+        };
+        let mut painted = drawn(progress(), ColorDepth::Truecolor);
+        let colorless = drawn(progress(), ColorDepth::Plain);
+        assert_eq!(
+            check_color_changes_only_meters(&painted, &colorless),
+            Ok(())
+        );
+        painted.put_grapheme(10, 0, "░", CellStyle::plain().tone(Tone::Accent), None);
+        assert!(check_color_changes_only_meters(&painted, &colorless).is_err());
+    }
 }

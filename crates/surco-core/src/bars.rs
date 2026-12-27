@@ -5,8 +5,9 @@
 //! says its figure in words beside the bar, and the parts of a bar are named
 //! once, in the legend.
 //!
-//! Each name in the legend has a [`PartMark`] of its own as well as a tone, so a
-//! surface without color still tells the parts apart.
+//! Each name in the legend has a [`PartMark`] as well as a tone, so a surface
+//! without color tells the parts apart, until the marks of [`PartMark::ALL`] run
+//! out.
 //!
 //! Not [`crate::meter::Meter`], which holds one figure against a limit, nor
 //! [`crate::doc::ChartSpec`], which has axes.
@@ -23,12 +24,12 @@ pub struct PartMark {
 }
 
 impl PartMark {
-    /// Mark of the parts that have no name, and of the first name in a legend.
+    /// Mark of the parts that have no name; a legend uses it only when all have one.
     const SOLID: Self = Self::new('█', '#');
 
-    /// Every mark, in the order a legend hands them out; a ninth name starts over.
-    /// The ones as tall as the row come first, so a part does not look like less
-    /// than its length says.
+    /// Every mark, in the order a legend hands them out, and again from its first
+    /// once they run out. The ones as tall as the row come first, so a part does
+    /// not look like less than its length says.
     pub const ALL: [Self; 8] = [
         Self::SOLID,
         Self::new('▒', '='),
@@ -79,12 +80,16 @@ impl BarsPart {
         self.tone = tone;
         self
     }
+
+    fn name(&self) -> Option<&str> {
+        self.label.as_deref().filter(|label| !label.is_empty())
+    }
 }
 
 /// One row of [`Bars`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BarsRow {
-    /// What the row is about.
+    /// What the row measures: `compile`, `linux`.
     pub label: String,
     /// The figure of the row, in the words a person reads.
     pub value: String,
@@ -108,7 +113,7 @@ impl BarsRow {
     }
 }
 
-/// One name in the legend of [`Bars`].
+/// A name in the legend of [`Bars`], in the tone of the first part that has it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct BarsLegendEntry<'a> {
     pub label: &'a str,
@@ -201,10 +206,12 @@ impl Bars {
     /// Empty when no part has a label.
     #[must_use]
     pub fn legend(&self) -> Vec<BarsLegendEntry<'_>> {
+        let parts = || self.rows.iter().flat_map(|row| &row.parts);
+        let taken = usize::from(parts().any(|part| part.name().is_none()));
+        let mut marks = PartMark::ALL.iter().copied().skip(taken).cycle();
         let mut legend: Vec<BarsLegendEntry<'_>> = Vec::new();
-        let mut marks = PartMark::ALL.iter().copied().cycle();
-        for part in self.rows.iter().flat_map(|row| &row.parts) {
-            let Some(label) = part.label.as_deref().filter(|label| !label.is_empty()) else {
+        for part in parts() {
+            let Some(label) = part.name() else {
                 continue;
             };
             if legend.iter().any(|entry| entry.label == label) {
@@ -269,6 +276,16 @@ mod tests {
             legend,
             [("read", Tone::Info, '█'), ("write", Tone::Accent, '▒')]
         );
+    }
+
+    #[test]
+    fn a_part_without_a_name_shares_its_mark_with_none_of_the_names() {
+        let mut row = BarsRow::new("a", "10").part(BarsPart::new(1));
+        for name in ["b", "c", "d", "e", "f", "g", "h", "i"] {
+            row = row.part(BarsPart::new(1).label(name));
+        }
+        let bars = Bars::new(9).row(row);
+        assert_eq!(ascii(&bars, 0, 9), "#=-+ox:~=");
     }
 
     #[test]

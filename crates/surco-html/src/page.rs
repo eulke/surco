@@ -20,7 +20,7 @@ use crate::escape::{
     sanitize_inline_script, write_escaped_attr, write_escaped_dq_attr, write_escaped_html,
 };
 use crate::icon::write_icon_svg;
-use crate::meter::{METER_CSS, write_bars, write_meter};
+use crate::meter::{write_bars, write_meter, write_meter_css};
 use crate::svg::{render_chart_svg, render_graph_svg};
 
 /// Complete standalone static HTML5 page builder wrapping a [`Document`].
@@ -182,7 +182,7 @@ pub fn document_css() -> String {
     let mut css = export_default_css_bundle(&CssExportOptions::default());
     css.push('\n');
     css.push_str(DOCUMENT_COMPONENT_CSS);
-    css.push_str(METER_CSS);
+    write_meter_css(&mut css);
     css
 }
 

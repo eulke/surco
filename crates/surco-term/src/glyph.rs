@@ -1,4 +1,4 @@
-//! Terminal glyph sets (Unicode & ASCII), exhaustive 80-icon mappings, and
+//! Terminal glyph sets (Unicode & ASCII), exhaustive icon mappings, and
 //! UAX #29 extended grapheme cluster measurement, sanitization, truncation,
 //! and word wrapping.
 
@@ -357,6 +357,7 @@ pub const fn icon_glyph(icon: IconKind, glyphs: GlyphSet) -> &'static str {
             IconKind::Success => "✓",
             IconKind::Warning => "▲",
             IconKind::Danger => "✕",
+            IconKind::LimitReached => "!",
             IconKind::Help => "?",
             IconKind::Bell => "♪",
             IconKind::Clock => "◷",
@@ -439,6 +440,7 @@ pub const fn icon_glyph(icon: IconKind, glyphs: GlyphSet) -> &'static str {
             IconKind::Success => "+",
             IconKind::Warning => "!",
             IconKind::Danger => "X",
+            IconKind::LimitReached => "!",
             IconKind::Help => "?",
             IconKind::Bell => "!",
             IconKind::Clock => "t",

@@ -37,9 +37,8 @@ pub struct Theme {
     pub motion: MotionScale,
 }
 
-/// Share of ink in [`Theme::tone_soft`], in percent: less would fall under 3:1
-/// against the track in one of the four themes, and more would be hard to tell
-/// from the ink itself.
+/// Share of ink in [`Theme::tone_soft`], in percent: enough for 3:1 against the
+/// track in the four built-in themes, and little enough for 1.4:1 against the ink.
 pub const TONE_SOFT_PERCENT: u16 = 70;
 
 impl Theme {
@@ -112,8 +111,8 @@ impl Theme {
         self.borders.subtle
     }
 
-    /// Returns the shade of `tone` for a part of a bar that is lighter than the
-    /// part drawn in [`Theme::tone_fg`]: [`TONE_SOFT_PERCENT`] of the ink over the
+    /// Returns the shade of `tone` for the softer part of a bar, beside the one in
+    /// [`Theme::tone_fg`]: [`TONE_SOFT_PERCENT`] of the ink over the
     /// [`Theme::track`], mixed in sRGB.
     #[must_use]
     pub const fn tone_soft(&self, tone: Tone) -> Rgb {

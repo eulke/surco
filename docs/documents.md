@@ -38,7 +38,7 @@ Three blocks draw a bar, and each answers its own question:
 | How much of a limit is taken? | `Block::Meter`, with a level and a certainty for each part |
 | Which row is larger, and what is it made of? | `Block::Bars`, every row at one scale |
 
-A `Meter` is its words first. The bar repeats them for the eye, so a surface may leave it out and never loses a fact:
+A `Meter` is its words first. The bar draws the figure for the eye, and a narrow terminal leaves it out, so a part that no reader may miss goes in the words too:
 
 ```rust
 use surco_core::{Block, Certainty, Meter, MeterBar, MeterLevel};
@@ -61,12 +61,12 @@ let disk = Block::Meter(
 - The amounts and the limit of a `MeterBar` are whole numbers in one unit of the writer's choice. They measure lengths, and in HTML the range assistive technology reads; no renderer writes them as text.
 - A figure with no limit is a `Meter` without a bar.
 
-The lengths hold on every surface: a part ends where its running sum rounds to, something used takes one cell at least, a sum below the limit never fills the bar, and past the limit the whole bar is the sum with a mark where the limit stands. `MeterBar::ends`, `MeterBar::limit_at`, and `MeterBar::cells` give a host those same lengths for a bar it draws itself.
+The lengths hold on every surface: a part ends where its running sum rounds to, the used parts together take one cell at least, a sum below the limit never fills the bar, and past the limit the whole bar is the sum with a mark where the limit stands. `MeterBar::ends`, `MeterBar::limit_at`, and `MeterBar::cells` give a host those same lengths for a bar it draws itself.
 
 | Part | Unicode | ASCII | HTML |
 |---|---|---|---|
 | `Certainty::Settled` | `█` | `#` | full |
-| `Certainty::InProgress` | `▓` | `=` | the same tone, lighter |
+| `Certainty::InProgress` | `▓` | `=` | the same tone, softer |
 | `Certainty::Reserved` | `═` | `-` | outline |
 | `Certainty::Expected` | `╌` | `~` | dashed outline |
 | room left | `░` | `.` | track |
@@ -87,7 +87,7 @@ let crates = Block::Bars(
 );
 ```
 
-A part with a `label` gets an entry in the legend and a mark of its own (`PartMark`), the same in every row, so the parts stay apart without color.
+A part with a `label` gets an entry in the legend and a mark (`PartMark`), the same in every row, so the parts stay apart without color. There are eight marks: a part with no name takes the first for itself, and once they run out they repeat.
 
 ## Inline Rich Text & Safe Links
 
@@ -127,7 +127,7 @@ print!("{}", terminal.draw(&doc));
 - `surco_markdown::page(&doc)` — full GFM with `[!NOTE]`/`[!WARNING]` alerts, pipe-escaped tables, `<details>` folds, accessible chart tables, and Mermaid graph blocks.
 - `surco_markdown::description(&doc, max_chars)` — hard character-budget truncation that closes any open code fence or `<details>` block cleanly and appends `… (+N more)`.
 - `surco_markdown::chat(&doc, Limits::SLACK)` — splits long documents into fence-safe, table-header-repeating `Message { markdown, plain }` chunks with screen-reader fallback text.
-- A meter is one line with its bar as a code span of 20 block characters, and `Bars` is a table with a code span in each row. The plain text of a chat message has their words and leaves the bars out: a code span of nothing but bar characters is a drawing.
+- A meter is one line with its bar as a code span of 20 block characters, and `Bars` is a table with a code span in each row. The plain text of a chat message has their words and leaves the bars out.
 
 ### Static HTML5 + Inline SVG (`surco-html`)
 

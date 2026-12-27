@@ -70,7 +70,7 @@ pub(crate) const fn icon_inner_svg(icon: IconKind) -> &'static str {
             r#"<path d="M5 3.5V12.5M2.75 10.25L5 12.5L7.25 10.25M9.5 5.5H11.5M9.5 8.5H12.5M9.5 11.5H13.5"/>"#
         }
 
-        // Status & feedback (10)
+        // Status & feedback (11)
         IconKind::Info => r#"<circle cx="8" cy="8" r="5.75"/><path d="M8 7.25V11M8 5H8.01"/>"#,
         IconKind::Success => {
             r#"<circle cx="8" cy="8" r="5.75"/><path d="M5.5 8.25L7.25 10L10.75 6.25"/>"#
@@ -79,6 +79,9 @@ pub(crate) const fn icon_inner_svg(icon: IconKind) -> &'static str {
             r#"<path d="M8 2.5L13.75 13H2.25Z"/><path d="M8 6.5V9.5M8 11.25H8.01"/>"#
         }
         IconKind::Danger => r#"<circle cx="8" cy="8" r="5.75"/><path d="M6 6L10 10M10 6L6 10"/>"#,
+        IconKind::LimitReached => {
+            r#"<path d="M5.5 1.75H10.5L14.25 5.5V10.5L10.5 14.25H5.5L1.75 10.5V5.5Z"/><path d="M8 5V8.5M8 11H8.01"/>"#
+        }
         IconKind::Help => {
             r#"<circle cx="8" cy="8" r="5.75"/><path d="M6.25 6.25A1.75 1.75 0 1 1 9 7.7C8.3 8.1 8 8.5 8 9.25M8 11.25H8.01"/>"#
         }
@@ -188,20 +191,6 @@ pub(crate) const fn icon_inner_svg(icon: IconKind) -> &'static str {
 
 /// Appends an inline `<svg class="s-icon ...">` for `icon`.
 pub(crate) fn write_icon_svg(out: &mut String, icon: IconKind, extra_class: &str) {
-    write_svg(out, icon_inner_svg(icon), extra_class);
-}
-
-/// Appends the octagon of a limit that is reached: the shape of a stop sign, which
-/// no [`IconKind`] has.
-pub(crate) fn write_octagon_svg(out: &mut String) {
-    write_svg(
-        out,
-        r#"<path d="M5.5 1.75H10.5L14.25 5.5V10.5L10.5 14.25H5.5L1.75 10.5V5.5Z"/><path d="M8 5V8.5M8 11H8.01"/>"#,
-        "",
-    );
-}
-
-fn write_svg(out: &mut String, inner: &str, extra_class: &str) {
     out.push_str(r#"<svg class="s-icon"#);
     if !extra_class.is_empty() {
         out.push(' ');
@@ -210,7 +199,7 @@ fn write_svg(out: &mut String, inner: &str, extra_class: &str) {
     out.push_str(
         r#"" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">"#,
     );
-    out.push_str(inner);
+    out.push_str(icon_inner_svg(icon));
     out.push_str("</svg>");
 }
 

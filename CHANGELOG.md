@@ -6,15 +6,16 @@ All notable changes to Surco are documented in this file. Tags never move; break
 
 ### Added
 - **Meter (`Block::Meter`)**: One figure against a limit, in words and on a bar, with a level (`MeterLevel`) and a certainty for each part (`Certainty::{Settled, InProgress, Reserved, Expected}`). The value stays at any width, a sign says the level without color, and HTML gives assistive technology a `role="meter"` with the figure in one sentence.
-- **Bars (`Block::Bars`)**: Rows compared at one scale, each with a label, a figure, and one or more parts, with a legend that gives every named part a tone and a mark of its own.
+- **Bars (`Block::Bars`)**: Rows compared at one scale, each with a label, a figure, and one or more parts, with a legend that gives every named part a tone and a mark.
 - **Meter Bar for Full-Screen Terminal Apps (`surco_term::render_meter_bar`, `surco_term::meter_sign`)**: Draws the bar alone in a given number of columns: to an eighth of a cell with 24-bit color, in whole cells with fewer colors, and as `[#########===..]` in ASCII.
-- **Bar Colors (`Theme::track`, `Theme::tone_soft`, `TONE_SOFT_PERCENT`)**: The ground of a bar and the lighter shade of a tone, with `CellBg::{ToneFg, ToneSoft, Track}` and `CellStyle::soft` for terminal cells.
+- **Bar Colors (`Theme::track`, `Theme::tone_soft`, `TONE_SOFT_PERCENT`)**: The ground of a bar and the softer shade of a tone, with `CellBg::{ToneFg, ToneSoft, Track}` and `CellStyle::soft` for terminal cells.
+- **Icon (`IconKind::LimitReached`)**: The octagon beside the value of a meter that is at its limit.
 - **Specimens**: `documents/meters` and `documents/bars`.
 
 ### Changed
-- `Block` has 17 variants, `CellBg` has three more, and `CellStyle` has the field `soft`: a `match` over either enum, or a `CellStyle` written field by field, needs the new cases.
-- The plain text of a chat message (`Message::plain`) leaves out a code span of nothing but bar characters, and the spaces at the end of a table row.
-- `surco_test::check_plain` compares a painted terminal with its own cells, and those cells with the ones of a terminal without color, block characters aside: how finely a bar is drawn depends on color, and what it says does not.
+- `Block` has 17 variants, `CellBg` has three more, `IconKind` has one more, and `CellStyle` has the field `soft`: a `match` over any of the enums, or a `CellStyle` written field by field, needs the new cases.
+- The plain text of a chat message (`Message::plain`) leaves out the bars of meters and comparisons, and the spaces at the end of a table row.
+- `surco_test::check_plain` compares a painted terminal with its own cells, and those cells with the ones of a terminal without color, the bar of a meter aside: how finely it is drawn depends on color, and what it says does not.
 
 ## [1.0.0] - 2026-12-13
 

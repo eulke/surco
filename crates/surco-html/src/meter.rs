@@ -6,29 +6,30 @@
 //! description list a screen reader reads as `label, value`.
 //!
 //! Every part takes its color from `currentColor`, so one tone class colors it.
-//! With forced colors the tones are gone: the parts of a meter keep their
-//! outlines, and the parts of a comparison take a pattern by their place in the
-//! legend, as do the swatches.
+//! With forced colors the tones are gone: the parts of a meter keep apart by
+//! outline and stripes, and the parts of a comparison take a pattern by their
+//! [`PartMark`], as do the swatches.
 
 use core::fmt::Write;
 
-use surco_core::bars::{Bars, BarsLegendEntry};
+use surco_core::bars::{Bars, BarsLegendEntry, PartMark};
 use surco_core::icon::IconKind;
 use surco_core::meter::{Certainty, Meter, MeterBar, MeterLevel};
+use surco_tokens::TONE_SOFT_PERCENT;
 
 use crate::escape::{write_escaped_attr, write_escaped_html};
-use crate::icon::{write_icon_svg, write_octagon_svg};
+use crate::icon::write_icon_svg;
 use crate::page::{tone_class, write_rich_text};
 
-/// Cells of a bar in HTML, so the least a used part takes is one percent.
+/// Cells of a bar in HTML, so the used parts together take one percent at least.
 const CELLS: u16 = 100;
 
 /// Steps to a cell: a width is written in hundredths of a percent, finer than a
 /// pixel on a bar as wide as the page.
 const STEPS: u16 = 100;
 
-/// Patterns the style rules have for a page without colors; the next name in a
-/// legend starts over.
+/// Patterns the style rules have for a page without colors; the next mark starts
+/// over.
 const PATTERNS: usize = 4;
 
 pub(crate) fn write_meter(out: &mut String, meter: &Meter) {
@@ -70,19 +71,17 @@ fn note(meter: &Meter) -> Option<&str> {
 
 /// The shape of the level, so its color never says it alone.
 fn write_sign(out: &mut String, level: MeterLevel) {
-    let (name, draw): (&str, fn(&mut String)) = match level {
+    let (name, icon) = match level {
         MeterLevel::Clear => return,
-        MeterLevel::Near => ("Near the limit", |out| {
-            write_icon_svg(out, IconKind::Warning, "");
-        }),
-        MeterLevel::Reached => ("Limit reached", write_octagon_svg),
+        MeterLevel::Near => ("Near the limit", IconKind::Warning),
+        MeterLevel::Reached => ("Limit reached", IconKind::LimitReached),
     };
     let tone = tone_class(level.tone());
     let _ = write!(
         out,
         "<span class=\"s-meter-sign {tone}\" role=\"img\" aria-label=\"{name}\">"
     );
-    draw(out);
+    write_icon_svg(out, icon, "");
     out.push_str("</span> ");
 }
 
@@ -137,7 +136,6 @@ fn write_bar(out: &mut String, meter: &Meter, bar: &MeterBar, description: Optio
     out.push_str("</div>\n");
 }
 
-/// `steps` of a bar as a percentage with two decimals.
 fn percent(steps: u32) -> String {
     let whole = steps / u32::from(STEPS);
     let hundredths = steps % u32::from(STEPS);
@@ -205,15 +203,18 @@ pub(crate) fn write_bars(out: &mut String, bars: &Bars) {
 fn pattern_of(legend: &[BarsLegendEntry<'_>], name: &str) -> usize {
     legend
         .iter()
-        .position(|entry| entry.label == name)
+        .find(|entry| entry.label == name)
+        .and_then(|entry| PartMark::ALL.iter().position(|mark| *mark == entry.mark))
         .unwrap_or(0)
         % PATTERNS
 }
 
-/// Style rules of both blocks. The lighter part is the ink at
-/// [`surco_tokens::TONE_SOFT_PERCENT`] over the track, the same shade a terminal
-/// draws.
-pub(crate) const METER_CSS: &str = r#"
+pub(crate) fn write_meter_css(css: &mut String) {
+    let opacity = f32::from(TONE_SOFT_PERCENT) / 100.0;
+    css.push_str(&METER_CSS.replace("$TONE_SOFT", &opacity.to_string()));
+}
+
+const METER_CSS: &str = r#"
 .s-visually-hidden {
   position: absolute;
   width: 1px;
@@ -258,7 +259,7 @@ pub(crate) const METER_CSS: &str = r#"
 .s-meter-part + .s-meter-part, .s-bars-part + .s-bars-part { padding-left: 2px; }
 .s-meter-part::before, .s-bars-part::before { content: ""; display: block; height: 100%; }
 .s-meter-settled::before, .s-bars-part::before { background: currentColor; }
-.s-meter-in-progress::before { background: currentColor; opacity: 0.7; }
+.s-meter-in-progress::before { background: currentColor; opacity: $TONE_SOFT; }
 .s-meter-reserved::before { border: 1px solid currentColor; }
 .s-meter-expected::before { border: 1px dashed currentColor; }
 

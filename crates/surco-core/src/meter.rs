@@ -1,8 +1,8 @@
 //! [`Meter`]: one figure against a limit, in words and on a bar.
 //!
-//! The words carry every fact; the bar repeats them for the eye. That is why a
-//! narrow surface may drop the bar and never the value, and why the bar has no
-//! text of its own.
+//! The words say the figure and the bar draws it for the eye, so a narrow surface
+//! may drop the bar and never the value. The bar has no text of its own: a part
+//! that no reader may miss goes in the words too.
 //!
 //! The bar keeps certainty apart from amount: what is settled, what is still
 //! being measured, what is set aside, and what is only expected each look
@@ -85,16 +85,6 @@ pub enum MeterCell {
 }
 
 impl MeterCell {
-    /// Every cell a bar can have.
-    pub const ALL: [Self; 6] = [
-        Self::Part(Certainty::Settled),
-        Self::Part(Certainty::InProgress),
-        Self::Part(Certainty::Reserved),
-        Self::Part(Certainty::Expected),
-        Self::Unused,
-        Self::Limit,
-    ];
-
     /// Block character of the cell, told apart from the others without color.
     #[must_use]
     pub const fn unicode(self) -> char {
@@ -108,7 +98,6 @@ impl MeterCell {
         }
     }
 
-    /// ASCII character of the cell.
     #[must_use]
     pub const fn ascii(self) -> char {
         match self {
@@ -164,8 +153,8 @@ impl MeterBar {
     /// steps to a cell.
     ///
     /// The bar measures the limit, or the sum of its parts once that is past the
-    /// limit. Something used takes one whole cell at least, and a sum below the
-    /// limit leaves the last step free. Under two cells no bar can do both, and
+    /// limit. The used parts together take one whole cell at least, and a sum below
+    /// the limit leaves the last step free. Under two cells no bar can do both, and
     /// every part ends at zero.
     #[must_use]
     pub fn ends(&self, cells: u16, steps: u16) -> Vec<u32> {
@@ -182,8 +171,8 @@ impl MeterBar {
 
     /// Step where the limit stands, when the sum of the parts is past it.
     ///
-    /// `None` below the limit and exactly at it: there the end of the bar is the
-    /// limit.
+    /// `None` below the limit and exactly at it, where the end of the bar is the
+    /// limit, and in a bar of fewer than two cells.
     #[must_use]
     pub fn limit_at(&self, cells: u16, steps: u16) -> Option<u32> {
         let total = self.parts.iter().map(|part| u128::from(part.amount)).sum();
@@ -302,7 +291,6 @@ mod tests {
             .collect()
     }
 
-    /// 16.75 GB settled and 5.56 GB being measured, of 25 GB.
     fn running() -> MeterBar {
         MeterBar::new(2_500)
             .part(Certainty::Settled, 1_675)

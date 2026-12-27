@@ -15,7 +15,7 @@ use surco_core::icon::IconKind;
 use surco_core::link::Link;
 use surco_core::meter::{Certainty, Meter, MeterBar, MeterLevel};
 use surco_core::text::{CodeLineRole, Depth, DiffMark, RichText, TextFill, TextRun, WrapMode};
-use surco_tokens::{Rgb, Syntax, TONE_SOFT_PERCENT, Theme, Tone, TypeRole};
+use surco_tokens::{Rgb, Syntax, Theme, Tone, TypeRole};
 
 use crate::csp::{script_hash, static_page_csp_meta};
 use crate::icon::write_icon_svg;
@@ -110,7 +110,7 @@ fn external_stylesheet_accepts_safe_relative_and_rejects_unsafe_urls() {
 }
 
 #[test]
-fn all_80_icons_render_valid_inline_svgs() {
+fn every_icon_renders_a_valid_inline_svg() {
     for icon in IconKind::ALL {
         let mut s = String::new();
         write_icon_svg(&mut s, icon, "test-cls");
@@ -734,9 +734,20 @@ fn bars_are_a_description_list_with_a_legend_of_named_parts() {
 }
 
 #[test]
-fn the_lighter_part_of_a_meter_has_the_shade_of_the_theme() {
-    let opacity = f32::from(TONE_SOFT_PERCENT) / 100.0;
-    let rule =
-        format!(".s-meter-in-progress::before {{ background: currentColor; opacity: {opacity}; }}");
-    assert!(document_css().contains(&rule), "expected {rule}");
+fn a_part_without_a_name_shares_its_pattern_with_none_of_the_first_names() {
+    let html = fragment(Block::Bars(
+        Bars::new(10).row(
+            BarsRow::new("cache", "10 GB")
+                .part(BarsPart::new(6))
+                .part(BarsPart::new(4).label("written")),
+        ),
+    ));
+    assert!(html.contains(r#"s-bars-part s-pattern-0 s-tone-accent" style="width: 60.00%""#));
+    assert!(
+        html.contains(
+            r#"s-bars-part s-pattern-1 s-tone-accent" style="width: 40.00%" title="written""#
+        ),
+        "{html}"
+    );
+    assert!(html.contains(r#"s-legend-swatch s-pattern-1""#));
 }

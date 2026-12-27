@@ -1,8 +1,10 @@
 //! [`Bars`] in cells: a column of labels, a column of bars at one scale, and the
 //! figures against the right edge of the last one.
 //!
-//! The words never go. A terminal too narrow for them and a bar worth reading
-//! keeps the words, and one too narrow for two columns writes `label: value`.
+//! The labels and the figures never go. A terminal too narrow for them and a bar
+//! worth reading keeps the words, and one too narrow for two columns writes
+//! `label: value`. The legend goes with the bars, and a name in it longer than
+//! the row is cut.
 
 use surco_core::bars::{Bars, BarsLegendEntry, BarsRow, PartMark};
 use surco_core::text::{RichText, WrapMode};
@@ -26,7 +28,6 @@ const fn mark_character(mark: PartMark, glyphs: GlyphSet) -> char {
     }
 }
 
-/// Lays out the title, the rows and the legend, one under the other.
 pub(crate) fn render_bars_grid(bars: &Bars, width: u16, glyphs: GlyphSet) -> CellGrid {
     if bars.rows.is_empty() {
         return CellGrid::new(width, 0);

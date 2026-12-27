@@ -507,7 +507,7 @@ fn the_parts_of_a_bar_stand_apart_from_its_track_and_from_each_other() {
             let against_track = contrast(soft, track);
             assert!(
                 contrast(ink, track) > against_track && against_track >= 3.0,
-                "{tone:?} on {:?}: the lighter part has {against_track:.2}:1 against the track",
+                "{tone:?} on {:?}: the softer part has {against_track:.2}:1 against the track",
                 theme.ground
             );
             let between = contrast(ink, soft);

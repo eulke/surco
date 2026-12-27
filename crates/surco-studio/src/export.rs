@@ -675,7 +675,7 @@ fn render_terminal_and_markdown_panels(doc: &Document) -> String {
     let unicode_grid = render_document(
         doc,
         &TermOptions::new(96, &theme)
-            .color_depth(ColorDepth::Truecolor)
+            .color_depth(ColorDepth::Ansi256)
             .glyphs(GlyphSet::Unicode),
     );
     let preview_doc = Document::new().with(unicode_grid.to_preview_block());

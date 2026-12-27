@@ -1,4 +1,4 @@
-//! Closed set of 80 semantic UI iconography identifiers.
+//! Closed set of semantic UI iconography identifiers.
 //!
 //! `surco-core` defines only the semantic icon vocabulary; each host supplies
 //! its native rendering (vector SVG paths on Web, vector shapes on Desktop,
@@ -45,11 +45,12 @@ pub enum IconKind {
     SortAsc,
     SortDesc,
 
-    // Status & feedback (10)
+    // Status & feedback (11)
     Info,
     Success,
     Warning,
     Danger,
+    LimitReached,
     Help,
     Bell,
     Clock,
@@ -101,8 +102,8 @@ pub enum IconKind {
 }
 
 impl IconKind {
-    /// All 80 semantic UI icons in canonical order.
-    pub const ALL: [Self; 80] = [
+    /// Every semantic UI icon in canonical order.
+    pub const ALL: [Self; 81] = [
         Self::ChevronRight,
         Self::ChevronLeft,
         Self::ChevronUp,
@@ -141,6 +142,7 @@ impl IconKind {
         Self::Success,
         Self::Warning,
         Self::Danger,
+        Self::LimitReached,
         Self::Help,
         Self::Bell,
         Self::Clock,
@@ -227,6 +229,7 @@ impl IconKind {
             Self::Success => "success",
             Self::Warning => "warning",
             Self::Danger => "danger",
+            Self::LimitReached => "limit-reached",
             Self::Help => "help",
             Self::Bell => "bell",
             Self::Clock => "clock",

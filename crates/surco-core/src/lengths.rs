@@ -9,7 +9,6 @@
 /// Shortest bar, in cells, that can show something without looking full.
 pub(crate) const SHORTEST_BAR: u16 = 2;
 
-/// One amount measured on a bar.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Portion {
     pub(crate) amount: u64,
@@ -17,12 +16,8 @@ pub(crate) struct Portion {
     pub(crate) always_seen: bool,
 }
 
-/// Step at which each portion ends, in a bar of `cells` cells that measures
-/// `limit`, or the sum of the portions once it is past the limit.
-///
-/// The portions that are always seen take one cell between them at least, and a
-/// sum below the limit stops one step short of the end. A bar under
-/// [`SHORTEST_BAR`] cannot keep both promises and stays empty.
+/// Step at which each portion ends. [`crate::meter::MeterBar::ends`] says what
+/// holds, with `always_seen` for what it calls used.
 pub(crate) fn portion_ends(portions: &[Portion], limit: u64, cells: u16, steps: u16) -> Vec<u32> {
     let total: u128 = portions.iter().map(|p| u128::from(p.amount)).sum();
     let scale = total.max(u128::from(limit));
@@ -67,7 +62,6 @@ pub(crate) fn portion_ends(portions: &[Portion], limit: u64, cells: u16, steps: 
     ends
 }
 
-/// Steps taken by the portions that are always seen.
 fn seen_length(portions: &[Portion], ends: &[u32]) -> u32 {
     let mut start = 0;
     let mut seen = 0;
@@ -80,7 +74,6 @@ fn seen_length(portions: &[Portion], ends: &[u32]) -> u32 {
     seen
 }
 
-/// Step where the limit stands in a bar whose `total` is past it.
 pub(crate) fn limit_step(total: u128, limit: u64, cells: u16, steps: u16) -> Option<u32> {
     if cells < SHORTEST_BAR || steps == 0 || total <= u128::from(limit) {
         return None;

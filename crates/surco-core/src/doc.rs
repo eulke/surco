@@ -1,4 +1,4 @@
-//! Portable surface-agnostic document IR: [`Document`], the 17-variant [`Block`]
+//! Portable surface-agnostic document IR: [`Document`], the closed [`Block`]
 //! enum, and static data-visualization specifications ([`ChartSpec`]).
 //!
 //! Write a structured report, receipt, diff, table, static chart, or static
@@ -458,7 +458,7 @@ pub enum ProgressKind {
     },
 }
 
-/// Closed 17-variant portable document block IR.
+/// Closed portable document block IR.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     /// No-op conditional placeholder.
