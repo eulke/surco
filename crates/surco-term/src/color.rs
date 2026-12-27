@@ -144,6 +144,12 @@ pub enum CellBg {
     ControlSelected,
     ToneBg(Tone),
     ToneSolid(Tone),
+    /// Ink of the tone as a ground, for the full part of a bar.
+    ToneFg(Tone),
+    /// [`Theme::tone_soft`] as a ground, for the softer part of a bar.
+    ToneSoft(Tone),
+    /// [`Theme::track`], for the unused length of a bar.
+    Track,
     DiffAdded,
     DiffRemoved,
     DiffAddedEmphasis,
@@ -155,6 +161,9 @@ pub enum CellBg {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct CellStyle {
     pub tone: Option<Tone>,
+    /// Draws `tone` in [`Theme::tone_soft`]. In 256 colors the two shades can round
+    /// to one, and in 16 they always do: tell them apart there with the character.
+    pub soft: bool,
     pub syntax: Option<Syntax>,
     pub bg: Option<CellBg>,
     pub bold: bool,
@@ -173,6 +182,7 @@ impl CellStyle {
     pub const fn plain() -> Self {
         Self {
             tone: None,
+            soft: false,
             syntax: None,
             bg: None,
             bold: false,
@@ -189,6 +199,12 @@ impl CellStyle {
     #[must_use]
     pub const fn tone(mut self, tone: Tone) -> Self {
         self.tone = Some(tone);
+        self
+    }
+
+    #[must_use]
+    pub const fn soft(mut self) -> Self {
+        self.soft = true;
         self
     }
 
@@ -624,7 +640,13 @@ pub fn resolve_cell_style(style: CellStyle, theme: &Theme, depth: ColorDepth) ->
     } else if let Some(syntax) = style.syntax {
         Some(theme.syntax_rgb(syntax))
     } else {
-        style.tone.map(|t| theme.tone_fg(t))
+        style.tone.map(|t| match depth {
+            ColorDepth::Ansi256 | ColorDepth::Truecolor if style.soft => theme.tone_soft(t),
+            ColorDepth::Plain
+            | ColorDepth::Ansi16
+            | ColorDepth::Ansi256
+            | ColorDepth::Truecolor => theme.tone_fg(t),
+        })
     };
 
     let bg_rgb = style.bg.map(|bg| match bg {
@@ -642,6 +664,9 @@ pub fn resolve_cell_style(style: CellStyle, theme: &Theme, depth: ColorDepth) ->
         CellBg::ToneSolid(t) => theme
             .tone_triplet(t)
             .map_or(theme.controls.primary_bg, |tr| tr.solid),
+        CellBg::ToneFg(t) => theme.tone_fg(t),
+        CellBg::ToneSoft(t) => theme.tone_soft(t),
+        CellBg::Track => theme.track(),
         CellBg::DiffAdded => theme.diff.added_bg,
         CellBg::DiffRemoved => theme.diff.removed_bg,
         CellBg::DiffAddedEmphasis => theme.diff.added_emphasis,

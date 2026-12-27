@@ -548,6 +548,9 @@ impl CellGrid {
     /// with coalesced semantic [`TextRun`] rows so static HTML and Markdown
     /// showcases render live colored terminal previews without escape-sequence
     /// round-tripping.
+    ///
+    /// A run cannot carry [`CellStyle::soft`], so the parts of a meter keep apart
+    /// only in a grid drawn in 256 colors or fewer.
     #[must_use]
     pub fn to_preview_block(&self) -> Block {
         let lines = (0..self.height)
@@ -614,8 +617,11 @@ fn cell_style_to_text_run(text: String, style: CellStyle, link: Option<Link>) ->
         | CellBg::SurfaceRaised
         | CellBg::SurfaceOverlay
         | CellBg::ControlHighlight
+        | CellBg::Track
         | CellBg::Scrim => Some(TextFill::Subtle),
-        CellBg::ToneBg(t) | CellBg::ToneSolid(t) => Some(TextFill::Tone(t)),
+        CellBg::ToneBg(t) | CellBg::ToneSolid(t) | CellBg::ToneFg(t) | CellBg::ToneSoft(t) => {
+            Some(TextFill::Tone(t))
+        }
         CellBg::DiffAdded | CellBg::DiffAddedEmphasis => Some(TextFill::DiffAdded),
         CellBg::DiffRemoved | CellBg::DiffRemovedEmphasis => Some(TextFill::DiffRemoved),
         CellBg::SurfaceCanvas | CellBg::SurfaceBase => None,

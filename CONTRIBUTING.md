@@ -8,13 +8,13 @@ Thanks for contributing to `surco`! This repository is structured as a 10-crate 
 
 ```text
 crates/surco-tokens    Perceptual OKLCH design tokens, 9 WCAG invariants, CSS/DTCG/TS exporters (0 external deps, wasm32-clean)
-crates/surco-core      15-variant portable Document IR, ChartSpec, Sugiyama GraphSpec, Link, markdown::parse (pure, wasm32-clean)
+crates/surco-core      17-variant portable Document IR, Meter, Bars, ChartSpec, Sugiyama GraphSpec, Link, markdown::parse (pure, wasm32-clean)
 crates/surco-term      UAX #29 CellGrid, Document/Graph layout, OKLCH -> ANSI 16/256 quantization (pure, wasm32-clean, 0 escapes)
 crates/surco-tty       Single terminal device owner: raw mode, Kitty/SGR/focus/paste, leave/reenter, ANSI/OSC 8 painter
 crates/surco-cli       Stream renderer, TerminalEnv/EnvNames, LiveRegion, optional clap_styles
 crates/surco-markdown  GFM page, character-budgeted description, split-safe chat renderer (pure, wasm32-clean)
 crates/surco-html      Static HTML5 + scoped inline SVG + token CSS + hardened CSP3 renderer (pure, wasm32-clean, zero WASM)
-crates/surco-catalog   Canonical specimens covering all 15 Block variants (pure, wasm32-clean)
+crates/surco-catalog   Canonical specimens covering all 17 Block variants (pure, wasm32-clean)
 crates/surco-test      Cross-surface golden matrix, quality guards, loopback `/` + `/surco/` CSP site verifier, PTY driver
 crates/surco-studio    `surco` CLI for token export/check, catalog previews, and static showcase export
 xtask                  Automated CI checks, architecture invariants, WCAG palette audit, benchmarks, and release automation

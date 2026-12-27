@@ -41,13 +41,44 @@ Per-stream color resolution (`TerminalCaps::color_depth_for(stream_is_tty)`) ens
 - **`LiveRegion`**: Deduplicates unchanged frames and renders transient progress updates cleanly, restoring cursor visibility automatically on `finish()`, `clear()`, or `Drop`.
 - **`clap_styles`** (behind the optional `clap` feature): Projects a `Theme` and `ColorDepth` directly into `clap::builder::Styles` so CLI `--help` output matches your design tokens.
 
+## Meters & Bars in Cells
+
+`Block::Meter` takes one row: the label, the value with its sign, the bar, and the note. A narrow row drops the note first and the bar next. The value is never cut: words wider than the row wrap. The bar takes the room the words leave, from 10 to 40 columns. `Block::Bars` follows the same rule, with its labels, its bars, and its figures in columns.
+
+The bar is as fine as the terminal allows:
+
+| Terminal | A part ends at | Drawn |
+|---|---|---|
+| `Truecolor` | an eighth of a cell | `██████████▊███▎` on a track |
+| `Ansi256`, `Ansi16`, `Plain` | a whole cell | `███████████▓▓▓░░` |
+| `GlyphSet::Ascii`, any depth | a whole cell, between brackets | `[#########===..]` |
+
+A reserved or an expected part is an outline, which takes whole cells everywhere. `MeterLevel::Near` and `MeterLevel::Reached` put `!` before the value in every terminal.
+
+A full-screen host that lays out its own rows draws the bar alone, the way it embeds a graph with `render_graph`:
+
+```rust
+use surco_core::{Certainty, MeterBar, MeterLevel};
+use surco_term::{ColorDepth, GlyphSet, meter_sign, render_meter_bar};
+
+let bar = MeterBar::new(500)
+    .part(Certainty::Settled, 335)
+    .part(Certainty::InProgress, 111);
+let level = MeterLevel::Near;
+
+let cells = render_meter_bar(&bar, level, 16, ColorDepth::Truecolor, GlyphSet::Unicode);
+let sign = meter_sign(level); // Some("!"), drawn in `level.tone()`
+```
+
+The result is a `CellGrid` of one row and exactly the width asked for, brackets included in ASCII. It is blank when the width holds fewer than two cells of bar, because one cell cannot show something used without looking full. Resolve its cells with `resolve_cell_style`, as for any grid.
+
 ## Building Native Ratatui TUIs on Surco
 
 Surco intentionally does not wrap Ratatui behind a framework abstraction. Interactive TUI applications consume Ratatui directly alongside three Surco crates:
 
 1. **`surco-tty`** for raw mode, Kitty/SGR input parsing, `$EDITOR` handoff (`with_released_terminal`), `SIGTSTP` suspend, and panic-safe teardown.
 2. **`surco-tokens`** + **`surco_term::TermPalette`** for WCAG-verified themes and OKLCH→ANSI color quantization.
-3. **`surco-core` + `surco-term`** whenever the TUI wants to embed rendered portable documents, receipts, diffs, or box-drawn DAGs inside a viewport.
+3. **`surco-core` + `surco-term`** whenever the TUI wants to embed rendered portable documents, receipts, diffs, meters, or box-drawn DAGs inside a viewport.
 
 ## Real PTY Verification (`surco_test::PtyDriver`)
 

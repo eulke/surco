@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
+use surco_core::bars::{Bars, BarsPart, BarsRow};
 use surco_core::doc::{
     Axis, AxisSpec, Badge, BadgeVariant, BarMode, BarSegment, Block, ChartHeight, ChartKind,
     ChartPoint, ChartSeries, ChartSpec, CodeLine, ColumnAlign, CurveStyle, Document, KeyValueRow,
@@ -12,6 +13,7 @@ use surco_core::graph::{
 };
 use surco_core::icon::IconKind;
 use surco_core::link::Link;
+use surco_core::meter::{Certainty, Meter, MeterBar, MeterLevel};
 use surco_core::text::{CodeLineRole, Depth, DiffMark, RichText, TextFill, TextRun, WrapMode};
 use surco_tokens::{Rgb, Syntax, Theme, Tone, TypeRole};
 
@@ -108,7 +110,7 @@ fn external_stylesheet_accepts_safe_relative_and_rejects_unsafe_urls() {
 }
 
 #[test]
-fn all_80_icons_render_valid_inline_svgs() {
+fn every_icon_renders_a_valid_inline_svg() {
     for icon in IconKind::ALL {
         let mut s = String::new();
         write_icon_svg(&mut s, icon, "test-cls");
@@ -119,7 +121,7 @@ fn all_80_icons_render_valid_inline_svgs() {
 }
 
 #[test]
-fn renders_all_15_blocks_with_unique_scoped_svg_ids_and_zero_data_uris() {
+fn renders_every_block_with_unique_scoped_svg_ids_and_zero_data_uris() {
     let chart_a = ChartSpec::new(ChartKind::Bar {
         orientation: Axis::Vertical,
         mode: BarMode::Grouped,
@@ -224,7 +226,7 @@ fn renders_all_15_blocks_with_unique_scoped_svg_ids_and_zero_data_uris() {
 
     let doc = Document::new()
         .title("Full Report")
-        .subtitle(RichText::plain("Verification across all 15 blocks"))
+        .subtitle(RichText::plain("Verification across every block"))
         .meta(
             KeyValueRow::new("Status", "Passed")
                 .tone(Tone::Success)
@@ -337,6 +339,12 @@ fn renders_all_15_blocks_with_unique_scoped_svg_ids_and_zero_data_uris() {
                         show_legend: true,
                     },
                 },
+                Block::Meter(
+                    Meter::new("Disk", "44 of 50 GB")
+                        .level(MeterLevel::Near)
+                        .bar(MeterBar::new(50).part(Certainty::Settled, 44)),
+                ),
+                Block::Bars(Bars::new(9).row(BarsRow::new("tests", "9s").part(BarsPart::new(9)))),
                 Block::Divider {
                     label: Some(String::from("Visualizations")),
                 },
@@ -413,6 +421,15 @@ fn xss_payloads_are_escaped_across_html_charts_and_graphs() {
         .with(Block::paragraph(RichText {
             runs: vec![TextRun::plain(xss).bg(TextFill::Selected)],
         }))
+        .with(Block::Meter(
+            Meter::new(xss, xss)
+                .note(xss)
+                .description(xss)
+                .bar(MeterBar::new(1)),
+        ))
+        .with(Block::Bars(Bars::new(1).title(xss).row(
+            BarsRow::new(xss, xss).part(BarsPart::new(1).label(xss)),
+        )))
         .with(Block::Chart(Box::new(chart)))
         .with(Block::Graph(Box::new(graph)));
 
@@ -631,4 +648,113 @@ fn extract_url_refs(html: &str) -> Vec<&str> {
         }
     }
     out
+}
+
+fn fragment(block: Block) -> String {
+    render_document_fragment(&Document::new().with(block))
+}
+
+#[test]
+fn a_meter_tells_its_figure_to_assistive_technology() {
+    let bar = MeterBar::new(2_500)
+        .part(Certainty::Settled, 1_675)
+        .part(Certainty::InProgress, 556);
+    let meter = Meter::new("Disk", "22.31 of 25 GB")
+        .note("2.69 GB left")
+        .level(MeterLevel::Near)
+        .bar(bar);
+
+    let html = fragment(Block::Meter(meter.clone()));
+    assert!(html.contains(
+        r#"role="meter" aria-valuemin="0" aria-valuemax="2500" aria-valuenow="2231" aria-valuetext="22.31 of 25 GB, 2.69 GB left" aria-label="Disk""#
+    ), "{html}");
+    assert!(html.contains(r#"role="img" aria-label="Near the limit""#));
+    assert!(html.contains(r#"s-meter-settled" style="width: 67.00%""#));
+    assert!(html.contains(r#"s-meter-in-progress" style="width: 22.24%""#));
+    assert!(!html.contains("s-meter-limit"));
+
+    let described = fragment(Block::Meter(
+        meter.description("22.31 of 25 gigabytes, 5.56 of them being written"),
+    ));
+    assert!(
+        described.contains(r#"aria-valuetext="22.31 of 25 gigabytes, 5.56 of them being written""#)
+    );
+}
+
+#[test]
+fn a_meter_past_its_limit_stays_inside_its_range_and_marks_the_limit() {
+    let html = fragment(Block::Meter(
+        Meter::new("Requests", "6,300 of 5,000")
+            .level(MeterLevel::Reached)
+            .bar(MeterBar::new(5_000).part(Certainty::Settled, 6_300)),
+    ));
+    assert!(html.contains(r#"aria-valuemax="5000" aria-valuenow="5000""#));
+    assert!(html.contains(r#"aria-label="Limit reached""#));
+    assert!(html.contains(r#"s-meter-settled" style="width: 100.00%""#));
+    assert!(html.contains(r#"s-meter-limit" style="left: 79.36%""#));
+}
+
+#[test]
+fn a_meter_without_a_bar_is_read_once() {
+    let words = fragment(Block::Meter(Meter::new("Artifacts", "18 files")));
+    assert!(!words.contains("role=\"meter\"") && !words.contains("aria-hidden"));
+
+    let linked = RichText::new().push_link("18 files", Link::parse("#files").unwrap());
+    let linked = fragment(Block::Meter(
+        Meter::new("Artifacts", linked).description("18 files kept from this build"),
+    ));
+    assert!(linked.contains("<a ") && !linked.contains("aria-hidden"));
+    assert!(!linked.contains("kept from this build"));
+
+    let described = fragment(Block::Meter(
+        Meter::new("Artifacts", "18 files").description("18 files kept from this build"),
+    ));
+    assert!(described.contains(r#"<div class="s-meter-head" aria-hidden="true">"#));
+    assert!(
+        described
+            .contains(r#"<span class="s-visually-hidden">18 files kept from this build</span>"#)
+    );
+}
+
+#[test]
+fn bars_are_a_description_list_with_a_legend_of_named_parts() {
+    let html = fragment(Block::Bars(
+        Bars::new(10)
+            .title("Reads and writes")
+            .row(
+                BarsRow::new("cache", "10 GB")
+                    .part(BarsPart::new(6).label("read").tone(Tone::Info))
+                    .part(BarsPart::new(4).label("written")),
+            )
+            .row(BarsRow::new("logs", "0 GB")),
+    ));
+    assert!(html.contains("Reads and writes</span></figcaption>"));
+    assert!(html.contains(
+        r#"<dt>cache</dt> <dd class="s-bars-bar" aria-hidden="true"><span class="s-bars-part s-pattern-0 s-tone-info" style="width: 60.00%" title="read"></span><span class="s-bars-part s-pattern-1 s-tone-accent" style="width: 40.00%" title="written"></span></dd> <dd class="s-bars-value">10 GB</dd>"#
+    ), "{html}");
+    assert!(html.contains(
+        r#"<dt>logs</dt> <dd class="s-bars-bar" aria-hidden="true"></dd> <dd class="s-bars-value">0 GB</dd>"#
+    ));
+    assert!(html.contains(
+        r#"<li class="s-legend-item s-tone-info"><span class="s-legend-swatch s-pattern-0" aria-hidden="true"></span>read</li>"#
+    ));
+}
+
+#[test]
+fn a_part_without_a_name_shares_its_pattern_with_none_of_the_first_names() {
+    let html = fragment(Block::Bars(
+        Bars::new(10).row(
+            BarsRow::new("cache", "10 GB")
+                .part(BarsPart::new(6))
+                .part(BarsPart::new(4).label("written")),
+        ),
+    ));
+    assert!(html.contains(r#"s-bars-part s-pattern-0 s-tone-accent" style="width: 60.00%""#));
+    assert!(
+        html.contains(
+            r#"s-bars-part s-pattern-1 s-tone-accent" style="width: 40.00%" title="written""#
+        ),
+        "{html}"
+    );
+    assert!(html.contains(r#"s-legend-swatch s-pattern-1""#));
 }

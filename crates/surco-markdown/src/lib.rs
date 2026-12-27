@@ -10,6 +10,8 @@
 )]
 #![cfg_attr(test, allow(clippy::unreachable))]
 
+mod meter;
+
 use core::fmt::Write;
 
 use surco_core::doc::{
@@ -59,6 +61,8 @@ impl Limits {
 }
 
 /// One chat message carrying both Markdown and its screen-reader plain text.
+///
+/// The plain text leaves out the bars of a meter and of a comparison.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Message {
     pub markdown: String,
@@ -309,9 +313,9 @@ pub fn chat(doc: &Document, limits: Limits) -> Vec<Message> {
 
     chunks
         .into_iter()
-        .map(|markdown| {
-            let plain = truncate_chars(&strip_markdown(&markdown), max_plain);
-            Message { markdown, plain }
+        .map(|chunk| Message {
+            plain: truncate_chars(&strip_markdown(&chunk), max_plain),
+            markdown: chunk.replace(meter::DRAWING, "`"),
         })
         .collect()
 }
@@ -439,6 +443,8 @@ fn render_block(block: &Block, mode: RenderMode, heading_depth: u8) -> String {
                 }
             }
         },
+        Block::Meter(meter) => meter::render_meter(meter, mode),
+        Block::Bars(bars) => meter::render_bars(bars, mode),
         Block::Divider { label } => match label {
             Some(l) if !l.is_empty() => format!("---\n\n*{l}*"),
             _ => String::from("---"),
@@ -1151,6 +1157,16 @@ fn is_table_row(line: &str) -> bool {
     t.starts_with('|') && t.ends_with('|') && t.len() >= 2
 }
 
+/// The cells of a table row, without its outer pipes. An escaped pipe is text.
+fn cells_of(row: &str) -> impl Iterator<Item = &str> {
+    let mut escaped = false;
+    row.split(move |c| {
+        let ends_a_cell = c == '|' && !escaped;
+        escaped = c == '\\' && !escaped;
+        ends_a_cell
+    })
+}
+
 fn is_table_sep(line: &str) -> bool {
     if !is_table_row(line) {
         return false;
@@ -1208,13 +1224,15 @@ fn strip_markdown(md: &str) -> String {
             .trim_start()
             .to_string();
         if is_table_row(&line) {
-            line = line[1..line.len() - 1]
-                .split('|')
+            line = cells_of(&line[1..line.len() - 1])
                 .map(str::trim)
+                .filter(|cell| !meter::is_drawing(cell))
                 .collect::<Vec<_>>()
-                .join("  ");
+                .join("  ")
+                .trim_end()
+                .to_string();
         }
-        out_lines.push(strip_inline_markup(&line));
+        out_lines.push(strip_inline_markup(&meter::without_drawings(&line)));
     }
     out_lines.join("\n").trim().to_string()
 }

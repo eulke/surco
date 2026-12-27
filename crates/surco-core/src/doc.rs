@@ -1,4 +1,4 @@
-//! Portable surface-agnostic document IR: [`Document`], the 15-variant [`Block`]
+//! Portable surface-agnostic document IR: [`Document`], the closed [`Block`]
 //! enum, and static data-visualization specifications ([`ChartSpec`]).
 //!
 //! Write a structured report, receipt, diff, table, static chart, or static
@@ -8,12 +8,14 @@
 
 use surco_tokens::{Tone, TypeRole};
 
+use crate::bars::Bars;
 pub use crate::chart::{
     AxisSpec, BarMode, ChartHeight, ChartKind, ChartPoint, ChartSeries, ChartSpec, CurveStyle,
     SeriesTone, format_chart_number, nice_ticks, sanitize_value,
 };
 use crate::graph::GraphSpec;
 use crate::icon::IconKind;
+use crate::meter::Meter;
 use crate::text::{CodeLineRole, Depth, HeadingLevel, RichText, WrapMode};
 
 /// Primary layout orientation.
@@ -45,15 +47,20 @@ pub enum ColumnAlign {
 /// Column width hint for a [`TableColumn`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub enum ColumnWidth {
+    /// As wide as its content.
     #[default]
     Auto,
+    /// The same, for a figure: cut, it says something else, so every other column gives its width
+    /// before this one does.
     Shrink,
+    /// The same, with this share of the width that is left over.
     Grow(u8),
+    /// This percentage of the table.
     Percent(u8),
 }
 
 /// Total number of orthogonal variants in [`Block`].
-pub const BLOCK_VARIANT_COUNT: usize = 15;
+pub const BLOCK_VARIANT_COUNT: usize = 17;
 
 /// Portable top-level document container rendered by all Surco output targets.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -456,7 +463,7 @@ pub enum ProgressKind {
     },
 }
 
-/// Closed 15-variant portable document block IR.
+/// Closed portable document block IR.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     /// No-op conditional placeholder.
@@ -503,6 +510,10 @@ pub enum Block {
     BadgeRow { badges: Vec<Badge> },
     /// Determinate, indeterminate, or segmented progress bar.
     Progress { kind: ProgressKind },
+    /// One figure against a limit, in words and on a bar.
+    Meter(Meter),
+    /// Rows compared at one scale.
+    Bars(Bars),
     /// Horizontal rule with optional label.
     Divider { label: Option<String> },
     /// Collapsible disclosure (`<details>` in HTML/GFM, expanded inline in chat/terminal when open).

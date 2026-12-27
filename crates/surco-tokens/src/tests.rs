@@ -487,3 +487,35 @@ fn unitless_scales_and_copy_eq_hash_semantics_hold() {
     assert_eq!(dark.dataviz.at(0), dark.dataviz.at(8));
     assert_eq!(dark.dataviz.at(3), dark.dataviz.series[3]);
 }
+
+#[test]
+fn the_parts_of_a_bar_stand_apart_from_its_track_and_from_each_other() {
+    for theme in [
+        Theme::dark(),
+        Theme::light(),
+        Theme::high_contrast_dark(),
+        Theme::high_contrast_light(),
+    ] {
+        for tone in [
+            Tone::Accent,
+            Tone::Success,
+            Tone::Warning,
+            Tone::Danger,
+            Tone::Info,
+        ] {
+            let (ink, soft, track) = (theme.tone_fg(tone), theme.tone_soft(tone), theme.track());
+            let against_track = contrast(soft, track);
+            assert!(
+                contrast(ink, track) > against_track && against_track >= 3.0,
+                "{tone:?} on {:?}: the softer part has {against_track:.2}:1 against the track",
+                theme.ground
+            );
+            let between = contrast(ink, soft);
+            assert!(
+                between >= 1.4,
+                "{tone:?} on {:?}: the two parts have {between:.2}:1 between them",
+                theme.ground
+            );
+        }
+    }
+}

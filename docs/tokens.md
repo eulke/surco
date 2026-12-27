@@ -24,6 +24,16 @@ Each `Theme` provides closed, typed semantic token families:
 - `dataviz: DataVizPalette` — 8 perceptually distinct chart/graph series colors (`series: [Rgb; 8]`)
 - `syntax: SyntaxPalette` — 8 code roles (`keyword`, `ty`, `function`, `string`, `number`, `comment`, `attribute`, `macro_name`)
 
+### Colors of a Bar
+
+`Block::Meter` and `Block::Bars` add no token: they take their colors from the ones above, on every surface.
+
+- **Track**: `Theme::track()`, which is `borders.subtle`.
+- **Full part**: `Theme::tone_fg(tone)`. `MeterLevel::tone()` gives `Accent`, `Warning`, or `Danger`; a part of `Bars` has the tone its writer gives it.
+- **Softer part**, for what is in progress: `Theme::tone_soft(tone)`, 70% of the ink over the track (`TONE_SOFT_PERCENT`).
+
+In the four built-in themes the softer part of the five tones of color keeps `3.0:1` against the track and `1.4:1` against the full part. A neutral tone, such as `Muted`, keeps less. In 256 colors the two shades of a tone can round to one, so a terminal draws the softer part as a shade of its own only with 24-bit color, and as another character below that.
+
 ## Unitless Scales
 
 Layout, typography, elevation, and motion scales live on `Theme` in unitless ratios and integer units so each target surface projects them without drift:

@@ -37,6 +37,11 @@ pub struct Theme {
     pub motion: MotionScale,
 }
 
+/// Share of ink in [`Theme::tone_soft`], in percent: enough for 3:1 against the
+/// track, and little enough for 1.4:1 against the ink, in the five tones of color
+/// of the four built-in themes. A neutral tone keeps less.
+pub const TONE_SOFT_PERCENT: u16 = 70;
+
 impl Theme {
     /// Default dark theme calibrated in OKLCH space.
     #[must_use]
@@ -99,6 +104,30 @@ impl Theme {
             Tone::Danger => self.tones.danger.fg,
             Tone::Info => self.tones.info.fg,
         }
+    }
+
+    /// Ground the unused length of a bar is drawn in.
+    #[must_use]
+    pub const fn track(&self) -> Rgb {
+        self.borders.subtle
+    }
+
+    /// Returns the shade of `tone` for the softer part of a bar, beside the one in
+    /// [`Theme::tone_fg`]: [`TONE_SOFT_PERCENT`] of the ink over the
+    /// [`Theme::track`], mixed in sRGB.
+    #[must_use]
+    pub const fn tone_soft(&self, tone: Tone) -> Rgb {
+        const fn mix(ink: u8, track: u8) -> u8 {
+            let ink = ink as u16 * TONE_SOFT_PERCENT;
+            let track = track as u16 * (100 - TONE_SOFT_PERCENT);
+            ((ink + track + 50) / 100) as u8
+        }
+        let (ink, track) = (self.tone_fg(tone), self.track());
+        Rgb(
+            mix(ink.0, track.0),
+            mix(ink.1, track.1),
+            mix(ink.2, track.2),
+        )
     }
 
     /// Returns the coordinated [`ToneTriplet`] for chromatic tones, or `None`

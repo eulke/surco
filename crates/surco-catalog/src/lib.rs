@@ -15,10 +15,11 @@
 
 use std::path::PathBuf;
 
+use surco_core::bars::{Bars, BarsPart, BarsRow};
 use surco_core::doc::{
-    Axis, AxisSpec, Badge, BadgeVariant, BarMode, BarSegment, Block, ChartHeight, ChartKind,
-    ChartPoint, ChartSeries, ChartSpec, CodeLine, ColumnAlign, ColumnWidth, CurveStyle, Document,
-    KeyValueRow, ListItem, ProgressKind, SeriesTone, TableColumn, TableRow,
+    Axis, AxisSpec, BLOCK_VARIANT_COUNT, Badge, BadgeVariant, BarMode, BarSegment, Block,
+    ChartHeight, ChartKind, ChartPoint, ChartSeries, ChartSpec, CodeLine, ColumnAlign, ColumnWidth,
+    CurveStyle, Document, KeyValueRow, ListItem, ProgressKind, SeriesTone, TableColumn, TableRow,
 };
 use surco_core::graph::{
     EdgeKind, EdgeRole, GraphDirection, GraphEdge, GraphGroup, GraphLane, GraphNode, GraphSpec,
@@ -26,6 +27,7 @@ use surco_core::graph::{
 use surco_core::icon::IconKind;
 use surco_core::link::Link;
 use surco_core::markdown;
+use surco_core::meter::{Certainty, Meter, MeterBar, MeterLevel};
 use surco_core::text::{CodeLineRole, Depth, DiffMark, HeadingLevel, RichText, TextRun, WrapMode};
 use surco_tokens::{
     MotionScale, MotionToken, Radius, RadiusStep, Space, Spacing, Syntax, Theme, Tone, TypeRole,
@@ -127,6 +129,22 @@ pub fn catalog() -> Vec<Specimen> {
             summary: "Column alignment, link targets with strict file degradation, and GFM parsing.",
             blocks: &["Section", "Paragraph", "Table", "List", "Callout"],
             build: build_table_and_markdown,
+        },
+        Specimen {
+            id: "documents/meters",
+            section: Section::Documents,
+            title: "Meters",
+            summary: "One figure against its limit: three levels, four certainties, and words alone when nothing limits it.",
+            blocks: &["Section", "Meter"],
+            build: build_meters,
+        },
+        Specimen {
+            id: "documents/bars",
+            section: Section::Documents,
+            title: "Bars",
+            summary: "Rows compared at one scale, whole and split into named parts.",
+            blocks: &["Bars"],
+            build: build_bars,
         },
         Specimen {
             id: "code/diff-review",
@@ -818,6 +836,103 @@ fn build_table_and_markdown() -> Document {
     doc
 }
 
+fn build_meters() -> Document {
+    let section = |title: &str, subtitle: &str, meters: Vec<Meter>| Block::Section {
+        level: Some(HeadingLevel::H2),
+        title: RichText::plain(title),
+        subtitle: Some(RichText::plain(subtitle)),
+        children: meters.into_iter().map(Block::Meter).collect(),
+    };
+    Document::new()
+        .title("Meters")
+        .subtitle(RichText::plain(
+            "A figure against a limit, with a bar that keeps what is certain apart from what is not.",
+        ))
+        .with(section(
+            "Levels",
+            "Far from the limit, close to it, and past it.",
+            vec![
+                Meter::new("Build minutes", "1,240 of 3,000")
+                    .note("1,760 left")
+                    .description("1,240 of 3,000 build minutes, 1,760 left")
+                    .bar(MeterBar::new(3_000).part(Certainty::Settled, 1_240)),
+                Meter::new("Disk", "44.6 of 50 GB")
+                    .note("5.4 GB left")
+                    .description(
+                        "44.6 of 50 gigabytes of disk, 11.1 of them being written, 5.4 left",
+                    )
+                    .level(MeterLevel::Near)
+                    .bar(
+                        MeterBar::new(500)
+                            .part(Certainty::Settled, 335)
+                            .part(Certainty::InProgress, 111),
+                    ),
+                Meter::new("Requests", "6,300 of 5,000")
+                    .note("1,300 over")
+                    .description("6,300 of 5,000 requests, 1,300 over the limit")
+                    .level(MeterLevel::Reached)
+                    .bar(MeterBar::new(5_000).part(Certainty::Settled, 6_300)),
+            ],
+        ))
+        .with(section(
+            "Certainties",
+            "Settled, in progress, reserved for later, and only expected.",
+            vec![
+                Meter::new("Runner hours", "46 of 100")
+                    .note("34 free, 20 more kept")
+                    .description(
+                        "46 of 100 runner hours, 16 of them in progress, 20 kept for the release, about 15 more to come",
+                    )
+                    .bar(
+                        MeterBar::new(100)
+                            .part(Certainty::Settled, 30)
+                            .part(Certainty::InProgress, 16)
+                            .part(Certainty::Reserved, 20)
+                            .part(Certainty::Expected, 15),
+                    ),
+            ],
+        ))
+        .with(section(
+            "Without a limit",
+            "Nothing to measure against, so the words are all of it.",
+            vec![Meter::new("Artifacts", "18 files, 212 MB")],
+        ))
+}
+
+fn build_bars() -> Document {
+    let named =
+        |amount: u64, label: &str, tone: Tone| BarsPart::new(amount).label(label).tone(tone);
+    let runner = |name: &str, value: &str, [restored, rebuilt, fetched]: [u64; 3]| {
+        BarsRow::new(name, value)
+            .part(named(restored, "restored", Tone::Success))
+            .part(named(rebuilt, "rebuilt", Tone::Accent))
+            .part(named(fetched, "fetched", Tone::Warning))
+    };
+    let step = |name: &str, value: &str, seconds: u64| {
+        BarsRow::new(name, value).part(BarsPart::new(seconds))
+    };
+    Document::new()
+        .title("Bars")
+        .subtitle(RichText::plain(
+            "Rows against one scale: a bar twice as long is twice as much.",
+        ))
+        .with(Block::Bars(
+            Bars::new(742)
+                .title("Time by step")
+                .row(step("compile", "12m 22s", 742))
+                .row(step("tests", "4m 41s", 281))
+                .row(step("lints", "1m 09s", 69))
+                .row(step("format", "2s", 2)),
+        ))
+        .with(Block::Bars(
+            Bars::new(910)
+                .title("Crates by runner")
+                .row(runner("linux", "910", [610, 210, 90]))
+                .row(runner("macos", "874", [402, 412, 60]))
+                .row(runner("windows", "655", [0, 540, 115])),
+        ))
+}
+
 fn build_diff_review() -> Document {
     let mut added_line = RichText::new();
     added_line
@@ -1053,7 +1168,7 @@ fn build_graphs_pipeline() -> Document {
         )
         .node(
             GraphNode::new("ir", "Document IR")
-                .note("15 blocks")
+                .note(format!("{BLOCK_VARIANT_COUNT} blocks"))
                 .tone(Tone::Info),
         )
         .node(
@@ -1137,7 +1252,6 @@ fn build_graphs_pipeline() -> Document {
 mod tests {
     use super::*;
     use std::collections::BTreeSet;
-    use surco_core::doc::BLOCK_VARIANT_COUNT;
 
     fn collect_block_kinds(blocks: &[Block], out: &mut BTreeSet<&'static str>) {
         for block in blocks {
@@ -1163,6 +1277,8 @@ mod tests {
                 }
                 Block::BadgeRow { .. } => "BadgeRow",
                 Block::Progress { .. } => "Progress",
+                Block::Meter(_) => "Meter",
+                Block::Bars(_) => "Bars",
                 Block::Divider { .. } => "Divider",
                 Block::Disclosure { body, .. } => {
                     collect_block_kinds(body, out);
@@ -1180,7 +1296,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_covers_all_15_block_variants_with_unique_ids() {
+    fn catalog_covers_every_block_with_unique_ids() {
         let specimens = catalog();
         assert!(!specimens.is_empty());
         let mut seen_ids = BTreeSet::new();

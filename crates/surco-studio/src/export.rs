@@ -451,7 +451,7 @@ fn render_index(
     let mut body = String::new();
     let _ = writeln!(
         body,
-        "<header class=\"s-hero\"><h1>Surco Design System</h1><p>Zero-dependency perceptual OKLCH tokens, a 15-variant portable document IR, and deterministic renderers for ANSI/ASCII terminals, GitHub-Flavored Markdown, and static HTML5 + inline SVG.</p><p>{specimen_count} verified specimens across {} sections &middot; zero WebAssembly &middot; zero external assets.</p><div class=\"s-artifact-links\"><a class=\"s-artifact-pill\" href=\"./tokens.html\">Browse Tokens</a><a class=\"s-artifact-pill\" href=\"./documents.html\">Browse Documents</a><a class=\"s-artifact-pill\" href=\"./charts.html\">Browse Charts</a><a class=\"s-artifact-pill\" href=\"./graphs.html\">Browse Graphs</a><a class=\"s-artifact-pill\" href=\"./surco.css\">surco.css</a><a class=\"s-artifact-pill\" href=\"./surco.tokens.json\">surco.tokens.json</a><a class=\"s-artifact-pill\" href=\"./surco.ts\">surco.ts</a></div></header>",
+        "<header class=\"s-hero\"><h1>Surco Design System</h1><p>Zero-dependency perceptual OKLCH tokens, a 17-variant portable document IR, and deterministic renderers for ANSI/ASCII terminals, GitHub-Flavored Markdown, and static HTML5 + inline SVG.</p><p>{specimen_count} verified specimens across {} sections &middot; zero WebAssembly &middot; zero external assets.</p><div class=\"s-artifact-links\"><a class=\"s-artifact-pill\" href=\"./tokens.html\">Browse Tokens</a><a class=\"s-artifact-pill\" href=\"./documents.html\">Browse Documents</a><a class=\"s-artifact-pill\" href=\"./charts.html\">Browse Charts</a><a class=\"s-artifact-pill\" href=\"./graphs.html\">Browse Graphs</a><a class=\"s-artifact-pill\" href=\"./surco.css\">surco.css</a><a class=\"s-artifact-pill\" href=\"./surco.tokens.json\">surco.tokens.json</a><a class=\"s-artifact-pill\" href=\"./surco.ts\">surco.ts</a></div></header>",
         by_section.len()
     );
 
@@ -675,7 +675,7 @@ fn render_terminal_and_markdown_panels(doc: &Document) -> String {
     let unicode_grid = render_document(
         doc,
         &TermOptions::new(96, &theme)
-            .color_depth(ColorDepth::Truecolor)
+            .color_depth(ColorDepth::Ansi256)
             .glyphs(GlyphSet::Unicode),
     );
     let preview_doc = Document::new().with(unicode_grid.to_preview_block());

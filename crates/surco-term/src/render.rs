@@ -1,4 +1,4 @@
-//! Pure terminal renderer for portable [`Document`]s and all 15 [`Block`] variants.
+//! Pure terminal renderer for portable [`Document`]s and every [`Block`].
 //!
 //! Emits zero ANSI escape sequences; all output is a pure [`CellGrid`] painted
 //! to ANSI/OSC 8 by `surco-tty::paint` or exported to plain text via [`render_plain`].
@@ -11,16 +11,21 @@ use surco_core::doc::{
 use surco_core::text::{CodeLineRole, HeadingLevel, RichText, WrapMode};
 use surco_tokens::{Theme, Tone, TypeRole};
 
+use crate::bars::render_bars_grid;
 use crate::color::{CellBg, CellStyle, ColorDepth};
 use crate::glyph::{
     GlyphSet, display_width, icon_glyph, sanitize_inline_text, truncate_graphemes, wrap_graphemes,
 };
 use crate::grid::{CellGrid, Rect};
+use crate::meter::render_meter_grid;
 use crate::text::{paint_rich_line, paint_text_node};
 
 pub use crate::graph::render_graph;
 
 const TABLE_COLLAPSE_WIDTH: u16 = 34;
+
+/// Two letters and the ellipsis: a text column any narrower says nothing.
+const LEAST_TEXT_COLUMN: usize = 3;
 
 /// Rendering parameters for [`render_document`].
 #[derive(Debug, Clone, Copy)]
@@ -112,7 +117,7 @@ pub fn render_plain(grid: &CellGrid) -> String {
     grid.to_plain_string()
 }
 
-fn stack_grids(width: u16, grids: &[CellGrid], gap: u16) -> CellGrid {
+pub(crate) fn stack_grids(width: u16, grids: &[CellGrid], gap: u16) -> CellGrid {
     if grids.is_empty() || width == 0 {
         return CellGrid::new(width, 0);
     }
@@ -208,6 +213,8 @@ fn render_block(block: &Block, width: u16, opts: &TermOptions<'_>) -> CellGrid {
         } => render_callout_grid(*tone, *icon, title.as_ref(), body, width, opts),
         Block::BadgeRow { badges } => render_badge_row_grid(badges, width, opts.glyphs),
         Block::Progress { kind } => render_progress_grid(kind, width, opts.glyphs),
+        Block::Meter(meter) => render_meter_grid(meter, width, opts.color_depth, opts.glyphs),
+        Block::Bars(bars) => render_bars_grid(bars, width, opts.glyphs),
         Block::Divider { label } => render_divider_grid(label.as_deref(), width, opts.glyphs),
         Block::Disclosure {
             summary,
@@ -266,7 +273,7 @@ fn render_heading_grid(
     stack_grids(width, &rows, 0)
 }
 
-fn render_paragraph_grid(
+pub(crate) fn render_paragraph_grid(
     content: &RichText,
     role: TypeRole,
     wrap: WrapMode,
@@ -588,17 +595,20 @@ fn allocate_table_widths(columns: &[TableColumn], rows: &[TableRow], width: u16)
 
     let total: usize = natural.iter().sum();
     if total > budget {
-        // Proportionally shrink widest columns down to fit budget while keeping >= 1 col each.
-        let mut excess = total - budget;
-        while excess > 0 {
-            let Some((idx, &max_w)) = natural.iter().enumerate().max_by_key(|&(_, w)| *w) else {
+        // The widest column gives first, and one that holds a figure gives after the rest.
+        for _ in 0..total - budget {
+            let widest = |least: usize, figures: bool| {
+                (natural.iter().enumerate())
+                    .filter(|&(ci, &w)| {
+                        w > least && (figures || columns[ci].width != ColumnWidth::Shrink)
+                    })
+                    .max_by_key(|&(_, &w)| w)
+                    .map(|(ci, _)| ci)
+            };
+            let Some(ci) = widest(LEAST_TEXT_COLUMN, false).or_else(|| widest(1, true)) else {
                 break;
             };
-            if max_w <= 1 {
-                break;
-            }
-            natural[idx] -= 1;
-            excess -= 1;
+            natural[ci] -= 1;
         }
     } else if total < budget {
         // Distribute spare width to `Grow` columns if any exist.

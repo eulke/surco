@@ -14,7 +14,7 @@ surco-tokens (0 external deps, wasm32-clean)
   └── Zero-dep exporters: CSS (+ Tailwind v4 @theme inline), W3C DTCG 2025.10 JSON, TypeScript
         │
         ├── surco-core (pure, wasm32-clean)
-        │     └── 15-variant portable Document/Block IR, RichText, Link, IconKind, static ChartSpec,
+        │     └── 17-variant portable Document/Block IR, RichText, Link, IconKind, static ChartSpec,
         │         static GraphSpec + Sugiyama layout, linear-time CommonMark/GFM markdown::parse
         │           │
         │           ├── surco-term (pure, wasm32-clean, zero ANSI escapes)
@@ -31,7 +31,7 @@ surco-tokens (0 external deps, wasm32-clean)
               └── Unclamped stream Terminal, TerminalEnv/EnvNames, ColorWhen, LiveRegion, clap_styles
 
 Catalog, Verification & CLI:
-  surco-catalog (pure, wasm32-clean; specimens covering all 15 Block variants)
+  surco-catalog (pure, wasm32-clean; specimens covering all 17 Block variants)
   surco-test    (golden matrix, WCAG/ASCII/width/HTML guards, loopback `/` + `/surco/` CSP verifier, PTY driver)
   surco-studio  (`surco` CLI: `tokens export`, `tokens check`, `list`, `show`, `export`)
   xtask         (`cargo xtask ci`, `quick`, `deps`, `pure-core`, `one-device`, `words`, `catalog`, `palette`, `bench`, `release`)
@@ -99,7 +99,7 @@ cargo run --bin surco -- export ./site
 ## Guides & Releases
 
 - [docs/tokens.md](docs/tokens.md) — perceptual OKLCH tokens, 9 WCAG invariants, unitless scales, and CSS/DTCG/TypeScript exporters.
-- [docs/documents.md](docs/documents.md) — 15-variant portable `Document` IR, static charts, Sugiyama graphs, Markdown ingestion, and cross-surface renderers.
+- [docs/documents.md](docs/documents.md) — 17-variant portable `Document` IR, meters and bars, static charts, Sugiyama graphs, Markdown ingestion, and cross-surface renderers.
 - [docs/terminal.md](docs/terminal.md) — `surco-tty` device lifecycle, `surco-cli` streams & `LiveRegion`, native Ratatui integration, and PTY testing.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — workspace boundaries, local CI verification, and commit conventions.
 - [CHANGELOG.md](CHANGELOG.md) — release history. Each release publishes the standalone static Design System & Document Showcase to [GitHub Pages](https://eulke.github.io/surco/) and attaches `surco-studio-v<version>.tar.gz` to [GitHub Releases](https://github.com/eulke/surco/releases).

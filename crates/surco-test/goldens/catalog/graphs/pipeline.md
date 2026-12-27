@@ -8,7 +8,7 @@ Sugiyama layered layout rendered as box-drawing ASCII/Unicode, Mermaid fences, a
 flowchart LR
   subgraph g0["Pure Core"]
     n0["Tokens<br/>OKLCH + WCAG"]
-    n1["Document IR<br/>15 blocks"]
+    n1["Document IR<br/>17 blocks"]
   end
   subgraph g1["Output Targets"]
     n2["Terminal<br/>CellGrid"]
