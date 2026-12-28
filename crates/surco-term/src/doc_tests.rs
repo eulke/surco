@@ -336,42 +336,87 @@ fn render_graph_preserves_reversed_back_edges_and_labels() {
     );
 }
 
-#[test]
-fn a_table_that_does_not_fit_cuts_its_text_before_its_figures() {
-    let theme = Theme::dark();
-    let columns = vec![
-        TableColumn::new("Run"),
-        TableColumn::new("State"),
-        TableColumn::new("Place"),
-        TableColumn::new("Summary"),
-        TableColumn::new("Cost")
+/// The heading and the only row of a table of `text` and then `figures`, `width` wide.
+fn heading_and_row(text: &[(&str, &str)], figures: &[(&str, &str)], width: u16) -> [String; 2] {
+    let figure = |title: &str| {
+        TableColumn::new(title)
             .align(ColumnAlign::Right)
-            .width(ColumnWidth::Shrink),
-    ];
-    let cells = [
-        "000024",
-        "waiting",
-        "a far place",
-        "waiting",
-        "! 4.10M tokens",
-    ];
+            .width(ColumnWidth::Shrink)
+    };
+    let titles = text.iter().map(|(title, _)| TableColumn::new(*title));
+    let cells = text.iter().chain(figures);
     let table = Document::new().with(Block::Table {
         caption: None,
-        columns,
-        rows: vec![TableRow::new(cells.map(RichText::plain).to_vec())],
+        columns: titles
+            .chain(figures.iter().map(|(title, _)| figure(title)))
+            .collect(),
+        rows: vec![TableRow::new(
+            cells.map(|(_, cell)| RichText::plain(*cell)).collect(),
+        )],
         empty: None,
     });
-    let row = |width: u16| {
-        let plain = render_plain(&render_document(&table, &TermOptions::new(width, &theme)));
+    let theme = Theme::dark();
+    let plain = render_plain(&render_document(&table, &TermOptions::new(width, &theme)));
+    let line = |at: usize| {
         plain
             .lines()
-            .last()
+            .nth(at)
             .unwrap_or_default()
             .trim_end()
             .to_owned()
     };
-    assert_eq!(row(47), "000024  waiting  a far…  waiti…  ! 4.10M tokens");
-    assert_eq!(row(34), "00…  wa…  a …  wa…  ! 4.10M tokens");
+    [line(0), line(2)]
+}
+
+/// A table with no room gives up a sentence first, then the headings wider than what is under
+/// them, then the rest of its text, and at the end its figures and its short IDs.
+#[test]
+fn a_table_that_does_not_fit_cuts_last_what_says_the_most() {
+    let run = [
+        ("Run", "000024"),
+        ("State", "running"),
+        ("Workflow", "deploy"),
+        ("Summary", "Cap the wait of a retry at 30 seconds"),
+    ];
+    let used = [("Cost", "at least $26.45")];
+    for (width, heading, row) in [
+        (
+            64,
+            "Run     State    Workflow  Summary                          Cost",
+            "000024  running  deploy    Cap the wait of a r…  at least $26.45",
+        ),
+        (
+            52,
+            "Run     State    Workf…  Summary                Cost",
+            "000024  running  deploy  Cap the w…  at least $26.45",
+        ),
+        (
+            45,
+            "Run     State  Workf…  Summ…             Cost",
+            "000024  runn…  deploy  Cap …  at least $26.45",
+        ),
+    ] {
+        assert_eq!(
+            heading_and_row(&run, &used, width),
+            [heading, row],
+            "{width}"
+        );
+    }
+
+    let prices = [
+        ("New input", "$8"),
+        ("Cache read", "$0.20"),
+        ("Cache write", "$10 or $16"),
+        ("Output", "$40"),
+    ];
+    let of_a_model = heading_and_row(&[("Model", "Fable 5.2")], &prices, 45);
+    assert_eq!(
+        of_a_model,
+        [
+            "Model      New …  Cache …  Cache write  Outp…",
+            "Fable 5.2     $8    $0.20   $10 or $16    $40",
+        ]
+    );
 }
 
 #[test]

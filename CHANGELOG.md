@@ -2,6 +2,11 @@
 
 All notable changes to Surco are documented in this file. Tags never move; breaking changes are listed first in each major release section.
 
+## [2.0.1] - 2026-12-27
+
+### Fixed
+- A terminal table with little room keeps an ID, a figure and other short cells whole. It gives up its sentences first, then the headings that are wider than the cells under them, then the rest of its text, and last its figures and short cells. In 2.0.0 every column of text went down to three cells before a column with `ColumnWidth::Shrink` gave any, so an ID was cut beside a figure that still had room.
+
 ## [2.0.0] - 2026-12-27
 
 ### Breaking Changes

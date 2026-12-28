@@ -24,8 +24,15 @@ pub use crate::graph::render_graph;
 
 const TABLE_COLLAPSE_WIDTH: u16 = 34;
 
-/// Two letters and the ellipsis: a text column any narrower says nothing.
-const LEAST_TEXT_COLUMN: usize = 3;
+/// Two words, about: cut to this, a sentence in a table still says what it is about.
+const SENTENCE_COLUMN: usize = 12;
+
+/// An ID or a state. One this short is what tells a row from the next, and says nothing once it is
+/// cut.
+const SHORT_COLUMN: usize = 6;
+
+/// Two letters and the ellipsis: a column any narrower says nothing.
+const LEAST_COLUMN: usize = 3;
 
 /// Rendering parameters for [`render_document`].
 #[derive(Debug, Clone, Copy)]
@@ -568,6 +575,38 @@ fn render_table_grid(
     stack_grids(width, &parts, 0)
 }
 
+/// Takes `over` cells from the columns of a table that does not fit, from what says the least to
+/// what says the most. `cells` is how wide the widest cell of each column is.
+fn narrow(widths: &mut [usize], columns: &[TableColumn], cells: &[usize], over: usize) {
+    let is_text = |ci: usize| columns[ci].width != ColumnWidth::Shrink;
+    let sentence = |ci: usize, w: usize| match is_text(ci) {
+        true => w.saturating_sub(SENTENCE_COLUMN),
+        false => 0,
+    };
+    let heading = |ci: usize, w: usize| w.saturating_sub(cells[ci].max(LEAST_COLUMN));
+    let text = |ci: usize, w: usize| match is_text(ci) && cells[ci] > SHORT_COLUMN {
+        true => w.saturating_sub(LEAST_COLUMN),
+        false => 0,
+    };
+    let figure_or_id = |_: usize, w: usize| w.saturating_sub(1);
+    // How many cells a column can give, in the order they are asked for.
+    let order: [&dyn Fn(usize, usize) -> usize; 4] = [&sentence, &heading, &text, &figure_or_id];
+
+    for _ in 0..over {
+        let gives = order.iter().find_map(|can_give| {
+            let columns = widths.iter().enumerate();
+            let (ci, most) = columns
+                .map(|(ci, &w)| (ci, can_give(ci, w)))
+                .max_by_key(|&(_, cells)| cells)?;
+            (most > 0).then_some(ci)
+        });
+        let Some(ci) = gives else {
+            return;
+        };
+        widths[ci] -= 1;
+    }
+}
+
 fn allocate_table_widths(columns: &[TableColumn], rows: &[TableRow], width: u16) -> Vec<u16> {
     let n = columns.len();
     if n == 0 {
@@ -576,40 +615,27 @@ fn allocate_table_widths(columns: &[TableColumn], rows: &[TableRow], width: u16)
     let gutters = (n.saturating_sub(1) * 2).min(usize::from(width));
     let budget = usize::from(width).saturating_sub(gutters).max(n);
 
+    let cells: Vec<usize> = (0..n)
+        .map(|ci| {
+            let cells = rows.iter().filter_map(|row| row.cells.get(ci));
+            let widths = cells.map(|cell| display_width(&cell.plain_text()));
+            widths.max().unwrap_or(0)
+        })
+        .collect();
     let mut natural: Vec<usize> = columns
         .iter()
-        .enumerate()
-        .map(|(ci, col)| {
-            let mut w = display_width(&col.title);
-            for row in rows {
-                if let Some(cell) = row.cells.get(ci) {
-                    w = w.max(display_width(&cell.plain_text()));
-                }
-            }
-            match col.width {
-                ColumnWidth::Percent(p) => ((budget * usize::from(p.min(100))) / 100).max(1),
-                ColumnWidth::Shrink | ColumnWidth::Auto | ColumnWidth::Grow(_) => w.max(1),
+        .zip(&cells)
+        .map(|(col, &cells)| match col.width {
+            ColumnWidth::Percent(p) => ((budget * usize::from(p.min(100))) / 100).max(1),
+            ColumnWidth::Shrink | ColumnWidth::Auto | ColumnWidth::Grow(_) => {
+                display_width(&col.title).max(cells).max(1)
             }
         })
         .collect();
 
     let total: usize = natural.iter().sum();
     if total > budget {
-        // The widest column gives first, and one that holds a figure gives after the rest.
-        for _ in 0..total - budget {
-            let widest = |least: usize, figures: bool| {
-                (natural.iter().enumerate())
-                    .filter(|&(ci, &w)| {
-                        w > least && (figures || columns[ci].width != ColumnWidth::Shrink)
-                    })
-                    .max_by_key(|&(_, &w)| w)
-                    .map(|(ci, _)| ci)
-            };
-            let Some(ci) = widest(LEAST_TEXT_COLUMN, false).or_else(|| widest(1, true)) else {
-                break;
-            };
-            natural[ci] -= 1;
-        }
+        narrow(&mut natural, columns, &cells, total - budget);
     } else if total < budget {
         // Distribute spare width to `Grow` columns if any exist.
         let grow_total: usize = columns
