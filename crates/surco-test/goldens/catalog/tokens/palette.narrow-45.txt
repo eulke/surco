@@ -15,12 +15,12 @@ OKLCH selection lightness delta against
 surface.base.
 
 Built-in OKLCH Theme Presets
-Pres…  Prim…   Body  Muted  Focus  Dat…  Sel…
+Pres…  Pri…  Body  Mut…  Foc…  Datav…  Sel dL
 ─────────────────────────────────────────────
-Dark   16.3…  12.7…  6.44…  8.64…  6.1…  0.0…
-Light  18.1…  13.6…  6.11…  4.61…  4.7…  0.0…
-High…  20.0…  16.7…  10.3…  12.8…  9.1…  0.1…
-High…  20.7…  19.4…  10.7…  7.21…  8.2…  0.1…
+Dark   16.…  12.…  6.4…  8.6…  6.19:1  0.0690
+Light  18.…  13.…  6.1…  4.6…  4.76:1  0.0805
+High…  20.…  16.…  10.…  12.…  9.16:1  0.1055
+High…  20.…  19.…  10.…  7.2…  8.27:1  0.1057
 
 Theme Presets  4 built-in OKLCH themes
 WCAG Floor     AA / AAA enforced in CI

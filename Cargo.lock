@@ -473,7 +473,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "surco-catalog"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "surco-core",
  "surco-tokens",
@@ -481,7 +481,7 @@ dependencies = [
 
 [[package]]
 name = "surco-cli"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "clap",
  "surco-core",
@@ -492,7 +492,7 @@ dependencies = [
 
 [[package]]
 name = "surco-core"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "surco-tokens",
  "unicode-width",
@@ -500,7 +500,7 @@ dependencies = [
 
 [[package]]
 name = "surco-html"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "surco-core",
  "surco-tokens",
@@ -508,7 +508,7 @@ dependencies = [
 
 [[package]]
 name = "surco-markdown"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "surco-core",
  "surco-tokens",
@@ -516,7 +516,7 @@ dependencies = [
 
 [[package]]
 name = "surco-studio"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "clap",
  "portable-pty",
@@ -533,7 +533,7 @@ dependencies = [
 
 [[package]]
 name = "surco-term"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "surco-core",
  "surco-tokens",
@@ -543,7 +543,7 @@ dependencies = [
 
 [[package]]
 name = "surco-test"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "portable-pty",
  "surco-catalog",
@@ -560,11 +560,11 @@ dependencies = [
 
 [[package]]
 name = "surco-tokens"
-version = "2.0.0"
+version = "2.0.1"
 
 [[package]]
 name = "surco-tty"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "crossterm",
  "portable-pty",
@@ -729,7 +729,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "surco-tokens",
 ]
